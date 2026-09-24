@@ -27,6 +27,53 @@ from harness.sandbox.runner import build_runner, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
 
 
+def _find_example_config() -> Path | None:
+    # repo checkout first, then cwd, then frozen bundle, none in bare installs
+    import sys
+
+    candidates = [
+        Path(__file__).resolve().parents[2] / "config.example.yaml",
+        Path.cwd() / "config.example.yaml",
+    ]
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        candidates.append(Path(meipass) / "config.example.yaml")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    try:
+        import importlib.resources as resources
+
+        bundled = resources.files("harness") / "config.example.yaml"
+        if bundled.is_file():
+            return Path(str(bundled))
+    except (ImportError, TypeError):
+        pass
+    return None
+
+
+def write_default_config(path: str | Path) -> Path:
+    # minimal working config rendered from code defaults, no repo files needed
+    import yaml
+
+    from harness.config import HarnessConfig
+
+    data = HarnessConfig().model_dump()
+    data["providers"] = [
+        {
+            "name": "local-ollama",
+            "base_url": "http://localhost:11434",
+            "protocol_type": "ollama",
+            "api_key": "{env:OLLAMA_API_KEY}",
+            "max_concurrency": 3,
+            "is_active": True,
+        }
+    ]
+    path = Path(path)
+    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return path
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     # copy example config and bootstrap sqlite, safe to rerun
     root = Path(args.root)
@@ -34,11 +81,13 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if config_path.exists() and not args.force:
         tell(args, f"config already exists: {config_path} (use --force to overwrite)")
     else:
-        example = Path(__file__).resolve().parents[2] / "config.example.yaml"
-        if not example.is_file():
-            example = Path.cwd() / "config.example.yaml"
+        example = _find_example_config()
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(example, config_path)
+        if example is not None:
+            shutil.copyfile(example, config_path)
+        else:
+            # frozen binary or bare pip install, render working defaults instead
+            write_default_config(config_path)
         tell(args, f"wrote {config_path}")
 
     config = load_config(config_path)

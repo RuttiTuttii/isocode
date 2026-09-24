@@ -13,8 +13,14 @@ _SCHEMA_CANDIDATES = [
 
 
 def find_schema_sql() -> Path:
-    # try repo layout first, then cwd, scream if nothing found
-    for candidate in _SCHEMA_CANDIDATES:
+    # try repo layout first, then frozen bundle data, scream if nothing found
+    import sys
+
+    candidates = list(_SCHEMA_CANDIDATES)
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        candidates.append(Path(meipass) / "sql" / "schema.sql")
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     raise FileNotFoundError("schema.sql not found, expected in sql/schema.sql")
