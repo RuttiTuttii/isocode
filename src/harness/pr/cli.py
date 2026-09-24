@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 
 from harness.config import HarnessConfig, default_config_path, load_config
 from harness.db import init_db
 from harness.gitbus.manager import GitBus, GitError
 from harness.gitbus.store import fetch_task
+from harness.jsonout import emit_ok, fail, is_json, tell
 from harness.mcp.gost import GostProvider
 from harness.mcp.hub import Hub
 from harness.pr.manifest import build_manifest, read_manifest, write_manifest
@@ -21,7 +21,7 @@ def _ctx(args: argparse.Namespace):
     root = Path(args.root).resolve()
     bus = GitBus(root)
     if not bus.is_repo():
-        print(f"not a git repo: {root}")
+        fail(args, f"not a git repo: {root}", 2)
         return None
     config_path = Path(args.config) if args.config else default_config_path(args.root)
     # missing config means defaults, tmp repos in tests have none
@@ -40,8 +40,7 @@ def cmd_pr_create(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     branch = str(task["branch_name"])
     target = args.target or config.project.default_branch
     try:
@@ -51,14 +50,14 @@ def cmd_pr_create(args: argparse.Namespace) -> int:
     try:
         manifest = build_manifest(bus, root, args.task, branch, target, verdict=verdict)
     except GitError as exc:
-        print(str(exc))
-        return 1
+        return fail(args, str(exc), 1)
     if not manifest.files:
-        print("empty diff, nothing to review")
-        return 1
+        return fail(args, "empty diff, nothing to review", 1)
     path = write_manifest(root, manifest)
     create_or_update_pr(db_path, args.task, branch, target, manifest.diff_stat)
-    print(f"pr manifest: {path} ({len(manifest.files)} files, {len(manifest.commits)} commits)")
+    tell(args, f"pr manifest: {path} ({len(manifest.files)} files, {len(manifest.commits)} commits)")
+    if is_json(args):
+        emit_ok({"manifest": str(path), "files": len(manifest.files), "commits": len(manifest.commits)})
     return 0
 
 
@@ -71,24 +70,27 @@ def cmd_pr_show(args: argparse.Namespace) -> int:
     try:
         manifest = read_manifest(root, args.task)
     except KeyError as exc:
-        print(str(exc))
-        return 2
-    print(f"task: {manifest.task_id}  {manifest.source_branch} -> {manifest.target_branch}")
-    print(f"verdict: {manifest.verdict}")
+        return fail(args, str(exc), 2)
+    if is_json(args):
+        # full manifest object, diff text stays out of the sidecar payload
+        emit_ok(manifest.model_dump())
+        return 0
+    tell(args, f"task: {manifest.task_id}  {manifest.source_branch} -> {manifest.target_branch}")
+    tell(args, f"verdict: {manifest.verdict}")
     for note in manifest.critique:
-        print(f"  - {note}")
-    print(f"stat: {manifest.diff_stat or '(empty)'}")
-    print("files:")
+        tell(args, f"  - {note}")
+    tell(args, f"stat: {manifest.diff_stat or '(empty)'}")
+    tell(args, "files:")
     for name in manifest.files[:50]:
-        print(f"  {name}")
+        tell(args, f"  {name}")
     if not args.no_diff:
         try:
             diff = bus.diff_full(root, manifest.target_branch, manifest.source_branch)
         except GitError as exc:
-            print(str(exc))
+            tell(args, str(exc))
             return 1
-        print("--- diff (truncated) ---")
-        print(diff[:8000])
+        tell(args, "--- diff (truncated) ---")
+        tell(args, diff[:8000])
     return 0
 
 
@@ -102,18 +104,15 @@ def cmd_pr_merge(args: argparse.Namespace) -> int:
         task = fetch_task(db_path, args.task)
         pr = fetch_pr(db_path, args.task)
     except KeyError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     verdict = pr.get("reviewer_verdict", "PENDING")
     if verdict != "APPROVED" and not args.force:
-        print(f"verdict is {verdict}, run review first or pass --force")
-        return 1
+        return fail(args, f"verdict is {verdict}, run review first or pass --force", 1)
     branch = str(task["branch_name"])
     target = str(pr.get("target_branch", config.project.default_branch))
     try:
         if bus.is_dirty(root):
-            print("repo dirty, commit or stash first")
-            return 1
+            return fail(args, "repo dirty, commit or stash first", 1)
         bus._run("checkout", target)
         if args.squash:
             bus._run("merge", "--squash", branch)
@@ -122,17 +121,20 @@ def cmd_pr_merge(args: argparse.Namespace) -> int:
             bus._run("merge", "--ff-only", branch)
         sha = bus._run("rev-parse", "HEAD").strip()
     except GitError as exc:
-        print(str(exc))
-        return 1
+        return fail(args, str(exc), 1)
     mark_merged(db_path, args.task)
     # drop the worktree now that the branch is merged
     if task["worktree_path"]:
         try:
             bus.worktree_remove(str(task["worktree_path"]))
         except GitError as exc:
-            print(f"merged {sha[:8]} but worktree stuck: {exc}")
+            tell(args, f"merged {sha[:8]} but worktree stuck: {exc}")
+            if is_json(args):
+                emit_ok({"sha": sha, "target": target})
             return 0
-    print(f"merged {sha[:8]} into {target}")
+    tell(args, f"merged {sha[:8]} into {target}")
+    if is_json(args):
+        emit_ok({"sha": sha, "target": target})
     return 0
 
 
@@ -145,8 +147,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     from harness.db import connect
 
     with connect(db_path) as conn:
@@ -171,18 +172,20 @@ def cmd_report(args: argparse.Namespace) -> int:
         {"title": str(task["title"]), "spec": spec, "commits": commits, "diff_stat": stat, "verdict": verdict, "out": str(out)},
     )
     if not result.ok:
-        print(f"report failed: {result.error}", file=sys.stderr)
-        return 1
-    print(f"report: {result.result['path']}")
+        return fail(args, f"report failed: {result.error}", 1)
+    tell(args, f"report: {result.result['path']}")
+    if is_json(args):
+        emit_ok({"path": str(result.result["path"])})
     return 0
 
 
-def register_pr_commands(sub) -> None:
+def register_pr_commands(sub, json_parent=None) -> None:
     # pr group plus the standalone gost report command
+    parents = [json_parent] if json_parent is not None else []
     pr_p = sub.add_parser("pr", help="local pull request lifecycle")
     pr_sub = pr_p.add_subparsers(dest="pr_cmd", required=True)
 
-    create_p = pr_sub.add_parser("create", help="snapshot branch into a manifest")
+    create_p = pr_sub.add_parser("create", help="snapshot branch into a manifest", parents=parents)
     create_p.add_argument("--root", default=".")
     create_p.add_argument("--config", default=None)
     create_p.add_argument("--db", default=None)
@@ -190,7 +193,7 @@ def register_pr_commands(sub) -> None:
     create_p.add_argument("--target", default="")
     create_p.set_defaults(func=cmd_pr_create)
 
-    show_p = pr_sub.add_parser("show", help="terminal review screen")
+    show_p = pr_sub.add_parser("show", help="terminal review screen", parents=parents)
     show_p.add_argument("--root", default=".")
     show_p.add_argument("--config", default=None)
     show_p.add_argument("--db", default=None)
@@ -198,7 +201,7 @@ def register_pr_commands(sub) -> None:
     show_p.add_argument("--no-diff", action="store_true")
     show_p.set_defaults(func=cmd_pr_show)
 
-    merge_p = pr_sub.add_parser("merge", help="merge approved branch (human gate)")
+    merge_p = pr_sub.add_parser("merge", help="merge approved branch (human gate)", parents=parents)
     merge_p.add_argument("--root", default=".")
     merge_p.add_argument("--config", default=None)
     merge_p.add_argument("--db", default=None)
@@ -207,7 +210,7 @@ def register_pr_commands(sub) -> None:
     merge_p.add_argument("--force", action="store_true", help="merge without APPROVED verdict")
     merge_p.set_defaults(func=cmd_pr_merge)
 
-    report_p = sub.add_parser("report", help="gost markdown for a task")
+    report_p = sub.add_parser("report", help="gost markdown for a task", parents=parents)
     report_p.add_argument("--root", default=".")
     report_p.add_argument("--config", default=None)
     report_p.add_argument("--db", default=None)

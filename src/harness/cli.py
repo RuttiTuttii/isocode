@@ -19,6 +19,7 @@ from harness.db import init_db, table_names
 from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus, GitError
 from harness.gitbus.store import fetch_task, mark_in_sandbox, mark_ready
+from harness.jsonout import ProviderStatus, WorkerCommit, emit, emit_fail, emit_ok, fail, is_json, json_parser, tell
 from harness.pr.cli import register_pr_commands
 from harness.providers.gateway import build_gateway
 from harness.reviewer.cli import register_review_commands
@@ -31,19 +32,20 @@ def _cmd_init(args: argparse.Namespace) -> int:
     root = Path(args.root)
     config_path = Path(args.config) if args.config else default_config_path(root)
     if config_path.exists() and not args.force:
-        print(f"config already exists: {config_path} (use --force to overwrite)")
+        tell(args, f"config already exists: {config_path} (use --force to overwrite)")
     else:
         example = Path(__file__).resolve().parents[2] / "config.example.yaml"
         if not example.is_file():
             example = Path.cwd() / "config.example.yaml"
         config_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(example, config_path)
-        print(f"wrote {config_path}")
+        tell(args, f"wrote {config_path}")
 
     config = load_config(config_path)
     db_path = Path(args.db) if args.db else Path(root) / config.database.path
     init_db(db_path)
-    print(f"db ready: {db_path} ({len(table_names(db_path))} tables/views)")
+    tables = table_names(db_path)
+    tell(args, f"db ready: {db_path} ({len(tables)} tables/views)")
     # harness state stays out of user diffs, otherwise every merge looks dirty
     gitignore = root / ".gitignore"
     try:
@@ -53,9 +55,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
                 if existing and not existing.endswith("\n"):
                     handle.write("\n")
                 handle.write(".harness/\n")
-            print("gitignored .harness/")
+            tell(args, "gitignored .harness/")
     except OSError as exc:
-        print(f"gitignore skipped: {exc}")
+        tell(args, f"gitignore skipped: {exc}")
+    if is_json(args):
+        emit_ok({"config": str(config_path), "db": str(db_path), "tables": len(tables)})
     return 0
 
 
@@ -63,52 +67,62 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # check config, db, providers and docker, print human-readable report
     config_path = Path(args.config) if args.config else default_config_path(args.root)
     if not config_path.is_file():
-        print(f"no config at {config_path}, run `harness init` first")
-        return 2
+        return fail(args, f"no config at {config_path}, run `harness init` first", 2)
     config = load_config(config_path)
-    print(f"config ok: {config_path} ({len(config.providers)} providers)")
+    tell(args, f"config ok: {config_path} ({len(config.providers)} providers)")
 
     db_path = Path(args.db) if args.db else Path(args.root) / config.database.path
     try:
         tables = table_names(db_path)
-        print(f"db ok: {db_path} ({len(tables)} tables/views)")
+        tell(args, f"db ok: {db_path} ({len(tables)} tables/views)")
     except sqlite3.Error as exc:
-        print(f"db broken: {exc}")
-        return 1
+        return fail(args, f"db broken: {exc}", 1)
 
     gateway = build_gateway(config)
     results = gateway.ping_all()
-    failed = False
-    if not results:
-        print("no providers configured")
-    for name, alive in results.items():
-        mark = "alive" if alive else "down"
-        print(f"provider {name}: {mark}")
-        if not alive:
-            failed = True
+    providers = [ProviderStatus(name=name, alive=bool(alive)) for name, alive in results.items()]
+    failed = any(not entry.alive for entry in providers)
+    if not providers:
+        tell(args, "no providers configured")
+    for entry in providers:
+        tell(args, f"provider {entry.name}: {'alive' if entry.alive else 'down'}")
 
     docker = shutil.which("docker") or shutil.which("podman")
+    runtime = Path(docker).name if docker else None
     if docker:
         try:
             proc = subprocess.run([docker, "--version"], capture_output=True, text=True, timeout=5)
-            print(f"runtime ok: {proc.stdout.strip() or docker}")
+            tell(args, f"runtime ok: {proc.stdout.strip() or docker}")
         except (subprocess.SubprocessError, OSError) as exc:
-            print(f"runtime broken: {exc}")
+            tell(args, f"runtime broken: {exc}")
     else:
-        print("runtime missing: install docker or podman for sandbox week")
-    return 1 if failed else 0
+        tell(args, "runtime missing: install docker or podman for sandbox week")
+    ok = not failed and runtime is not None
+    if is_json(args):
+        emit(
+            {
+                "ok": ok,
+                "config": str(config_path),
+                "db": str(db_path),
+                "providers": [entry.model_dump() for entry in providers],
+                "runtime": runtime,
+            }
+        )
+    return 0 if ok else 1
 
 
 def _cmd_clarify(args: argparse.Namespace) -> int:
     # stepwise interview loop, persists every turn, ends with SPEC.md + task graph
     config_path = Path(args.config) if args.config else default_config_path(args.root)
     if not config_path.is_file():
-        print(f"no config at {config_path}, run `harness init` first")
-        return 2
+        return fail(args, f"no config at {config_path}, run `harness init` first", 2)
     config = load_config(config_path)
     db_path = Path(args.db) if args.db else Path(args.root) / config.database.path
     init_db(db_path)
 
+    if is_json(args) and not args.title:
+        # sidecar never prompts, missing title falls back instead of reading stdin
+        args.title = "untitled"
     title = args.title or input("project title: ").strip() or "untitled"
     goal = args.goal or title
     max_steps = int(args.max_steps)
@@ -118,7 +132,7 @@ def _cmd_clarify(args: argparse.Namespace) -> int:
     if not args.offline:
         active = config.active_providers()
         if not active and not provider_name:
-            print("no active providers, falling back to offline questions")
+            tell(args, "no active providers, falling back to offline questions")
             args.offline = True
         else:
             provider_name = provider_name or active[0].name
@@ -132,10 +146,11 @@ def _cmd_clarify(args: argparse.Namespace) -> int:
         offline=bool(args.offline),
     )
     scripted = [a.strip() for a in (args.answers or "").split(";")] if args.answers else []
-    scripted_mode = bool(args.answers)
+    # json mode never prompts, empty answers just mean zero steps
+    scripted_mode = bool(args.answers) or is_json(args)
 
     task_id, branch = create_task(str(db_path), title)
-    print(f"task {task_id} ({branch}), goal: {goal}")
+    tell(args, f"task {task_id} ({branch}), goal: {goal}")
     turns: list[ConversationTurn] = []
     for _ in range(max_steps):
         question = engine.next_question(goal, turns)
@@ -147,11 +162,11 @@ def _cmd_clarify(args: argparse.Namespace) -> int:
             if not scripted:
                 break
             answer = scripted.pop(0)
-            print(f"[step {question.step_index}] {question.question_text} -> {answer}")
+            tell(args, f"[step {question.step_index}] {question.question_text} -> {answer}")
         else:
             answer = ask_one(question)
         if not answer:
-            print("empty answer, stopping interview")
+            tell(args, "empty answer, stopping interview")
             save_answer(str(db_path), task_id, question.step_index, "")
             break
         save_answer(str(db_path), task_id, question.step_index, answer)
@@ -168,21 +183,32 @@ def _cmd_clarify(args: argparse.Namespace) -> int:
     history = load_history(str(db_path), task_id) or turns
     spec = engine.build_spec(title, goal, history)
     if not args.yes and not scripted_mode and not confirm_spec(spec.spec_markdown):
-        print("spec rejected, answers kept in db, rerun to continue")
+        tell(args, "spec rejected, answers kept in db, rerun to continue")
         return 1
     out_dir = Path(args.root) / ".harness" / "tasks" / task_id
     spec_path, tree_path = write_spec_files(out_dir, spec)
     finish_task(str(db_path), task_id, spec)
-    print(f"spec ready: {spec_path}")
-    print(f"tasks ready: {tree_path} ({len(spec.task_tree)} nodes)")
+    tell(args, f"spec ready: {spec_path}")
+    tell(args, f"tasks ready: {tree_path} ({len(spec.task_tree)} nodes)")
+    if is_json(args):
+        emit_ok(
+            {
+                "task_id": task_id,
+                "branch": branch,
+                "spec_path": str(spec_path),
+                "tree_path": str(tree_path),
+                "nodes": len(spec.task_tree),
+                "steps": len(history),
+            }
+        )
     return 0
 
 
-def _repo_or_error(root: Path) -> GitBus | None:
+def _repo_or_error(root: Path, args: argparse.Namespace) -> GitBus | None:
     # single gate so every git command fails with the same hint
     bus = GitBus(root)
     if not bus.is_repo():
-        print(f"not a git repo: {root}")
+        fail(args, f"not a git repo: {root}", 2)
         return None
     return bus
 
@@ -195,7 +221,7 @@ def _db_for(root: Path, args: argparse.Namespace, config) -> Path:
 def _cmd_gitbus_checkout(args: argparse.Namespace) -> int:
     # create branch + worktree for a task, flip it to IN_SANDBOX
     root = Path(args.root).resolve()
-    bus = _repo_or_error(root)
+    bus = _repo_or_error(root, args)
     if bus is None:
         return 2
     config = load_config(Path(args.config) if args.config else default_config_path(args.root))
@@ -203,8 +229,7 @@ def _cmd_gitbus_checkout(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     branch = str(task["branch_name"])
     base = config.project.default_branch
     try:
@@ -212,8 +237,7 @@ def _cmd_gitbus_checkout(args: argparse.Namespace) -> int:
             base = "HEAD"
         bus.create_branch(branch, base)
     except GitError as exc:
-        print(str(exc))
-        return 1
+        return fail(args, str(exc), 1)
     worktree = root / config.sandbox.worktrees_dir / args.task
     try:
         # reuse when a previous checkout left the tree behind
@@ -221,17 +245,18 @@ def _cmd_gitbus_checkout(args: argparse.Namespace) -> int:
         if str(worktree) not in listed and not worktree.exists():
             bus.worktree_add(worktree, branch)
     except GitError as exc:
-        print(str(exc))
-        return 1
+        return fail(args, str(exc), 1)
     mark_in_sandbox(db_path, args.task, str(worktree))
-    print(f"checked out {branch} at {worktree}")
+    tell(args, f"checked out {branch} at {worktree}")
+    if is_json(args):
+        emit_ok({"branch": branch, "worktree": str(worktree)})
     return 0
 
 
 def _cmd_gitbus_commit(args: argparse.Namespace) -> int:
     # stage everything in the worktree and cut one atomic commit
     root = Path(args.root).resolve()
-    bus = _repo_or_error(root)
+    bus = _repo_or_error(root, args)
     if bus is None:
         return 2
     config = load_config(Path(args.config) if args.config else default_config_path(args.root))
@@ -239,30 +264,31 @@ def _cmd_gitbus_commit(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     if not task["worktree_path"]:
-        print("no worktree, run `harness gitbus checkout` first")
-        return 2
+        return fail(args, "no worktree, run `harness gitbus checkout` first", 2)
     worktree = Path(str(task["worktree_path"]))
     message = build_commit_message(args.message, agent=args.agent, task_id=args.task)
     try:
         bus.add_all(worktree)
         if not bus.status_short(worktree):
-            print("worktree clean, nothing to commit")
+            tell(args, "worktree clean, nothing to commit")
+            if is_json(args):
+                emit_ok({"sha": None, "clean": True})
             return 0
         sha = bus.commit(worktree, message)
     except GitError as exc:
-        print(str(exc))
-        return 1
-    print(f"committed {sha[:8]}")
+        return fail(args, str(exc), 1)
+    tell(args, f"committed {sha[:8]}")
+    if is_json(args):
+        emit_ok({"sha": sha})
     return 0
 
 
 def _cmd_gitbus_remove(args: argparse.Namespace) -> int:
     # drop the worktree entry, task returns to the ready queue
     root = Path(args.root).resolve()
-    bus = _repo_or_error(root)
+    bus = _repo_or_error(root, args)
     if bus is None:
         return 2
     config = load_config(Path(args.config) if args.config else default_config_path(args.root))
@@ -270,18 +296,20 @@ def _cmd_gitbus_remove(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     if not task["worktree_path"]:
-        print("no worktree attached")
+        tell(args, "no worktree attached")
+        if is_json(args):
+            emit_ok({})
         return 0
     try:
         bus.worktree_remove(task["worktree_path"], force=args.force)
     except GitError as exc:
-        print(str(exc))
-        return 1
+        return fail(args, str(exc), 1)
     mark_ready(db_path, args.task)
-    print(f"removed worktree for {args.task}")
+    tell(args, f"removed worktree for {args.task}")
+    if is_json(args):
+        emit_ok({})
     return 0
 
 
@@ -294,38 +322,37 @@ def _cmd_sandbox_exec(args: argparse.Namespace) -> int:
         try:
             task = fetch_task(db_path, args.task)
         except KeyError as exc:
-            print(str(exc))
-            return 2
+            return fail(args, str(exc), 2)
         if not task["worktree_path"]:
-            print("no worktree, run `harness gitbus checkout` first")
-            return 2
+            return fail(args, "no worktree, run `harness gitbus checkout` first", 2)
         workdir = Path(str(task["worktree_path"]))
     else:
         workdir = Path(args.path).resolve() if args.path else root
     cmd = [c for c in (args.cmd or []) if c != "--"]
     if not cmd:
-        print("nothing to run, pass a command after --")
-        return 2
+        return fail(args, "nothing to run, pass a command after --", 2)
     backend = args.backend or config.sandbox.backend
     try:
         resolved = resolve_backend(backend)
     except RuntimeError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     if resolved == "local":
-        print("warn: local fallback, no container isolation (install docker for zero-trust)")
+        tell(args, "warn: local fallback, no container isolation (install docker for zero-trust)")
     runner = build_runner(resolved, workdir, image=config.sandbox.image, network=config.sandbox.network)
     try:
         runner.start()
         result = runner.exec(cmd, timeout_s=args.timeout)
     except (RuntimeError, GitError, subprocess.SubprocessError) as exc:
-        print(f"sandbox failed: {exc}")
-        return 1
+        return fail(args, f"sandbox failed: {exc}", 1)
     finally:
         try:
             runner.stop()
         except Exception:
             pass
+    if is_json(args):
+        # command failure is data, ok stays true, exit_code carries it
+        emit_ok(result.model_dump(include={"exit_code", "stdout", "stderr", "duration_ms"}))
+        return 0
     if result.stdout:
         print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr:
@@ -337,7 +364,7 @@ def _cmd_sandbox_exec(args: argparse.Namespace) -> int:
 def _cmd_worker_run(args: argparse.Namespace) -> int:
     # walk the task graph, verify each node in the sandbox, commit atomically
     root = Path(args.root).resolve()
-    bus = _repo_or_error(root)
+    bus = _repo_or_error(root, args)
     if bus is None:
         return 2
     config = load_config(Path(args.config) if args.config else default_config_path(args.root))
@@ -346,23 +373,19 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
         task = fetch_task(db_path, args.task)
         spec, nodes = load_nodes_from_db(db_path, args.task)
     except KeyError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     if not nodes:
-        print("empty task graph, run `harness clarify` first")
-        return 2
+        return fail(args, "empty task graph, run `harness clarify` first", 2)
     if not task["worktree_path"] or not Path(str(task["worktree_path"])).is_dir():
-        print("no worktree, run `harness gitbus checkout` first")
-        return 2
+        return fail(args, "no worktree, run `harness gitbus checkout` first", 2)
     worktree = Path(str(task["worktree_path"]))
     backend = args.backend or config.sandbox.backend
     try:
         resolved = resolve_backend(backend)
     except RuntimeError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     if resolved == "local":
-        print("warn: local fallback, no container isolation (install docker for zero-trust)")
+        tell(args, "warn: local fallback, no container isolation (install docker for zero-trust)")
     gateway = None
     provider_name = args.provider or ""
     if not args.offline:
@@ -371,7 +394,7 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
             provider_name = provider_name or active[0].name
             gateway = build_gateway(config)
         else:
-            print("no active providers, worker falls back to offline stubs")
+            tell(args, "no active providers, worker falls back to offline stubs")
             args.offline = True
     runner = build_runner(resolved, worktree, image=config.sandbox.image, network=config.sandbox.network)
     loop = WorkerLoop(
@@ -388,40 +411,45 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
         runner.start()
         shas = loop.run_all(nodes, args.task, spec, db_path)
     except WorkerError as exc:
-        print(f"worker failed: {exc}")
+        if is_json(args):
+            emit_fail(f"worker failed: {exc}", node=exc.node_id)
+        else:
+            print(f"worker failed: {exc}")
         return 1
     except (RuntimeError, GitError) as exc:
-        print(f"worker failed: {exc}")
-        return 1
+        return fail(args, f"worker failed: {exc}", 1)
     finally:
         try:
             runner.stop()
         except Exception:
             pass
     for node, sha in zip(nodes, shas):
-        print(f"{node.id} -> {sha[:8]}")
+        tell(args, f"{node.id} -> {sha[:8]}")
+    if is_json(args):
+        emit_ok({"commits": [WorkerCommit(node=node.id, sha=sha).model_dump() for node, sha in zip(nodes, shas)]})
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     # keep cli declarative, handlers above do the real work
     parser = argparse.ArgumentParser(prog="harness", description="agent git harness")
+    jp = json_parser()
     sub = parser.add_subparsers(dest="command", required=True)
 
-    init_p = sub.add_parser("init", help="create config.yaml and init sqlite db")
+    init_p = sub.add_parser("init", help="create config.yaml and init sqlite db", parents=[jp])
     init_p.add_argument("--root", default=".", help="project root")
     init_p.add_argument("--config", default=None, help="config path override")
     init_p.add_argument("--db", default=None, help="db path override")
     init_p.add_argument("--force", action="store_true", help="overwrite existing config")
     init_p.set_defaults(func=_cmd_init)
 
-    doctor_p = sub.add_parser("doctor", help="check env, db and provider liveness")
+    doctor_p = sub.add_parser("doctor", help="check env, db and provider liveness", parents=[jp])
     doctor_p.add_argument("--root", default=".", help="project root")
     doctor_p.add_argument("--config", default=None, help="config path override")
     doctor_p.add_argument("--db", default=None, help="db path override")
     doctor_p.set_defaults(func=_cmd_doctor)
 
-    clarify_p = sub.add_parser("clarify", help="run stepwise interview and build SPEC.md")
+    clarify_p = sub.add_parser("clarify", help="run stepwise interview and build SPEC.md", parents=[jp])
     clarify_p.add_argument("--root", default=".", help="project root")
     clarify_p.add_argument("--config", default=None, help="config path override")
     clarify_p.add_argument("--db", default=None, help="db path override")
@@ -438,14 +466,14 @@ def build_parser() -> argparse.ArgumentParser:
     gitbus_p = sub.add_parser("gitbus", help="branch and worktree coordination")
     gitbus_sub = gitbus_p.add_subparsers(dest="gitbus_cmd", required=True)
 
-    checkout_p = gitbus_sub.add_parser("checkout", help="create branch + worktree for a task")
+    checkout_p = gitbus_sub.add_parser("checkout", help="create branch + worktree for a task", parents=[jp])
     checkout_p.add_argument("--root", default=".", help="repo root")
     checkout_p.add_argument("--config", default=None, help="config path override")
     checkout_p.add_argument("--db", default=None, help="db path override")
     checkout_p.add_argument("--task", required=True, help="task id from clarify")
     checkout_p.set_defaults(func=_cmd_gitbus_checkout)
 
-    commit_p = gitbus_sub.add_parser("commit", help="atomic commit of the task worktree")
+    commit_p = gitbus_sub.add_parser("commit", help="atomic commit of the task worktree", parents=[jp])
     commit_p.add_argument("--root", default=".", help="repo root")
     commit_p.add_argument("--config", default=None, help="config path override")
     commit_p.add_argument("--db", default=None, help="db path override")
@@ -454,7 +482,7 @@ def build_parser() -> argparse.ArgumentParser:
     commit_p.add_argument("--agent", default="worker", help="trailer agent name")
     commit_p.set_defaults(func=_cmd_gitbus_commit)
 
-    remove_p = gitbus_sub.add_parser("remove", help="drop the task worktree")
+    remove_p = gitbus_sub.add_parser("remove", help="drop the task worktree", parents=[jp])
     remove_p.add_argument("--root", default=".", help="repo root")
     remove_p.add_argument("--config", default=None, help="config path override")
     remove_p.add_argument("--db", default=None, help="db path override")
@@ -464,7 +492,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sandbox_p = sub.add_parser("sandbox", help="isolated command execution")
     sandbox_sub = sandbox_p.add_subparsers(dest="sandbox_cmd", required=True)
-    exec_p = sandbox_sub.add_parser("exec", help="run one command in the sandbox")
+    exec_p = sandbox_sub.add_parser("exec", help="run one command in the sandbox", parents=[jp])
     exec_p.add_argument("--root", default=".", help="repo root")
     exec_p.add_argument("--config", default=None, help="config path override")
     exec_p.add_argument("--db", default=None, help="db path override")
@@ -477,7 +505,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     worker_p = sub.add_parser("worker", help="autonomous task graph execution")
     worker_sub = worker_p.add_subparsers(dest="worker_cmd", required=True)
-    run_p = worker_sub.add_parser("run", help="execute all nodes with verify + commit")
+    run_p = worker_sub.add_parser("run", help="execute all nodes with verify + commit", parents=[jp])
     run_p.add_argument("--root", default=".", help="repo root")
     run_p.add_argument("--config", default=None, help="config path override")
     run_p.add_argument("--db", default=None, help="db path override")
@@ -489,8 +517,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--max-attempts", default=3, help="self-heal retries per node")
     run_p.set_defaults(func=_cmd_worker_run)
 
-    register_pr_commands(sub)
-    register_review_commands(sub)
+    register_pr_commands(sub, jp)
+    register_review_commands(sub, jp)
     return parser
 
 

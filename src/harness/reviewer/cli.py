@@ -9,6 +9,7 @@ from harness.config import HarnessConfig, default_config_path, load_config
 from harness.db import init_db
 from harness.gitbus.manager import GitBus
 from harness.gitbus.store import fetch_task
+from harness.jsonout import emit_ok, fail, is_json, tell
 from harness.pr.manifest import build_manifest, write_manifest
 from harness.pr.store import create_or_update_pr, set_verdict
 from harness.providers.gateway import build_gateway
@@ -20,8 +21,7 @@ def cmd_review_run(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     bus = GitBus(root)
     if not bus.is_repo():
-        print(f"not a git repo: {root}")
-        return 2
+        return fail(args, f"not a git repo: {root}", 2)
     config_path = Path(args.config) if args.config else default_config_path(args.root)
     # missing config means defaults, rules-only review still works
     config = load_config(config_path) if config_path.is_file() else HarnessConfig()
@@ -30,8 +30,7 @@ def cmd_review_run(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        print(str(exc))
-        return 2
+        return fail(args, str(exc), 2)
     branch = str(task["branch_name"])
     target = args.target or config.project.default_branch
     worktree = str(task["worktree_path"] or root)
@@ -44,32 +43,38 @@ def cmd_review_run(args: argparse.Namespace) -> int:
             provider_name = provider_name or active[0].name
             gateway = build_gateway(config)
         else:
-            print("no active providers, rules-only review")
+            tell(args, "no active providers, rules-only review")
             args.offline = True
 
     engine = ReviewerEngine(
         hub=default_hub(), gateway=gateway, provider_name=provider_name, model=args.model
     )
     report = engine.review(args.task, root, branch, target, worktree, offline=bool(args.offline))
-    set_verdict(db_path, args.task, report.verdict, report.critique)
+    # upsert first so set_verdict always has a row to update, otherwise the
+    # verdict from this review is silently lost when no pr exists yet
     create_or_update_pr(db_path, args.task, branch, target, report.diff_stat)
+    set_verdict(db_path, args.task, report.verdict, report.critique)
     manifest = build_manifest(bus, root, args.task, branch, target, verdict=report.verdict, critique=report.critique)
     write_manifest(root, manifest)
-    print(f"verdict: {report.verdict} ({report.files} files)")
+    if is_json(args):
+        emit_ok(report.model_dump(include={"verdict", "critique", "diff_stat"}) | {"files": report.files})
+        return 0
+    tell(args, f"verdict: {report.verdict} ({report.files} files)")
     for note in report.critique:
-        print(f"  - {note}")
+        tell(args, f"  - {note}")
     if report.verdict == "APPROVED":
-        print(f"ready to merge: harness pr merge --root {args.root} --task {args.task}")
+        tell(args, f"ready to merge: harness pr merge --root {args.root} --task {args.task}")
     else:
-        print("fix the notes, rerun worker, then review again")
+        tell(args, "fix the notes, rerun worker, then review again")
     return 0
 
 
-def register_review_commands(sub) -> None:
+def register_review_commands(sub, json_parent=None) -> None:
     # top-level review group with a single run command for v0.1
+    parents = [json_parent] if json_parent is not None else []
     review_p = sub.add_parser("review", help="audit a task branch before merge")
     review_sub = review_p.add_subparsers(dest="review_cmd", required=True)
-    run_p = review_sub.add_parser("run", help="run all checks and store verdict")
+    run_p = review_sub.add_parser("run", help="run all checks and store verdict", parents=parents)
     run_p.add_argument("--root", default=".")
     run_p.add_argument("--config", default=None)
     run_p.add_argument("--db", default=None)
