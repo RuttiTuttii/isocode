@@ -21,8 +21,11 @@ from harness.gitbus.manager import GitBus, GitError
 from harness.gitbus.store import fetch_task, mark_in_sandbox, mark_ready
 from harness.jsonout import ProviderStatus, WorkerCommit, emit, emit_fail, emit_ok, fail, is_json, json_parser, tell
 from harness.pr.cli import register_pr_commands
+from harness.pr.manifest import build_manifest, write_manifest
+from harness.pr.store import create_or_update_pr, fetch_pr, set_verdict
 from harness.providers.gateway import build_gateway
 from harness.reviewer.cli import register_review_commands
+from harness.reviewer.engine import ReviewerEngine, default_hub
 from harness.sandbox.runner import build_runner, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
 
@@ -481,6 +484,90 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_worker_fix(args: argparse.Namespace) -> int:
+    # fixup rounds: review notes back into the sandbox until APPROVED or cap
+    root = Path(args.root).resolve()
+    bus = _repo_or_error(root, args)
+    if bus is None:
+        return 2
+    config = load_config(Path(args.config) if args.config else default_config_path(args.root))
+    db_path = _db_for(root, args, config)
+    init_db(db_path)
+    try:
+        task = fetch_task(db_path, args.task)
+        pr = fetch_pr(db_path, args.task)
+        spec, _ = load_nodes_from_db(db_path, args.task)
+    except KeyError as exc:
+        return fail(args, str(exc), 2)
+    import json as _json
+
+    try:
+        critique = _json.loads(pr.get("reviewer_critique") or "[]")
+    except (ValueError, TypeError):
+        critique = []
+    if pr.get("reviewer_verdict") != "CHANGES_REQUESTED" or not critique:
+        return fail(args, "nothing to fix, verdict is not CHANGES_REQUESTED", 1)
+    if not task["worktree_path"] or not Path(str(task["worktree_path"])).is_dir():
+        return fail(args, "no worktree, run `harness gitbus checkout` first", 2)
+    worktree = Path(str(task["worktree_path"]))
+    branch = str(task["branch_name"])
+    target = str(pr.get("target_branch", config.project.default_branch))
+    gateway = None
+    provider_name = args.provider or ""
+    if args.offline:
+        return fail(args, "offline mode cannot address review notes, need an llm", 1)
+    active = config.active_providers()
+    if not active:
+        return fail(args, "no active providers for the fix loop", 1)
+    provider_name = provider_name or active[0].name
+    gateway = build_gateway(config)
+    backend = args.backend or config.sandbox.backend
+    try:
+        resolved = resolve_backend(backend)
+    except RuntimeError as exc:
+        return fail(args, str(exc), 2)
+    runner = build_runner(resolved, worktree, image=config.sandbox.image, network=config.sandbox.network)
+    loop = WorkerLoop(
+        sandbox=runner, gitbus=bus, worktree=worktree, gateway=gateway,  # type: ignore[arg-type]
+        provider_name=provider_name, model=args.model,
+        offline=False, max_attempts=int(args.max_attempts),
+    )
+    engine = ReviewerEngine(hub=default_hub(), gateway=gateway, provider_name=provider_name, model=args.model)
+    shas: list[str] = []
+    verdict = "CHANGES_REQUESTED"
+    max_rounds = int(args.max_rounds)
+    try:
+        runner.start()
+        for round_no in range(1, max_rounds + 1):
+            diff = bus.diff_full(root, target, branch)
+            try:
+                sha = loop.fix_review(args.task, spec, critique, diff)
+                shas.append(sha)
+                tell(args, f"round {round_no}: fixup {sha[:8]}")
+            except WorkerError as exc:
+                return fail(args, f"worker failed: {exc}", 1, node=exc.node_id)
+            report = engine.review(args.task, root, branch, target, worktree, offline=bool(args.offline_llm))
+            verdict = report.verdict
+            critique = report.critique
+            set_verdict(db_path, args.task, verdict, critique)
+            create_or_update_pr(db_path, args.task, branch, target, report.diff_stat)
+            write_manifest(root, build_manifest(bus, root, args.task, branch, target, verdict=verdict, critique=critique))
+            tell(args, f"round {round_no}: verdict {verdict}")
+            if verdict == "APPROVED":
+                break
+    finally:
+        try:
+            runner.stop()
+        except Exception:
+            pass
+    payload = {"rounds": len(shas), "verdict": verdict, "shas": shas}
+    if is_json(args):
+        emit_ok(payload)
+    else:
+        tell(args, f"verdict: {verdict} after {len(shas)} fixup round(s)")
+    return 0 if verdict == "APPROVED" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     # keep cli declarative, handlers above do the real work
     parser = argparse.ArgumentParser(prog="harness", description="agent git harness")
@@ -567,6 +654,20 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--offline", action="store_true", help="template stubs, no llm")
     run_p.add_argument("--max-attempts", default=3, help="self-heal retries per node")
     run_p.set_defaults(func=_cmd_worker_run)
+
+    fix_p = worker_sub.add_parser("fix", help="address review notes, re-verify, re-review", parents=[jp])
+    fix_p.add_argument("--root", default=".", help="repo root")
+    fix_p.add_argument("--config", default=None, help="config path override")
+    fix_p.add_argument("--db", default=None, help="db path override")
+    fix_p.add_argument("--task", required=True, help="task id")
+    fix_p.add_argument("--provider", default="", help="provider name from config")
+    fix_p.add_argument("--model", default="default", help="model id for patches")
+    fix_p.add_argument("--backend", default="", help="auto, docker or local")
+    fix_p.add_argument("--offline", action="store_true", help="refuse, fix needs an llm")
+    fix_p.add_argument("--offline-llm", action="store_true", help="rules-only re-review, no llm audit")
+    fix_p.add_argument("--max-attempts", default=3, help="self-heal retries per round")
+    fix_p.add_argument("--max-rounds", default=2, help="fix-review rounds before giving up")
+    fix_p.set_defaults(func=_cmd_worker_fix)
 
     register_pr_commands(sub, jp)
     register_review_commands(sub, jp)

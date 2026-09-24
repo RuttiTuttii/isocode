@@ -55,6 +55,15 @@
 - Node failure: failure envelope `{"ok": false, "error": "[t2] gave up ...", "node": "t2"}`.
 - Resume: reruns skip DONE nodes, entries carry additive `"skipped": true` with the old sha.
 
+## worker fix
+
+`harness worker fix --root R --task T --json [--max-rounds 2]`
+
+- Needs a CHANGES_REQUESTED verdict, feeds notes back into the sandbox,
+  re-verifies, re-reviews until APPROVED or the round cap.
+- ok: `{"ok": true, "rounds": 1, "verdict": "APPROVED", "shas": ["abc..."]}`
+- Still red: exit 1 with the last verdict in the payload.
+
 ## pr create / show / merge
 
 - create: `{"ok": true, "manifest": "<path>", "files": 3, "commits": 3}`

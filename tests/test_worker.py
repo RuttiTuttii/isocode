@@ -88,6 +88,54 @@ def test_plan_parses_llm_json():
     assert plan.commit_subject.startswith("feat")
 
 
+def test_plan_delete_guards(tmp_path: Path):
+    # delete list parses, escapes and git internals rejected
+    from harness.sandbox.worker import apply_plan, parse_plan_json as _parse
+
+    node = TaskNode(id="t1", title="demo")
+    raw = '{"files": {}, "delete": ["gone.txt", "../evil", "/abs", ".git/config"], "commands": ["true"], "commit_subject": "x"}'
+    plan = _parse(raw, node)
+    assert plan.delete == ["gone.txt"]
+    (tmp_path / "gone.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "keep.txt").write_text("y", encoding="utf-8")
+    apply_plan(tmp_path, plan)
+    assert not (tmp_path / "gone.txt").exists()
+    assert (tmp_path / "keep.txt").is_file()
+
+
+def test_fix_review_deletes_and_commits(tmp_path: Path):
+    # stub gateway returns a delete plan, fixup commit removes the junk file
+    import json as _json
+
+    from harness.sandbox.worker import WorkerLoop as _Loop
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    bus = GitBus(repo)
+    tree = repo
+    (tree / "junk.db").write_text("blob", encoding="utf-8")
+
+    plan_json = _json.dumps(
+        {"files": {}, "delete": ["junk.db"], "commands": ["test ! -f junk.db"], "commit_subject": "fix: drop junk db"}
+    )
+
+    class _stub_resp:
+        text = plan_json
+
+    class _stub_gateway:
+        def chat(self, provider, request, timeout_s=60.0):
+            return _stub_resp()
+
+    loop = _Loop(
+        sandbox=LocalSandbox(tree), gitbus=bus, worktree=tree,
+        gateway=_stub_gateway(), provider_name="p", model="m",
+    )
+    sha = loop.fix_review("abc", "spec", ["generated state in diff (junk.db)"], "diff --git junk.db")
+    assert len(sha) == 40
+    assert not (tree / "junk.db").exists()
+
+
 def test_worker_gives_up(tmp_path: Path):
     # failing verify commands exhaust attempts and raise with the node id
     import pytest
