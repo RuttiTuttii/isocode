@@ -1,0 +1,45 @@
+# example config, copy me to config.yaml and fill in your keys
+# keep secrets in env vars, not in git
+
+project:
+  name: "demo"
+  root_path: "."
+  default_branch: "main"
+
+# one entry per backend you want to talk to
+# protocol is either openai, anthropic or ollama (openai-compatible local)
+providers:
+  - name: "local-ollama"
+    base_url: "http://localhost:11434"
+    protocol_type: "ollama"
+    # {env:NAME} gets expanded from environment at load time
+    api_key: "{env:OLLAMA_API_KEY}"
+    max_concurrency: 3
+    is_active: true
+  - name: "openai-proxy"
+    base_url: "https://api.openai.com"
+    protocol_type: "openai"
+    api_key: "{env:OPENAI_API_KEY}"
+    max_concurrency: 3
+    is_active: false
+
+# global safety rails for parallel subagents
+concurrency:
+  default_limit: 3
+
+# where the sqlite file lives (simple, crash-resilient, git-friendly)
+database:
+  path: ".harness/harness.db"
+
+# isolated execution, auto prefers docker/podman, local is a dev fallback
+sandbox:
+  backend: "auto"
+  image: "python:3.12-slim"
+  network: "none"
+  worktrees_dir: ".harness/worktrees"
+
+# sidecar analyzers, empty command means builtin only (graceful fallback)
+mcp:
+  graphify_command: []
+  gost_command: []
+  ida_command: []
