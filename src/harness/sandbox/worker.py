@@ -10,7 +10,7 @@ from pathlib import Path
 from harness.clarifier.types import TaskNode
 from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus
-from harness.providers.base import ChatMessage, ChatRequest
+from harness.providers.base import ChatMessage, ChatRequest, ProviderError
 from harness.sandbox.types import SandboxRunner
 
 
@@ -140,7 +140,18 @@ class WorkerLoop:
                     self.provider_name,
                     ChatRequest(messages=messages, model=self.model, max_tokens=2048, temperature=0.2),
                 )
-                plan = parse_plan_json(resp.text, TaskNode(id="fix", title="address review notes"))
+                try:
+                    plan = parse_plan_json(resp.text, TaskNode(id="fix", title="address review notes"))
+                except ValueError as exc:
+                    # conversational repair, tell the model what broke instead of resending
+                    last_error = f"invalid json: {exc}"
+                    messages.append(
+                        ChatMessage(role="user", content=f"that was not valid json ({exc}), reply with json only.")
+                    )
+                    continue
+            except ProviderError as exc:
+                last_error = str(exc)[:500]
+                continue
             except Exception as exc:
                 last_error = str(exc)[:500]
                 continue

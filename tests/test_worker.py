@@ -103,8 +103,7 @@ def test_plan_delete_guards(tmp_path: Path):
     assert (tmp_path / "keep.txt").is_file()
 
 
-def test_fix_review_deletes_and_commits(tmp_path: Path):
-    # stub gateway returns a delete plan, fixup commit removes the junk file
+def test_fix_review_deletes_and_commits(tmp_path: Path):    # stub gateway returns a delete plan, fixup commit removes the junk file
     import json as _json
 
     from harness.sandbox.worker import WorkerLoop as _Loop
@@ -157,3 +156,38 @@ def test_worker_gives_up(tmp_path: Path):
     with pytest.raises(WorkerError):
         bad.run_node(TaskNode(id="t9", title="boom"), "abc", "spec")
     _ = loop
+
+
+def test_fix_review_repairs_non_json(tmp_path: Path):
+    # prose first reply triggers conversational repair, second valid plan wins
+    import json as _json
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    bus = GitBus(repo)
+    tree = repo
+    (tree / "junk.db").write_text("blob", encoding="utf-8")
+
+    plan_json = _json.dumps(
+        {"files": {}, "delete": ["junk.db"], "commands": ["test ! -f junk.db"], "commit_subject": "fix: drop junk"}
+    )
+    calls = {"n": 0}
+
+    class _flaky_gateway:
+        def chat(self, provider, request, timeout_s=60.0):
+            calls["n"] += 1
+
+            class _resp:
+                text = "sure, here you go, let me think about it..." if calls["n"] == 1 else plan_json
+
+            return _resp()
+
+    loop = WorkerLoop(
+        sandbox=LocalSandbox(tree), gitbus=bus, worktree=tree,
+        gateway=_flaky_gateway(), provider_name="p", model="m",
+    )
+    sha = loop.fix_review("abc", "spec", ["generated state (junk.db)"], "diff")
+    assert len(sha) == 40
+    assert calls["n"] == 2
+    assert not (tree / "junk.db").exists()

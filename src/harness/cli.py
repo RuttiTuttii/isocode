@@ -539,13 +539,7 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
     try:
         runner.start()
         for round_no in range(1, max_rounds + 1):
-            diff = bus.diff_full(root, target, branch)
-            try:
-                sha = loop.fix_review(args.task, spec, critique, diff)
-                shas.append(sha)
-                tell(args, f"round {round_no}: fixup {sha[:8]}")
-            except WorkerError as exc:
-                return fail(args, f"worker failed: {exc}", 1, node=exc.node_id)
+            # review first: a previous fixup may already be enough, no model call needed
             report = engine.review(args.task, root, branch, target, worktree, offline=bool(args.offline_llm))
             verdict = report.verdict
             critique = report.critique
@@ -555,6 +549,13 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
             tell(args, f"round {round_no}: verdict {verdict}")
             if verdict == "APPROVED":
                 break
+            diff = bus.diff_full(root, target, branch)
+            try:
+                sha = loop.fix_review(args.task, spec, critique, diff)
+                shas.append(sha)
+                tell(args, f"round {round_no}: fixup {sha[:8]}")
+            except WorkerError as exc:
+                return fail(args, f"worker failed: {exc}", 1, node=exc.node_id)
     finally:
         try:
             runner.stop()
