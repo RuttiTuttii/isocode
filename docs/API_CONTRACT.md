@@ -53,6 +53,7 @@
 
 - ok: `{"ok": true, "commits": [{"node": "t1", "sha": "abc..."}]}`
 - Node failure: failure envelope `{"ok": false, "error": "[t2] gave up ...", "node": "t2"}`.
+- Resume: reruns skip DONE nodes, entries carry additive `"skipped": true` with the old sha.
 
 ## pr create / show / merge
 

@@ -43,3 +43,14 @@ mcp:
   graphify_command: []
   gost_command: []
   ida_command: []
+
+# example: cheap openai-compatible proxy, key only via env, never commit it
+# providers:
+#   - name: "cheapvibecode"
+#     base_url: "https://ru.cheapvibecode.ru"
+#     protocol_type: "openai"
+#     api_key: "{env:CHEAPVIBECODE_API_KEY}"
+#     max_concurrency: 3
+#     is_active: true
+# cheap reasoning model for worker loops (0.3x), needs max_tokens headroom (see engine.py)
+#   --model glm-5.3-flash

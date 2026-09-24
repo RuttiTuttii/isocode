@@ -51,3 +51,24 @@ def record_run(
             "VALUES (?, ?, ?, ?, ?, ?)",
             (uuid.uuid4().hex, task_id, role, status, duration_ms, exit_code),
         )
+
+
+def done_nodes(db_path: str | Path, task_id: str) -> dict[str, str]:
+    # node_id -> sha for finished nodes, drives resume on reruns
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT node_id, sha FROM worker_progress WHERE task_id=? AND status='DONE'",
+            (task_id,),
+        ).fetchall()
+    return {str(row["node_id"]): str(row["sha"]) for row in rows}
+
+
+def mark_node_done(db_path: str | Path, task_id: str, node_id: str, sha: str) -> None:
+    # upsert so retries overwrite, never duplicate
+    with connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO worker_progress (task_id, node_id, sha, status) VALUES (?, ?, ?, 'DONE') "
+            "ON CONFLICT(task_id, node_id) DO UPDATE SET sha=excluded.sha, status='DONE', "
+            "updated_at=CURRENT_TIMESTAMP",
+            (task_id, node_id, sha),
+        )

@@ -93,6 +93,16 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- per-node worker progress, resume skips DONE nodes on reruns
+CREATE TABLE IF NOT EXISTS worker_progress (
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    node_id VARCHAR(100) NOT NULL,
+    sha VARCHAR(40) NOT NULL DEFAULT '',
+    status VARCHAR(50) NOT NULL DEFAULT 'DONE',
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (task_id, node_id)
+);
+
 -- security and change audit log
 CREATE TABLE IF NOT EXISTS audit_logs (
     id TEXT PRIMARY KEY,

@@ -41,11 +41,32 @@ def test_offline_run_commits_per_node(tmp_path: Path):
     real_task_id, _ = _mk_task(db, "worker demo")
     loop = WorkerLoop(sandbox=LocalSandbox(tree), gitbus=bus, worktree=tree, offline=True)
     nodes = [TaskNode(id="t1", title="first"), TaskNode(id="t2", title="second")]
-    shas = loop.run_all(nodes, real_task_id, "spec", db)
-    assert len(shas) == 2
+    outcomes = loop.run_all(nodes, real_task_id, "spec", db)
+    assert len(outcomes) == 2
+    assert all(not o.skipped and len(o.sha) == 40 for o in outcomes)
     assert (tree / ".harness" / "worker" / "t2.md").is_file()
     subjects = bus.log_subjects(repo, "main", "task/abc-demo")
     assert any("t1" in s for s in subjects)
+
+    # rerun resumes: both nodes DONE, no new commits, both skipped
+    before = bus.log_subjects(repo, "main", "task/abc-demo")
+    rerun = loop.run_all(nodes, real_task_id, "spec", db)
+    assert all(o.skipped for o in rerun)
+    assert [o.sha for o in rerun] == [o.sha for o in outcomes]
+    assert bus.log_subjects(repo, "main", "task/abc-demo") == before
+
+
+def test_file_tree_lists_worktree(tmp_path: Path):
+    # retry context shows real layout, skips vcs and cache dirs
+    from harness.sandbox.worker import WorkerLoop as _Loop
+
+    (tmp_path / "a.py").write_text("x\n", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref\n", encoding="utf-8")
+    loop = _Loop(sandbox=None, gitbus=None, worktree=tmp_path, offline=True)  # type: ignore[arg-type]
+    tree = loop._file_tree()
+    assert "a.py" in tree
+    assert ".git" not in tree
 
 
 def test_unsafe_paths_rejected(tmp_path: Path):

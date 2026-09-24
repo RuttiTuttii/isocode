@@ -16,9 +16,10 @@ class ProviderStatus(BaseModel):
 
 
 class WorkerCommit(BaseModel):
-    # one entry of the worker run commits array
+    # one entry of the worker run commits array, skipped means resume hit
     node: str
     sha: str
+    skipped: bool = False
 
 
 class FailEnvelope(BaseModel):

@@ -30,6 +30,14 @@ class WorkerPlan:
 
 
 @dataclass
+class WorkerOutcome:
+    # one node result, skipped means resume found it DONE already
+    node_id: str
+    sha: str = ""
+    skipped: bool = False
+
+
+@dataclass
 class WorkerLoop:
     # owns the per-node loop, sandbox and gitbus injected for tests
     sandbox: SandboxRunner
@@ -40,6 +48,22 @@ class WorkerLoop:
     model: str = "default"
     offline: bool = False
     max_attempts: int = 3
+
+    def _file_tree(self, limit: int = 80) -> str:
+        # relative file list so the model sees the real layout, not a guess
+        skip = {".git", ".harness", "__pycache__", ".venv", "node_modules"}
+        found: list[str] = []
+        for path in sorted(self.worktree.rglob("*")):
+            if len(found) >= limit:
+                break
+            if any(part in skip for part in path.parts):
+                continue
+            if path.is_file():
+                try:
+                    found.append(str(path.relative_to(self.worktree)))
+                except ValueError:
+                    continue
+        return "\n".join(found) or "(empty worktree)"
 
     def _offline_plan(self, node: TaskNode) -> WorkerPlan:
         # deterministic stub under .harness, never touches user source files
@@ -56,6 +80,7 @@ class WorkerLoop:
         prompt = (
             f"task node {node.id}: {node.title}\n"
             f"project spec:\n{spec[:3000]}\n"
+            f"current files in worktree (extend them, do not reinvent layout):\n{self._file_tree()}\n"
             + (f"previous attempt failed:\n{last_error[:2000]}\nfix the files.\n" if last_error else "")
             + "reply with strict json only: "
             '{"files": [{"path": str, "content": str}], "commands": [str], "commit_subject": str}. '
@@ -112,23 +137,30 @@ class WorkerLoop:
                 return False, "\n".join(logs)[-3000:]
         return True, "\n".join(logs)[-3000:]
 
-    def run_all(self, nodes: list[TaskNode], task_id: str, spec: str, db_path: str | Path) -> list[str]:
-        # sequential over the graph order caller provides, records each run in db
-        from harness.gitbus.store import record_run
+    def run_all(
+        self, nodes: list[TaskNode], task_id: str, spec: str, db_path: str | Path
+    ) -> list[WorkerOutcome]:
+        # sequential over the graph, DONE nodes skipped so reruns resume cleanly
+        from harness.gitbus.store import done_nodes, mark_node_done, record_run
 
-        shas: list[str] = []
+        done = done_nodes(db_path, task_id)
+        outcomes: list[WorkerOutcome] = []
         for node in nodes:
+            if node.id in done:
+                outcomes.append(WorkerOutcome(node_id=node.id, sha=done[node.id], skipped=True))
+                continue
             started = time.monotonic()
             try:
                 sha = self.run_node(node, task_id, spec)
                 record_run(db_path, task_id, "WORKER", "OK", int((time.monotonic() - started) * 1000))
-                shas.append(sha)
+                mark_node_done(db_path, task_id, node.id, sha)
+                outcomes.append(WorkerOutcome(node_id=node.id, sha=sha))
             except WorkerError:
                 record_run(
                     db_path, task_id, "WORKER", "FAILED", int((time.monotonic() - started) * 1000), exit_code=1
                 )
                 raise
-        return shas
+        return outcomes
 
 
 def shlex_quote(path: str) -> str:

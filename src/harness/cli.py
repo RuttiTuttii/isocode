@@ -418,6 +418,7 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
         return 2
     config = load_config(Path(args.config) if args.config else default_config_path(args.root))
     db_path = _db_for(root, args, config)
+    init_db(db_path)
     try:
         task = fetch_task(db_path, args.task)
         spec, nodes = load_nodes_from_db(db_path, args.task)
@@ -458,7 +459,7 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
     )
     try:
         runner.start()
-        shas = loop.run_all(nodes, args.task, spec, db_path)
+        outcomes = loop.run_all(nodes, args.task, spec, db_path)
     except WorkerError as exc:
         if is_json(args):
             emit_fail(f"worker failed: {exc}", node=exc.node_id)
@@ -472,10 +473,11 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
             runner.stop()
         except Exception:
             pass
-    for node, sha in zip(nodes, shas):
-        tell(args, f"{node.id} -> {sha[:8]}")
+    for outcome in outcomes:
+        mark = "skipped" if outcome.skipped else outcome.sha[:8]
+        tell(args, f"{outcome.node_id} -> {mark}")
     if is_json(args):
-        emit_ok({"commits": [WorkerCommit(node=node.id, sha=sha).model_dump() for node, sha in zip(nodes, shas)]})
+        emit_ok({"commits": [WorkerCommit(node=o.node_id, sha=o.sha, skipped=o.skipped).model_dump() for o in outcomes]})
     return 0
 
 

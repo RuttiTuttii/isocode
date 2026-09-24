@@ -104,9 +104,10 @@ class ClarifierEngine:
 
         messages = build_next_question_messages(goal, history, step)
         try:
+            # 1024 headroom: reasoning models spend budget on reasoning_content first
             resp = self.gateway.chat(  # type: ignore[attr-defined]
                 self.provider_name,
-                ChatRequest(messages=messages, model=self.model, max_tokens=512, temperature=0.3),
+                ChatRequest(messages=messages, model=self.model, max_tokens=1024, temperature=0.3),
             )
         except Exception:
             # backend hiccup, degrade to offline question instead of crashing
