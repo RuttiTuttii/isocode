@@ -1,0 +1,7 @@
+{
+  "ok": true,
+  "config": "/home/demo/projects/demo/config.yaml",
+  "db": "/home/demo/projects/demo/.harness/harness.db",
+  "providers": [{ "name": "local-ollama", "alive": false }],
+  "runtime": null
+}

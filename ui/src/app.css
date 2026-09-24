@@ -1,0 +1,16 @@
+/* baseline tweaks only, component styles live next to their markup */
+:root {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  background: #fafafa;
+}
+
+code {
+  font-family: monospace;
+  background: #eee;
+  padding: 0.05rem 0.3rem;
+  border-radius: 0.25rem;
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "default permissions for the harness setup wizard",
+  "windows": ["main"],
+  "permissions": ["core:default", "shell:allow-spawn", "shell:allow-open"]
+}
