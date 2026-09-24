@@ -123,6 +123,9 @@ class GitBus:
             if not line.startswith("??"):
                 continue
             rel = line[3:].strip().strip('"')
+            # directories listed with a trailing slash are never safe-dropped
+            if rel.endswith("/") or not (root / rel).is_file():
+                continue
             try:
                 blob = self._run("rev-parse", f"{branch}:{rel}", cwd=path).strip()
             except GitError:
