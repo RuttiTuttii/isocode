@@ -10,7 +10,8 @@ import initFixture from "../mocks/init.json";
 const MOCK_KEY = "harness.mock";
 const CONTRACT_VERSION = 1;
 
-// mock stays on unless explicitly disabled, so the wizard works with no backend
+// live is the default now that the sidecar speaks contract v1;
+// fixtures only serve as a fallback when the binary is missing or crashes
 function defaultMock(): boolean {
   // build-time flag wins when set, otherwise fall back to stored choice
   const flag = import.meta.env.VITE_MOCK as string | undefined;
@@ -20,9 +21,9 @@ function defaultMock(): boolean {
     const stored = localStorage.getItem(MOCK_KEY);
     if (stored !== null) return stored !== "0";
   } catch {
-    // storage can be unavailable in some webviews, mock is the safe default
+    // storage can be unavailable in some webviews, live is the safe default
   }
-  return true;
+  return false;
 }
 
 let mockMode = defaultMock();
