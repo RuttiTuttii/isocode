@@ -12,7 +12,7 @@ from harness.mcp.graphify import NativeGraphProvider
 from harness.mcp.hub import Hub
 from harness.mcp.ida import IdaProvider
 from harness.providers.base import ChatMessage, ChatRequest
-from harness.reviewer.checks import check_size, scan_secrets
+from harness.reviewer.checks import check_hygiene, check_size, scan_secrets
 
 
 class ReviewReport(BaseModel):
@@ -74,6 +74,10 @@ class ReviewerEngine:
         size_note = check_size(files, diff_stat)
         if size_note:
             critique.append(size_note)
+
+        hygiene_note = check_hygiene(files)
+        if hygiene_note:
+            critique.append(hygiene_note)
 
         if not offline and self.gateway is not None and not critique:
             # llm only votes on clean diffs, rules already caught the rest

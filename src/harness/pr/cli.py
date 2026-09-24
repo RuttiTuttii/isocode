@@ -113,6 +113,8 @@ def cmd_pr_merge(args: argparse.Namespace) -> int:
     try:
         if bus.is_dirty(root):
             return fail(args, "repo dirty, commit or stash first", 1)
+        for rel in bus.clear_identical_untracked(root, branch):
+            tell(args, f"dropped identical untracked {rel} blocking checkout")
         bus._run("checkout", target)
         if args.squash:
             bus._run("merge", "--squash", branch)

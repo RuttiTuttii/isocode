@@ -13,6 +13,14 @@ class GitError(RuntimeError):
         self.argv = argv or []
 
 
+def _git_hash(path: Path) -> str:
+    # blob hash of a working file, matches rev-parse <branch>:<path> when identical
+    import hashlib
+
+    header = f"blob {path.stat().st_size}\0".encode()
+    return hashlib.sha1(header + path.read_bytes()).hexdigest()
+
+
 class GitBus:
     # thin wrapper over the git cli, one method per bus operation
     def __init__(self, root: str | Path):
@@ -105,6 +113,24 @@ class GitBus:
             if not line.startswith("??"):
                 return True
         return False
+
+    def clear_identical_untracked(self, path: str | Path, branch: str) -> list[str]:
+        # untracked files identical to the branch version are safe to drop,
+        # otherwise checkout/merge would refuse to overwrite them
+        root = Path(path)
+        removed: list[str] = []
+        for line in self.status_short(path).splitlines():
+            if not line.startswith("??"):
+                continue
+            rel = line[3:].strip().strip('"')
+            try:
+                blob = self._run("rev-parse", f"{branch}:{rel}", cwd=path).strip()
+            except GitError:
+                continue
+            if _git_hash(root / rel) == blob:
+                (root / rel).unlink()
+                removed.append(rel)
+        return removed
 
     def status_short(self, path: str | Path) -> str:
         # porcelain v1, empty string means clean tree

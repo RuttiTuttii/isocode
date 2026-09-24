@@ -105,3 +105,13 @@ def test_empty_diff_blocked(tmp_path: Path):
     engine = ReviewerEngine(hub=Hub())
     report = engine.review("a", repo, "main", "main", repo, offline=True)
     assert report.verdict == "CHANGES_REQUESTED"
+
+
+def test_hygiene_blocks_state_files(tmp_path: Path):
+    # committed sqlite and .harness state must not reach main
+    from harness.reviewer.checks import check_hygiene
+
+    assert check_hygiene(["src/a.py"]) is None
+    assert check_hygiene(["src/a.py", ".harness/worker/t1.md"]) is None
+    note = check_hygiene(["src/a.py", ".harness/harness.db", "notes.db"])
+    assert note is not None and ".harness/harness.db" in note

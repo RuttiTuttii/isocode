@@ -84,7 +84,8 @@ class WorkerLoop:
             + (f"previous attempt failed:\n{last_error[:2000]}\nfix the files.\n" if last_error else "")
             + "reply with strict json only: "
             '{"files": [{"path": str, "content": str}], "commands": [str], "commit_subject": str}. '
-            "keep paths relative, no .. or absolute paths, max 5 files."
+            "keep paths relative, no .. or absolute paths, max 5 files. "
+            "never write under .harness/ or *.db, that is harness state, not project code."
         )
         messages = [
             ChatMessage(role="system", content="you emit tiny safe code patches as json, no prose."),

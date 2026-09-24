@@ -44,3 +44,18 @@ def check_size(files: list[str], diff_stat: str, max_files: int = 50) -> str | N
     if len(files) > max_files:
         return f"too many files ({len(files)} > {max_files}), split the task"
     return None
+
+
+_GENERATED_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".pyc")
+
+
+def check_hygiene(files: list[str]) -> str | None:
+    # harness state and binaries never belong in main, catch them at review
+    # .harness/worker notes stay allowed, they are the git audit trail
+    junk = [
+        f for f in files
+        if (f.startswith(".harness/") and not f.startswith(".harness/worker/")) or f.endswith(_GENERATED_SUFFIXES)
+    ]
+    if junk:
+        return f"generated state in diff ({', '.join(junk[:5])}), drop it before merge"
+    return None

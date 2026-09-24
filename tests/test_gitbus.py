@@ -77,3 +77,25 @@ def test_is_dirty_ignores_untracked(tmp_path: Path):
     assert not bus.is_dirty(repo)
     (repo / "README.md").write_text("changed\n", encoding="utf-8")
     assert bus.is_dirty(repo)
+
+
+def test_clear_identical_untracked(tmp_path: Path):
+    # same content on both sides is dropped, differing content survives
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    bus = GitBus(repo)
+    bus.create_branch("task/x-y", "main")
+    tree = tmp_path / "tree"
+    bus.worktree_add(tree, "task/x-y")
+    subprocess.run(["git", "config", "user.email", "t@t.t"], cwd=tree, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=tree, check=True)
+    (tree / "shared.txt").write_text("same\n", encoding="utf-8")
+    bus.add_all(tree)
+    bus.commit(tree, "feat: shared file")
+    (repo / "shared.txt").write_text("same\n", encoding="utf-8")
+    (repo / "other.txt").write_text("mine\n", encoding="utf-8")
+    removed = bus.clear_identical_untracked(repo, "task/x-y")
+    assert removed == ["shared.txt"]
+    assert not (repo / "shared.txt").exists()
+    assert (repo / "other.txt").is_file()
