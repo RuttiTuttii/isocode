@@ -14,7 +14,7 @@ from harness.clarifier.repository import create_task, finish_task, load_history,
 from harness.clarifier.spec import write_spec_files
 from harness.clarifier.tui import ask_one, confirm_spec
 from harness.clarifier.types import ConversationTurn
-from harness.config import default_config_path, load_config
+from harness.config import HarnessConfig, default_config_path, load_config
 from harness.db import init_db, table_names
 from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus, GitError
@@ -166,7 +166,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 def _cmd_events(args: argparse.Namespace) -> int:
     """Show the redacted append-only execution timeline for one task."""
     root = Path(args.root).resolve()
-    config = load_config(Path(args.config) if args.config else default_config_path(args.root))
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
     db_path = Path(args.db) if args.db else root / config.database.path
     init_db(db_path)
     try:

@@ -24,3 +24,15 @@ def test_execution_events_are_append_only_and_ordered(tmp_path):
     events = list_events(db, task_id)
     assert [event["event_type"] for event in events] == ["node_started", "node_committed"]
     assert events[-1]["payload"] == {"sha": "abc"}
+
+
+def test_events_cli_works_without_config_file(tmp_path, capsys):
+    # a fresh checkout can inspect its explicit database before `harness init`
+    from harness.cli import main
+
+    db = tmp_path / "h.db"
+    init_db(db)
+    task_id, _ = create_task(db, "cli events")
+    record_event(db, task_id, "node_started", {}, "t1")
+    assert main(["events", "--root", str(tmp_path), "--db", str(db), "--task", task_id, "--json"]) == 0
+    assert task_id in capsys.readouterr().out
