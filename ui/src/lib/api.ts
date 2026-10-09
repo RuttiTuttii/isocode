@@ -2,7 +2,7 @@
 // every call spawns `harness <cmd> --json`, reads one json object from stdout
 // mock mode serves fixtures from src/mocks/ until the backend lands --json
 
-import type { DoctorResult, InitResult, FailureEnvelope } from "./types";
+import type { DoctorResult, InitResult, EventsResult, FailureEnvelope } from "./types";
 import { isFailure } from "./types";
 import doctorFixture from "../mocks/doctor.json";
 import initFixture from "../mocks/init.json";
@@ -132,5 +132,18 @@ export async function runInit(root: string, force = false): Promise<InitResult> 
   return withFallback(
     async () => guardInit(await execSidecar(args)),
     () => guardInit(structuredClone(initFixture) as { ok: boolean; [k: string]: unknown })
+  );
+}
+
+export async function runEvents(root: string, taskId: string, limit = 50): Promise<EventsResult> {
+  const args = ["events", "--root", root, "--task", taskId, "--limit", String(limit), "--json"];
+  return withFallback(
+    async () => {
+      const payload = await execSidecar(args);
+      if (isFailure(payload)) return payload;
+      if (!Array.isArray(payload.events)) return failure("events payload failed contract v1 validation");
+      return payload as unknown as EventsResult;
+    },
+    () => ({ ok: true, events: [] })
   );
 }

@@ -21,6 +21,20 @@ export interface InitOk {
   tables: number;
 }
 
+export interface ExecutionEvent {
+  id: string;
+  task_id: string;
+  node_id: string | null;
+  event_type: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface EventsOk {
+  ok: true;
+  events: ExecutionEvent[];
+}
+
 export interface FailureEnvelope {
   ok: false;
   error: string;
@@ -29,6 +43,7 @@ export interface FailureEnvelope {
 
 export type DoctorResult = DoctorOk | FailureEnvelope;
 export type InitResult = InitOk | FailureEnvelope;
+export type EventsResult = EventsOk | FailureEnvelope;
 
 export function isFailure(payload: { ok: boolean }): payload is FailureEnvelope {
   // single narrow point so screens never hand-roll the check
