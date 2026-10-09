@@ -8,7 +8,7 @@ from pathlib import Path
 from harness.config import HarnessConfig, default_config_path, load_config
 from harness.db import init_db
 from harness.gitbus.manager import GitBus, GitError
-from harness.gitbus.store import fetch_task
+from harness.gitbus.store import fetch_task, record_event
 from harness.jsonout import emit_ok, fail, is_json, tell
 from harness.mcp.gost import GostProvider
 from harness.mcp.hub import Hub
@@ -119,6 +119,12 @@ def cmd_pr_merge(args: argparse.Namespace) -> int:
             return fail(args, "repo dirty, commit or stash first", 1)
         for rel in bus.clear_identical_untracked(root, branch):
             tell(args, f"dropped identical untracked {rel} blocking checkout")
+        record_event(
+            db_path,
+            args.task,
+            "merge_started",
+            {"source": branch, "target": target, "squash": bool(args.squash)},
+        )
         bus._run("checkout", target)
         if args.squash:
             bus._run("merge", "--squash", branch)
@@ -129,6 +135,7 @@ def cmd_pr_merge(args: argparse.Namespace) -> int:
     except GitError as exc:
         return fail(args, str(exc), 1)
     mark_merged(db_path, args.task)
+    record_event(db_path, args.task, "merge_completed", {"sha": sha, "target": target})
     # drop the worktree now that the branch is merged
     if task["worktree_path"]:
         try:

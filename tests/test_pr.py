@@ -7,6 +7,7 @@ from pathlib import Path
 
 from harness.db import init_db
 from harness.gitbus.manager import GitBus
+from harness.gitbus.store import list_events
 from harness.pr.cli import cmd_pr_create, cmd_pr_merge
 from harness.pr.manifest import build_manifest, read_manifest
 from harness.pr.store import create_or_update_pr, fetch_pr, mark_merged, set_verdict
@@ -72,6 +73,10 @@ def test_manifest_roundtrip_and_merge(tmp_path: Path):
 
     code = cmd_pr_merge(_ns(root=str(repo), db=str(db), task=real_id))
     assert code == 0
+    assert [event["event_type"] for event in list_events(db, real_id)] == [
+        "merge_started",
+        "merge_completed",
+    ]
     log = subprocess.run(["git", "log", "--oneline", "main"], cwd=repo, capture_output=True, text=True)
     assert "feat: demo change" in log.stdout
 

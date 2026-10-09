@@ -8,7 +8,7 @@ from pathlib import Path
 from harness.config import HarnessConfig, default_config_path, load_config
 from harness.db import init_db
 from harness.gitbus.manager import GitBus
-from harness.gitbus.store import fetch_task
+from harness.gitbus.store import fetch_task, record_event
 from harness.jsonout import emit_ok, fail, is_json, tell
 from harness.pr.manifest import build_manifest, write_manifest
 from harness.pr.store import create_or_update_pr, set_verdict
@@ -49,12 +49,24 @@ def cmd_review_run(args: argparse.Namespace) -> int:
     engine = ReviewerEngine(
         hub=default_hub(), gateway=gateway, provider_name=provider_name, model=args.model
     )
+    record_event(
+        db_path,
+        args.task,
+        "review_started",
+        {"offline": bool(args.offline), "target": target},
+    )
     report = engine.review(args.task, root, branch, target, worktree, offline=bool(args.offline))
     # upsert first so set_verdict always has a row to update, otherwise the
     # verdict from this review is silently lost when no pr exists yet
     create_or_update_pr(db_path, args.task, branch, target, report.diff_stat)
     reviewed_sha = bus._run("rev-parse", branch, cwd=root).strip()
     set_verdict(db_path, args.task, report.verdict, report.critique, reviewed_sha)
+    record_event(
+        db_path,
+        args.task,
+        "review_completed",
+        {"verdict": report.verdict, "files": report.files, "reviewed_sha": reviewed_sha},
+    )
     manifest = build_manifest(bus, root, args.task, branch, target, verdict=report.verdict, critique=report.critique)
     write_manifest(root, manifest)
     if is_json(args):
