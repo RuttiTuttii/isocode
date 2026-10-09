@@ -17,70 +17,26 @@
       <span
         class="dot"
         class:alive={provider.alive}
-        title={provider.alive ? "reachable" : "unreachable"}
+        title={provider.alive ? "доступен" : "недоступен"}
       ></span>
       <span class="name">{provider.name}</span>
       <span class="badge" class:alive={provider.alive}>
-        {provider.alive ? "alive" : "down"}
+        {provider.alive ? "доступен" : "недоступен"}
       </span>
       <input
         class="key"
         type="password"
-        placeholder="api key (env only, never stored)"
+        placeholder="ключ из переменной окружения"
         autocomplete="off"
         value={keys[provider.name] ?? ""}
         oninput={(e) => onkey(provider.name, e.currentTarget.value)}
       />
     </li>
   {:else}
-    <li class="empty">no providers reported by doctor yet</li>
+    <li class="empty">провайдеры ещё не проверены</li>
   {/each}
 </ul>
 
 <style>
-  .providers {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-  }
-  .dot {
-    width: 0.7rem;
-    height: 0.7rem;
-    border-radius: 50%;
-    background: #c0392b;
-    flex: none;
-  }
-  .dot.alive {
-    background: #27ae60;
-  }
-  .name {
-    font-family: monospace;
-    min-width: 12rem;
-  }
-  .badge {
-    font-size: 0.75rem;
-    padding: 0.1rem 0.5rem;
-    border-radius: 999px;
-    background: #f3d7d2;
-    color: #922b21;
-  }
-  .badge.alive {
-    background: #d5f0de;
-    color: #1e8449;
-  }
-  .key {
-    flex: 1;
-    padding: 0.35rem 0.5rem;
-  }
-  .empty {
-    color: #777;
-  }
+  .providers { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:7px; }.row { display:flex; align-items:center; gap:9px; padding:9px 0; border-bottom:1px solid #e6ded7; }.dot { width:7px; height:7px; border-radius:50%; background:#b8aea6; flex:none; }.dot.alive { background:#302b27; }.name { color:#403a35; font:12px ui-monospace,monospace; min-width:12rem; }.badge { color:#9b9088; font-size:9px; text-transform:uppercase; letter-spacing:.06em; }.badge.alive { color:#665c54; }.key { flex:1; padding:8px 9px; color:#302b27; background:#f1ece5; border:1px solid #d4cbc3; border-radius:2px; font-size:11px; }.empty { color:#9a9088; font-size:11px; }
 </style>

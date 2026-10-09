@@ -53,7 +53,8 @@ def cmd_review_run(args: argparse.Namespace) -> int:
     # upsert first so set_verdict always has a row to update, otherwise the
     # verdict from this review is silently lost when no pr exists yet
     create_or_update_pr(db_path, args.task, branch, target, report.diff_stat)
-    set_verdict(db_path, args.task, report.verdict, report.critique)
+    reviewed_sha = bus._run("rev-parse", branch, cwd=root).strip()
+    set_verdict(db_path, args.task, report.verdict, report.critique, reviewed_sha)
     manifest = build_manifest(bus, root, args.task, branch, target, verdict=report.verdict, critique=report.critique)
     write_manifest(root, manifest)
     if is_json(args):

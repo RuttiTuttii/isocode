@@ -43,6 +43,10 @@ def init_db(db_path: str | Path, schema_path: str | Path | None = None) -> Path:
     sql = schema_file.read_text(encoding="utf-8")
     with connect(db_path) as conn:
         conn.executescript(sql)
+        # Small forward migrations keep existing local harness databases usable.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(pull_requests)")}
+        if "reviewed_commit_sha" not in columns:
+            conn.execute("ALTER TABLE pull_requests ADD COLUMN reviewed_commit_sha VARCHAR(40)")
     return db_path
 
 

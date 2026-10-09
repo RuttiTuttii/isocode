@@ -1,16 +1,4 @@
-/* baseline tweaks only, component styles live next to their markup */
-:root {
-  color-scheme: light;
-}
-
-body {
-  margin: 0;
-  background: #fafafa;
-}
-
-code {
-  font-family: monospace;
-  background: #eee;
-  padding: 0.05rem 0.3rem;
-  border-radius: 0.25rem;
-}
+:root { color-scheme:light; font-family:Arial,Helvetica,sans-serif; --paper:#f1ece5; --ink:#282420; --muted:#847a72; --line:#c9c0b8; --rose:#bd9291; }
+body { margin:0; min-width:320px; background:var(--paper); color:var(--ink); }
+* { box-sizing:border-box; }
+::selection { background:#d7bcb4; color:#282420; }

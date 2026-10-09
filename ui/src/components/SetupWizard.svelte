@@ -33,7 +33,7 @@
     doctorNote = "";
     const result: DoctorResult = await runDoctor(projectRoot);
     if (isFailure(result)) {
-      doctorNote = `doctor failed: ${result.error}`;
+      doctorNote = `проверка не выполнена: ${result.error}`;
       providers = [];
       runtime = undefined;
     } else {
@@ -43,8 +43,8 @@
       const down = result.providers.filter((p) => !p.alive).length;
       doctorNote =
         down === 0 && result.runtime
-          ? "environment looks healthy"
-          : `attention: ${down} provider(s) down${result.runtime ? "" : ", no container runtime"}`;
+          ? "среда готова к запуску"
+          : `требует внимания: недоступно провайдеров — ${down}${result.runtime ? "" : ", нет контейнерного исполнителя"}`;
     }
     busy = false;
   }
@@ -58,7 +58,7 @@
       initNote = `init failed: ${result.error}`;
     } else {
       dbPath = result.db;
-      initNote = `ready: config at ${result.config}, db at ${result.db} (${result.tables} tables)`;
+      initNote = `готово: конфигурация ${result.config}, хранилище ${result.db} (${result.tables} таблиц)`;
     }
     busy = false;
   }
@@ -71,126 +71,63 @@
 
 <section class="wizard">
   <div class="topbar">
-    <h2>setup wizard <span class="phase">phase 0</span></h2>
+    <h2>подготовка среды <span class="phase">фаза 0</span></h2>
     <label class="mock">
       <input type="checkbox" checked={mock} onchange={toggleMock} />
-      mock mode
+      демонстрационный режим
     </label>
   </div>
 
   <div class="grid">
     <label>
-      profile name
+      имя проекта
       <input type="text" bind:value={profile} placeholder="demo" />
     </label>
     <label>
-      project path (passed as --root)
+      путь к проекту
       <input type="text" bind:value={projectRoot} placeholder="." />
     </label>
   </div>
 
-  <h3>providers</h3>
+  <h3>провайдеры моделей</h3>
   <ProviderList {providers} {keys} onkey={rememberKey} />
 
-  <h3>runtime</h3>
+  <h3>исполнитель</h3>
   <p class="status">
     {#if runtime === undefined}
       not checked yet
     {:else if runtime}
-      container runtime detected: <code>{runtime}</code>
+      контейнерный исполнитель: <code>{runtime}</code>
     {:else}
-      no container runtime found, sandbox steps will be limited
+      контейнерный исполнитель не найден
     {/if}
   </p>
 
-  <h3>database</h3>
-  <p class="status">sqlite path: <code>{dbPath}</code></p>
+  <h3>состояние</h3>
+  <p class="status">хранилище: <code>{dbPath}</code></p>
 
   {#if doctorNote}
     <p class="note">{doctorNote}</p>
   {/if}
 
   <div class="actions">
-    <button onclick={() => void checkDoctor()} disabled={busy}>re-check</button>
-    <button class="primary" onclick={() => void doInit()} disabled={busy}>init environment</button>
+    <button onclick={() => void checkDoctor()} disabled={busy}>проверить</button>
+    <button class="primary" onclick={() => void doInit()} disabled={busy}>создать среду</button>
   </div>
 
   {#if initNote}
     <p class="note">{initNote}</p>
   {/if}
-  <p class="hint">profile “{profile}” is a display label for now, the backend only needs --root.</p>
+  <p class="hint">проект «{profile}» · ключи остаются в переменных окружения.</p>
 </section>
 
 <style>
-  .wizard {
-    max-width: 44rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-  }
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .phase {
-    font-size: 0.75rem;
-    font-weight: normal;
-    background: #eaf2f8;
-    color: #2e86c1;
-    border-radius: 999px;
-    padding: 0.15rem 0.6rem;
-  }
-  .mock {
-    display: flex;
-    gap: 0.4rem;
-    align-items: center;
-    font-size: 0.85rem;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.6rem;
-  }
-  label {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    font-size: 0.85rem;
-  }
-  input[type="text"] {
-    padding: 0.4rem 0.55rem;
-  }
-  .status {
-    margin: 0;
-  }
-  .note {
-    background: #fef9e7;
-    border: 1px solid #f9e79f;
-    padding: 0.5rem 0.7rem;
-    border-radius: 0.4rem;
-  }
-  .actions {
-    display: flex;
-    gap: 0.6rem;
-    margin-top: 0.4rem;
-  }
-  button {
-    padding: 0.5rem 1rem;
-    cursor: pointer;
-  }
-  button.primary {
-    background: #2e86c1;
-    color: white;
-    border: none;
-    border-radius: 0.35rem;
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .hint {
-    color: #777;
-    font-size: 0.8rem;
-  }
+  .wizard { max-width:none; display:flex; flex-direction:column; gap:15px; padding:24px; border:1px solid #d4cbc3; border-radius:3px; background:#f7f4ef; box-shadow:8px 10px 0 #e7ddd5; }
+  .topbar { display:flex; align-items:center; justify-content:space-between; padding-bottom:15px; border-bottom:1px solid #ded6ce; }
+  h2 { margin:0; color:#302b27; font-family:Georgia,'Times New Roman',serif; font-size:25px; font-weight:400; letter-spacing:-.05em; }.phase { margin-left:8px; color:#bd9291; font:10px Arial,sans-serif; letter-spacing:.06em; text-transform:uppercase; }
+  .mock { display:flex; gap:7px; align-items:center; color:#897f77; font-size:10px; text-transform:uppercase; letter-spacing:.06em; }.grid { display:grid; grid-template-columns:1fr 1fr; gap:13px; }
+  label { display:flex; flex-direction:column; gap:6px; color:#897f77; font-size:10px; text-transform:uppercase; letter-spacing:.07em; } input[type="text"] { padding:10px 11px; color:#302b27; background:#f1ece5; border:1px solid #d4cbc3; border-radius:2px; outline:none; font:13px Arial,sans-serif; transition:border-color .2s; } input:focus { border-color:#bd9291; }
+  h3 { margin:7px 0 -4px; color:#403a35; font-size:10px; text-transform:uppercase; letter-spacing:.1em; }.status { margin:0; color:#897f77; font-size:12px; }
+  .note { margin:0; color:#5b514a; background:#efe2dc; border:1px solid #dec7bf; padding:10px 11px; border-radius:2px; font-size:11px; }.actions { display:flex; gap:8px; margin-top:5px; } button { padding:10px 14px; color:#4e4741; background:#eee8e1; border:1px solid #cfc5bd; border-radius:2px; cursor:pointer; font:11px Arial,sans-serif; text-transform:uppercase; letter-spacing:.06em; transition:background .2s,border-color .2s; } button:hover:not(:disabled) { background:#e5dbd3; border-color:#bd9291; } button.primary { color:#f7f4ef; background:#302b27; border-color:#302b27; } button:disabled { opacity:.45; cursor:default; }.hint { color:#9a9088; font-size:10px; margin:0; }
+  @media (max-width:600px) { .grid { grid-template-columns:1fr; } .topbar { align-items:flex-start; gap:10px; flex-direction:column; } }
 </style>

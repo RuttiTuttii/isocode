@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +14,7 @@ from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus
 from harness.providers.base import ChatMessage, ChatRequest, ProviderError
 from harness.sandbox.types import SandboxRunner
+from harness.sandbox.context import BUILTIN_CONTEXT
 
 
 class WorkerError(RuntimeError):
@@ -28,11 +31,14 @@ class WorkerPlan:
     commands: list[str]
     commit_subject: str
     delete: list[str] = None  # type: ignore[assignment]
+    read_files: list[str] = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         # none-safe default, keeps old constructors working untouched
         if self.delete is None:
             self.delete = []
+        if self.read_files is None:
+            self.read_files = []
 
 
 @dataclass
@@ -54,6 +60,14 @@ class WorkerLoop:
     model: str = "default"
     offline: bool = False
     max_attempts: int = 3
+    _snapshot_paths: set[str] = None  # type: ignore[assignment]
+    _snapshot_hashes: dict[str, str] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self._snapshot_paths is None:
+            self._snapshot_paths = set()
+        if self._snapshot_hashes is None:
+            self._snapshot_hashes = {}
 
     def _file_tree(self, limit: int = 80) -> str:
         # relative file list so the model sees the real layout, not a guess
@@ -71,6 +85,32 @@ class WorkerLoop:
                     continue
         return "\n".join(found) or "(empty worktree)"
 
+    def _workspace_snapshot(self, limit: int = 40, max_bytes: int = 12000) -> str:
+        """Give the model contents it may safely reason about, not just names."""
+        skip = {".git", ".harness", "__pycache__", ".venv", "node_modules"}
+        chunks: list[str] = []
+        total = 0
+        self._snapshot_paths.clear()
+        self._snapshot_hashes.clear()
+        for path in sorted(self.worktree.rglob("*")):
+            if len(chunks) >= limit or any(part in skip for part in path.parts) or not path.is_file():
+                continue
+            try:
+                data = path.read_bytes()
+                if b"\0" in data or len(data) > 6000:
+                    continue
+                rel = str(path.relative_to(self.worktree))
+                piece = f"--- {rel} ---\n{data.decode('utf-8', errors='replace')}\n"
+                if total + len(piece) > max_bytes:
+                    break
+                self._snapshot_paths.add(rel)
+                self._snapshot_hashes[rel] = hashlib.sha256(data).hexdigest()
+                chunks.append(piece)
+                total += len(piece)
+            except (OSError, ValueError):
+                continue
+        return "\n".join(chunks) or "(no readable project files)"
+
     def _offline_plan(self, node: TaskNode) -> WorkerPlan:
         # deterministic stub under .harness, never touches user source files
         rel = f".harness/worker/{node.id}.md"
@@ -87,14 +127,15 @@ class WorkerLoop:
             f"task node {node.id}: {node.title}\n"
             f"project spec:\n{spec[:3000]}\n"
             f"current files in worktree (extend them, do not reinvent layout):\n{self._file_tree()}\n"
+            f"readable file contents (you may only edit existing files shown here):\n{self._workspace_snapshot()}\n"
             + (f"previous attempt failed:\n{last_error[:2000]}\nfix the files.\n" if last_error else "")
             + "reply with strict json only: "
-            '{"files": [{"path": str, "content": str}], "commands": [str], "commit_subject": str}. '
+            '{"read_files": [str], "files": [{"path": str, "content": str}], "commands": [str], "commit_subject": str}. '
             "keep paths relative, no .. or absolute paths, max 5 files. "
             "never write under .harness/ or *.db, that is harness state, not project code."
         )
         messages = [
-            ChatMessage(role="system", content="you emit tiny safe code patches as json, no prose."),
+            ChatMessage(role="system", content=BUILTIN_CONTEXT + "\nReturn only the requested JSON patch, no prose."),
             ChatMessage(role="user", content=prompt),
         ]
         resp = self.gateway.chat(  # type: ignore[attr-defined]
@@ -104,13 +145,17 @@ class WorkerLoop:
         return parse_plan_json(resp.text, node)
 
     def _plan(self, node: TaskNode, spec: str, last_error: str) -> WorkerPlan:
-        # offline shortcut keeps demos running, llm failures degrade gracefully
-        if self.offline or self.gateway is None:
+        # offline is an explicit demo mode; model failures must remain failures
+        if self.offline:
             return self._offline_plan(node)
+        if self.gateway is None:
+            raise WorkerError(node.id, "no model gateway configured; use --offline only for a demo")
         try:
             return self._llm_plan(node, spec, last_error)
-        except Exception:
-            return self._offline_plan(node)
+        except ProviderError as exc:
+            raise WorkerError(node.id, f"model request failed: {exc}") from exc
+        except Exception as exc:
+            raise WorkerError(node.id, f"model plan failed: {exc}") from exc
 
     def fix_review(self, task_id: str, spec: str, critique: list[str], diff: str) -> str:
         # one fixup commit from review notes, raises WorkerError when stuck
@@ -120,17 +165,18 @@ class WorkerLoop:
             "the reviewer rejected the branch, fix every note below.\n"
             f"project spec:\n{spec[:2000]}\n"
             f"current files (respect the layout):\n{self._file_tree()}\n"
+            f"readable file contents:\n{self._workspace_snapshot()}\n"
             f"current diff under review:\n{diff[:6000]}\n"
             "review notes:\n" + "\n".join(f"- {note}" for note in critique) + "\n"
             "reply with strict json only: "
-            '{"files": [{"path": str, "content": str}], "delete": [str], '
+            '{"read_files": [str], "files": [{"path": str, "content": str}], "delete": [str], '
             '"commands": [str], "commit_subject": str}. '
             "keep paths relative, no .. or absolute paths, max 5 files. "
             "never write under .harness/ or *.db. "
             "commands must prove the fix (e.g. test ! -f <removed>)."
         )
         messages = [
-            ChatMessage(role="system", content="you fix review findings with tiny safe patches, json only."),
+            ChatMessage(role="system", content=BUILTIN_CONTEXT + "\nFix only the review findings and return JSON only."),
             ChatMessage(role="user", content=prompt),
         ]
         last_error = ""
@@ -155,9 +201,19 @@ class WorkerLoop:
             except Exception as exc:
                 last_error = str(exc)[:500]
                 continue
-            apply_plan(self.worktree, plan)
+            try:
+                validate_plan(self.worktree, plan, self._snapshot_paths, self._snapshot_hashes)
+                validate_commands(plan.commands)
+                apply_plan(self.worktree, plan)
+            except ValueError as exc:
+                last_error = str(exc)
+                continue
             passed, log = self._verify(plan.commands)
             if passed:
+                unexpected = unexpected_changes(self.gitbus, self.worktree, plan)
+                if unexpected:
+                    last_error = f"verification changed undeclared paths: {', '.join(unexpected)}"
+                    continue
                 message = build_commit_message(
                     plan.commit_subject,
                     agent="worker",
@@ -176,9 +232,19 @@ class WorkerLoop:
         last_error = ""
         for attempt in range(1, self.max_attempts + 1):
             plan = self._plan(node, spec, last_error)
-            apply_plan(self.worktree, plan)
+            try:
+                validate_plan(self.worktree, plan, self._snapshot_paths, self._snapshot_hashes)
+                validate_commands(plan.commands)
+                apply_plan(self.worktree, plan)
+            except ValueError as exc:
+                last_error = str(exc)
+                continue
             passed, log = self._verify(plan.commands)
             if passed:
+                unexpected = unexpected_changes(self.gitbus, self.worktree, plan)
+                if unexpected:
+                    last_error = f"verification changed undeclared paths: {', '.join(unexpected)}"
+                    continue
                 message = build_commit_message(
                     plan.commit_subject,
                     agent="worker",
@@ -210,6 +276,7 @@ class WorkerLoop:
         from harness.gitbus.store import done_nodes, mark_node_done, record_run
 
         done = done_nodes(db_path, task_id)
+        nodes = self._ordered_nodes(nodes)
         outcomes: list[WorkerOutcome] = []
         for node in nodes:
             if node.id in done:
@@ -227,6 +294,36 @@ class WorkerLoop:
                 )
                 raise
         return outcomes
+
+    @staticmethod
+    def _ordered_nodes(nodes: list[TaskNode]) -> list[TaskNode]:
+        """Validate and topologically order the task graph before execution."""
+        by_id = {node.id: node for node in nodes}
+        if len(by_id) != len(nodes):
+            raise WorkerError("graph", "task graph contains duplicate node ids")
+        for node in nodes:
+            missing = [dep for dep in node.depends_on if dep not in by_id]
+            if missing:
+                raise WorkerError(node.id, f"missing dependencies: {', '.join(missing)}")
+        ordered: list[TaskNode] = []
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def visit(node_id: str) -> None:
+            if node_id in visiting:
+                raise WorkerError(node_id, "cycle detected in task graph")
+            if node_id in visited:
+                return
+            visiting.add(node_id)
+            for dep in by_id[node_id].depends_on:
+                visit(dep)
+            visiting.remove(node_id)
+            visited.add(node_id)
+            ordered.append(by_id[node_id])
+
+        for node in nodes:
+            visit(node.id)
+        return ordered
 
 
 def shlex_quote(path: str) -> str:
@@ -249,6 +346,12 @@ def parse_plan_json(raw: str, node: TaskNode) -> WorkerPlan:
     if not isinstance(data, dict):
         raise ValueError("plan is not a json object")
     files: dict[str, str] = {}
+    read_files: list[str] = []
+    raw_reads = data.get("read_files", [])
+    for rel in (raw_reads if isinstance(raw_reads, list) else [])[:40]:
+        rel = str(rel).strip()
+        if rel and not rel.startswith("/") and ".." not in rel.split("/") and not rel.startswith(".git/"):
+            read_files.append(rel)
     entries = data.get("files", [])
     for entry in (entries if isinstance(entries, list) else [])[:5]:
         if not isinstance(entry, dict):
@@ -272,7 +375,89 @@ def parse_plan_json(raw: str, node: TaskNode) -> WorkerPlan:
     subject = str(data.get("commit_subject", "")).strip() or f"feat({node.id}): {node.title[:72]}"
     if not files and not delete:
         raise ValueError("plan has no safe files")
-    return WorkerPlan(files=files, commands=commands or ["true"], commit_subject=subject[:120], delete=delete)
+    return WorkerPlan(
+        files=files,
+        commands=commands or ["true"],
+        commit_subject=subject[:120],
+        delete=delete,
+        read_files=read_files,
+    )
+
+
+_FORBIDDEN_COMMANDS = re.compile(
+    r"\b(?:rm|mv|cp|chmod|chown|sudo|curl|wget|nc|ssh)\b|"
+    r"\bgit\s+(?:add|commit|clean|reset|restore|checkout|switch|rm)\b|"
+    r"(?:>|>>|<)|"
+    r"\b(?:python(?:\d+(?:\.\d+)?)?|node|ruby|perl)\s+(?:-c|-e)\b"
+)
+
+
+def validate_commands(commands: list[str]) -> None:
+    """Verification commands may test the tree but cannot rewrite or publish it."""
+    for command in commands:
+        if not command or len(command) > 500 or "\n" in command or _FORBIDDEN_COMMANDS.search(command):
+            raise ValueError(f"unsafe verification command rejected: {command[:120]}")
+
+
+def validate_plan(
+    worktree: str | Path,
+    plan: WorkerPlan,
+    readable_snapshot: set[str] | None = None,
+    snapshot_hashes: dict[str, str] | None = None,
+) -> None:
+    """Require a read record for every existing file an agent wants to change."""
+    root = Path(worktree).resolve()
+    reads = set(plan.read_files)
+    patch_bytes = sum(len(content.encode("utf-8")) for content in plan.files.values())
+    patch_lines = sum(content.count("\n") + 1 for content in plan.files.values())
+    if len(plan.files) + len(plan.delete) > 5 or patch_bytes > 200_000 or patch_lines > 1_200:
+        raise ValueError("patch exceeds safety limits (5 paths, 200KB, or 1200 lines)")
+    for rel in [*plan.files.keys(), *plan.delete]:
+        target = _safe_target(root, rel)
+        # deterministic offline fixtures are harness-owned files, never user code
+        if rel.startswith(".harness/worker/"):
+            continue
+        if _is_protected_path(rel) and not (rel in plan.delete and rel.endswith((".db", ".sqlite", ".sqlite3"))):
+            raise ValueError(f"protected path cannot be changed: {rel}")
+        if target.exists() and rel not in reads:
+            raise ValueError(f"refusing to change unread file: {rel}")
+    for rel in reads:
+        target = _safe_target(root, rel)
+        if not target.is_file():
+            raise ValueError(f"read record points to missing file: {rel}")
+        if readable_snapshot is not None and rel not in readable_snapshot:
+            raise ValueError(f"read record was not present in model snapshot: {rel}")
+        if snapshot_hashes is not None and rel in snapshot_hashes:
+            current = hashlib.sha256(target.read_bytes()).hexdigest()
+            if current != snapshot_hashes[rel]:
+                raise ValueError(f"file changed after model read: {rel}")
+
+
+def unexpected_changes(gitbus: GitBus, worktree: str | Path, plan: WorkerPlan) -> list[str]:
+    """Return paths changed by verification commands outside the declared patch."""
+    allowed = set(plan.files) | set(plan.delete)
+    changed: list[str] = []
+    for line in gitbus.status_short(worktree).splitlines():
+        if len(line) < 4:
+            continue
+        rel = line[3:].strip().strip('"')
+        if rel == ".harness/" or rel.startswith(".harness/worker/"):
+            continue
+        if rel not in allowed:
+            changed.append(rel)
+    return changed
+
+
+def _is_protected_path(rel: str) -> bool:
+    """Protect repository control state and common credential files at the tool boundary."""
+    normalized = rel.replace("\\", "/")
+    name = normalized.rsplit("/", 1)[-1]
+    return (
+        normalized == ".git" or normalized.startswith(".git/")
+        or name == ".env" or name.startswith(".env.")
+        or name in {"config.yaml", "config.yml"}
+        or name.endswith((".db", ".sqlite", ".sqlite3"))
+    )
 
 
 def write_files(worktree: str | Path, files: dict[str, str]) -> None:

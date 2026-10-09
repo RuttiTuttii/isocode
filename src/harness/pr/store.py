@@ -34,14 +34,20 @@ def create_or_update_pr(
         return pr_id
 
 
-def set_verdict(db_path: str | Path, task_id: str, verdict: str, critique: list[str]) -> None:
+def set_verdict(
+    db_path: str | Path,
+    task_id: str,
+    verdict: str,
+    critique: list[str],
+    reviewed_commit_sha: str | None = None,
+) -> None:
     # reviewer writes here, merge reads here, single source of truth
     if verdict not in ("PENDING", "APPROVED", "CHANGES_REQUESTED"):
         raise ValueError(f"bad verdict: {verdict}")
     with connect(db_path) as conn:
         conn.execute(
-            "UPDATE pull_requests SET reviewer_verdict=?, reviewer_critique=? WHERE task_id=?",
-            (verdict, json.dumps(critique, ensure_ascii=False), task_id),
+            "UPDATE pull_requests SET reviewer_verdict=?, reviewer_critique=?, reviewed_commit_sha=? WHERE task_id=?",
+            (verdict, json.dumps(critique, ensure_ascii=False), reviewed_commit_sha, task_id),
         )
         status = _status_for(verdict) if verdict != "PENDING" else "REVIEW_PENDING"
         conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, task_id))

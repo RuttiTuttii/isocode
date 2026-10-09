@@ -67,7 +67,7 @@ class DatabaseConfig(BaseModel):
 
 
 class SandboxConfig(BaseModel):
-    # backend auto prefers docker/podman, local is an honest dev fallback
+    # auto requires Docker/Podman; local is an explicit development-only choice
     backend: Literal["auto", "docker", "local"] = "auto"
     image: str = "python:3.12-slim"
     network: str = "none"

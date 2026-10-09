@@ -1,4 +1,4 @@
-# AgentGit Harness — desktop UI
+# IsoCode — desktop UI
 
 Tauri 2 + Svelte 5 + TypeScript shell. Screen 1 is the phase 0 setup wizard.
 

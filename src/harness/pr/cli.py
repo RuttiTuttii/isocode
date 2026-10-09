@@ -111,6 +111,10 @@ def cmd_pr_merge(args: argparse.Namespace) -> int:
     branch = str(task["branch_name"])
     target = str(pr.get("target_branch", config.project.default_branch))
     try:
+        reviewed_sha = str(pr.get("reviewed_commit_sha") or "")
+        current_sha = bus._run("rev-parse", branch, cwd=root).strip()
+        if verdict == "APPROVED" and reviewed_sha and current_sha != reviewed_sha and not args.force:
+            return fail(args, "branch changed after review, run review again or pass --force", 1)
         if bus.is_dirty(root):
             return fail(args, "repo dirty, commit or stash first", 1)
         for rel in bus.clear_identical_untracked(root, branch):

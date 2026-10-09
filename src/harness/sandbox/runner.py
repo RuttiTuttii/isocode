@@ -35,7 +35,7 @@ def detect_runtime() -> str:
 
 
 def resolve_backend(preference: str) -> str:
-    # auto picks a container runtime when present, otherwise local with a warning
+    # auto means the safe default: never silently execute untrusted code on host
     if preference == "docker":
         runtime = detect_runtime()
         if not runtime:
@@ -43,7 +43,10 @@ def resolve_backend(preference: str) -> str:
         return runtime
     if preference == "local":
         return "local"
-    return detect_runtime() or "local"
+    runtime = detect_runtime()
+    if not runtime:
+        raise RuntimeError("no container runtime found; install Docker/Podman or explicitly choose backend=local")
+    return runtime
 
 
 class LocalSandbox:

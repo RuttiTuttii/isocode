@@ -543,7 +543,8 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
             report = engine.review(args.task, root, branch, target, worktree, offline=bool(args.offline_llm))
             verdict = report.verdict
             critique = report.critique
-            set_verdict(db_path, args.task, verdict, critique)
+            reviewed_sha = bus._run("rev-parse", branch, cwd=root).strip()
+            set_verdict(db_path, args.task, verdict, critique, reviewed_sha)
             create_or_update_pr(db_path, args.task, branch, target, report.diff_stat)
             write_manifest(root, build_manifest(bus, root, args.task, branch, target, verdict=verdict, critique=critique))
             tell(args, f"round {round_no}: verdict {verdict}")

@@ -9,7 +9,7 @@ from harness.clarifier.types import TaskNode
 from harness.db import init_db
 from harness.gitbus.manager import GitBus
 from harness.sandbox.runner import LocalSandbox
-from harness.sandbox.worker import WorkerError, WorkerLoop, parse_plan_json, write_files
+from harness.sandbox.worker import WorkerError, WorkerLoop, WorkerPlan, parse_plan_json, validate_commands, validate_plan, write_files
 
 
 def _init_repo(path: Path) -> None:
@@ -79,6 +79,51 @@ def test_unsafe_paths_rejected(tmp_path: Path):
         write_files(tmp_path, {"/tmp/evil.txt": "x"})
 
 
+def test_existing_file_requires_read_record(tmp_path: Path):
+    (tmp_path / "known.txt").write_text("before", encoding="utf-8")
+    plan = WorkerPlan(files={"known.txt": "after"}, commands=["true"], commit_subject="x")
+    import pytest
+
+    with pytest.raises(ValueError, match="unread file"):
+        validate_plan(tmp_path, plan)
+    plan.read_files = ["known.txt"]
+    validate_plan(tmp_path, plan)
+
+
+def test_existing_file_freshness_hash_is_checked(tmp_path: Path):
+    (tmp_path / "known.txt").write_text("before", encoding="utf-8")
+    plan = WorkerPlan(files={"known.txt": "after"}, commands=["true"], commit_subject="x", read_files=["known.txt"])
+    import hashlib
+
+    digest = hashlib.sha256(b"before").hexdigest()
+    (tmp_path / "known.txt").write_text("changed", encoding="utf-8")
+    import pytest
+
+    with pytest.raises(ValueError, match="changed after model read"):
+        validate_plan(tmp_path, plan, {"known.txt"}, {"known.txt": digest})
+
+
+def test_verification_commands_cannot_mutate_tree():
+    import pytest
+
+    with pytest.raises(ValueError):
+        validate_commands(["rm -rf ."])
+    with pytest.raises(ValueError):
+        validate_commands(["python -c 'open(\"pwned\", \"w\").write(\"x\")'"])
+
+
+def test_protected_paths_and_patch_size_are_blocked(tmp_path: Path):
+    import pytest
+
+    with pytest.raises(ValueError, match="protected path"):
+        validate_plan(tmp_path, WorkerPlan(files={".git/config": "x"}, commands=["true"], commit_subject="x"))
+    with pytest.raises(ValueError, match="safety limits"):
+        validate_plan(
+            tmp_path,
+            WorkerPlan(files={"large.txt": "x" * 200_001}, commands=["true"], commit_subject="x"),
+        )
+
+
 def test_plan_parses_llm_json():
     # llm plan with one safe file parses, commands preserved
     node = TaskNode(id="t1", title="demo")
@@ -93,7 +138,7 @@ def test_plan_delete_guards(tmp_path: Path):
     from harness.sandbox.worker import apply_plan, parse_plan_json as _parse
 
     node = TaskNode(id="t1", title="demo")
-    raw = '{"files": {}, "delete": ["gone.txt", "../evil", "/abs", ".git/config"], "commands": ["true"], "commit_subject": "x"}'
+    raw = '{"read_files": ["gone.txt"], "files": {}, "delete": ["gone.txt", "../evil", "/abs", ".git/config"], "commands": ["true"], "commit_subject": "x"}'
     plan = _parse(raw, node)
     assert plan.delete == ["gone.txt"]
     (tmp_path / "gone.txt").write_text("x", encoding="utf-8")
@@ -116,7 +161,7 @@ def test_fix_review_deletes_and_commits(tmp_path: Path):    # stub gateway retur
     (tree / "junk.db").write_text("blob", encoding="utf-8")
 
     plan_json = _json.dumps(
-        {"files": {}, "delete": ["junk.db"], "commands": ["test ! -f junk.db"], "commit_subject": "fix: drop junk db"}
+        {"read_files": ["junk.db"], "files": {}, "delete": ["junk.db"], "commands": ["test ! -f junk.db"], "commit_subject": "fix: drop junk db"}
     )
 
     class _stub_resp:
@@ -170,7 +215,7 @@ def test_fix_review_repairs_non_json(tmp_path: Path):
     (tree / "junk.db").write_text("blob", encoding="utf-8")
 
     plan_json = _json.dumps(
-        {"files": {}, "delete": ["junk.db"], "commands": ["test ! -f junk.db"], "commit_subject": "fix: drop junk"}
+        {"read_files": ["junk.db"], "files": {}, "delete": ["junk.db"], "commands": ["test ! -f junk.db"], "commit_subject": "fix: drop junk"}
     )
     calls = {"n": 0}
 
@@ -191,3 +236,22 @@ def test_fix_review_repairs_non_json(tmp_path: Path):
     assert len(sha) == 40
     assert calls["n"] == 2
     assert not (tree / "junk.db").exists()
+
+
+def test_task_graph_rejects_cycles(tmp_path: Path):
+    # orchestration must fail before any node is marked DONE
+    import pytest
+
+    db = tmp_path / "h.db"
+    init_db(db)
+    from harness.clarifier.repository import create_task
+
+    task_id, _ = create_task(db, "cycle")
+    loop = WorkerLoop(sandbox=LocalSandbox(tmp_path), gitbus=GitBus(tmp_path), worktree=tmp_path, offline=True)
+    with pytest.raises(WorkerError, match="cycle detected"):
+        loop.run_all(
+            [TaskNode(id="a", title="a", depends_on=["b"]), TaskNode(id="b", title="b", depends_on=["a"])],
+            task_id,
+            "spec",
+            db,
+        )

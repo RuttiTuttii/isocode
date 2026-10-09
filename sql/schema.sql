@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS pull_requests (
     diff_stat TEXT,
     reviewer_verdict VARCHAR(50) CHECK (reviewer_verdict IN ('PENDING', 'APPROVED', 'CHANGES_REQUESTED')),
     reviewer_critique TEXT,
+    reviewed_commit_sha VARCHAR(40),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     merged_at TIMESTAMP
 );
