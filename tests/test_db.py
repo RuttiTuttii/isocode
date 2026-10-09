@@ -1,6 +1,8 @@
 """db tests, real sqlite in tmp dir, no mocks needed."""
 
 from harness.db import init_db, table_names
+from harness.gitbus.store import list_events, record_event
+from harness.clarifier.repository import create_task
 
 
 def test_init_creates_all_tables(tmp_path):
@@ -9,5 +11,16 @@ def test_init_creates_all_tables(tmp_path):
     init_db(db)
     init_db(db)
     tables = table_names(db)
-    for expected in ("projects", "tasks", "providers", "models", "pull_requests", "agent_runs", "audit_logs"):
+    for expected in ("projects", "tasks", "providers", "models", "pull_requests", "agent_runs", "execution_events", "audit_logs"):
         assert expected in tables
+
+
+def test_execution_events_are_append_only_and_ordered(tmp_path):
+    db = tmp_path / "h.db"
+    init_db(db)
+    task_id, _ = create_task(db, "events")
+    record_event(db, task_id, "node_started", {"attempt": 1}, "t1")
+    record_event(db, task_id, "node_committed", {"sha": "abc"}, "t1")
+    events = list_events(db, task_id)
+    assert [event["event_type"] for event in events] == ["node_started", "node_committed"]
+    assert events[-1]["payload"] == {"sha": "abc"}

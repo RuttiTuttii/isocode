@@ -18,7 +18,7 @@ from harness.config import default_config_path, load_config
 from harness.db import init_db, table_names
 from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus, GitError
-from harness.gitbus.store import fetch_task, mark_in_sandbox, mark_ready
+from harness.gitbus.store import fetch_task, list_events, mark_in_sandbox, mark_ready
 from harness.jsonout import ProviderStatus, WorkerCommit, emit, emit_fail, emit_ok, fail, is_json, json_parser, tell
 from harness.pr.cli import register_pr_commands
 from harness.pr.manifest import build_manifest, write_manifest
@@ -161,6 +161,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             }
         )
     return 0 if ok else 1
+
+
+def _cmd_events(args: argparse.Namespace) -> int:
+    """Show the redacted append-only execution timeline for one task."""
+    root = Path(args.root).resolve()
+    config = load_config(Path(args.config) if args.config else default_config_path(args.root))
+    db_path = Path(args.db) if args.db else root / config.database.path
+    init_db(db_path)
+    try:
+        fetch_task(db_path, args.task)
+    except KeyError as exc:
+        return fail(args, str(exc), 2)
+    events = list_events(db_path, args.task, args.limit)
+    if is_json(args):
+        emit_ok({"events": events})
+        return 0
+    for event in events:
+        node = f" [{event['node_id']}]" if event.get("node_id") else ""
+        tell(args, f"{event['created_at']} {event['event_type']}{node} {event['payload']}")
+    return 0
 
 
 def _cmd_clarify(args: argparse.Namespace) -> int:
@@ -588,6 +608,14 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_p.add_argument("--config", default=None, help="config path override")
     doctor_p.add_argument("--db", default=None, help="db path override")
     doctor_p.set_defaults(func=_cmd_doctor)
+
+    events_p = sub.add_parser("events", help="show redacted task execution events", parents=[jp])
+    events_p.add_argument("--root", default=".", help="project root")
+    events_p.add_argument("--config", default=None, help="config path override")
+    events_p.add_argument("--db", default=None, help="db path override")
+    events_p.add_argument("--task", required=True, help="task id")
+    events_p.add_argument("--limit", type=int, default=100, help="maximum events")
+    events_p.set_defaults(func=_cmd_events)
 
     clarify_p = sub.add_parser("clarify", help="run stepwise interview and build SPEC.md", parents=[jp])
     clarify_p.add_argument("--root", default=".", help="project root")

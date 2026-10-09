@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
+import uuid
 
 from harness.db import connect
 
@@ -51,6 +53,43 @@ def record_run(
             "VALUES (?, ?, ?, ?, ?, ?)",
             (uuid.uuid4().hex, task_id, role, status, duration_ms, exit_code),
         )
+
+
+def record_event(
+    db_path: str | Path,
+    task_id: str,
+    event_type: str,
+    payload: dict | None = None,
+    node_id: str | None = None,
+) -> str:
+    """Append one redacted execution event for UI timelines and crash recovery."""
+    event_id = uuid.uuid4().hex
+    with connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO execution_events (id, task_id, node_id, event_type, payload_json) VALUES (?, ?, ?, ?, ?)",
+            (event_id, task_id, node_id, event_type, json.dumps(payload or {}, ensure_ascii=False)),
+        )
+    return event_id
+
+
+def list_events(db_path: str | Path, task_id: str, limit: int = 100) -> list[dict]:
+    """Read the newest timeline entries in chronological order."""
+    limit = max(1, min(int(limit), 500))
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, task_id, node_id, event_type, payload_json, created_at "
+            "FROM execution_events WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (task_id, limit),
+        ).fetchall()
+    events: list[dict] = []
+    for row in reversed(rows):
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+        events.append({**dict(row), "payload": payload})
+        events[-1].pop("payload_json", None)
+    return events
 
 
 def done_nodes(db_path: str | Path, task_id: str) -> dict[str, str]:

@@ -94,6 +94,16 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- append-only public execution timeline; payloads contain metadata, never prompts or secrets
+CREATE TABLE IF NOT EXISTS execution_events (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    node_id VARCHAR(100),
+    event_type VARCHAR(50) NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- per-node worker progress, resume skips DONE nodes on reruns
 CREATE TABLE IF NOT EXISTS worker_progress (
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -120,6 +130,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_clarification_task ON clarification_questions(task_id);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_task ON agent_runs(task_id);
+CREATE INDEX IF NOT EXISTS idx_execution_events_task ON execution_events(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
 
 -- view for token spend per project (handy for the diploma)

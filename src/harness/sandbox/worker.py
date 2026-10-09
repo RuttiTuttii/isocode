@@ -273,25 +273,32 @@ class WorkerLoop:
         self, nodes: list[TaskNode], task_id: str, spec: str, db_path: str | Path
     ) -> list[WorkerOutcome]:
         # sequential over the graph, DONE nodes skipped so reruns resume cleanly
-        from harness.gitbus.store import done_nodes, mark_node_done, record_run
+        from harness.gitbus.store import done_nodes, mark_node_done, record_event, record_run
 
         done = done_nodes(db_path, task_id)
         nodes = self._ordered_nodes(nodes)
         outcomes: list[WorkerOutcome] = []
         for node in nodes:
             if node.id in done:
+                record_event(db_path, task_id, "node_skipped", {"sha": done[node.id]}, node.id)
                 outcomes.append(WorkerOutcome(node_id=node.id, sha=done[node.id], skipped=True))
                 continue
             started = time.monotonic()
+            record_event(db_path, task_id, "node_started", {"attempts": self.max_attempts}, node.id)
             try:
                 sha = self.run_node(node, task_id, spec)
                 record_run(db_path, task_id, "WORKER", "OK", int((time.monotonic() - started) * 1000))
                 mark_node_done(db_path, task_id, node.id, sha)
+                record_event(
+                    db_path, task_id, "node_committed",
+                    {"sha": sha, "duration_ms": int((time.monotonic() - started) * 1000)}, node.id,
+                )
                 outcomes.append(WorkerOutcome(node_id=node.id, sha=sha))
-            except WorkerError:
+            except WorkerError as exc:
                 record_run(
                     db_path, task_id, "WORKER", "FAILED", int((time.monotonic() - started) * 1000), exit_code=1
                 )
+                record_event(db_path, task_id, "node_failed", {"error": str(exc)[:500]}, node.id)
                 raise
         return outcomes
 
