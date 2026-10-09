@@ -2,7 +2,7 @@
 // every call spawns `harness <cmd> --json`, reads one json object from stdout
 // mock mode serves fixtures from src/mocks/ until the backend lands --json
 
-import type { DoctorResult, InitResult, EventsResult, FailureEnvelope } from "./types";
+import type { DoctorResult, InitResult, EventsResult, TaskResult, FailureEnvelope } from "./types";
 import { isFailure } from "./types";
 import doctorFixture from "../mocks/doctor.json";
 import initFixture from "../mocks/init.json";
@@ -145,5 +145,36 @@ export async function runEvents(root: string, taskId: string, limit = 50): Promi
       return payload as unknown as EventsResult;
     },
     () => ({ ok: true, events: [] })
+  );
+}
+
+export async function runTask(root: string, taskId: string): Promise<TaskResult> {
+  const args = ["task", "show", "--root", root, "--task", taskId, "--json"];
+  return withFallback(
+    async () => {
+      const payload = await execSidecar(args);
+      if (isFailure(payload)) return payload;
+      const task = payload.task;
+      if (typeof task !== "object" || task === null) return failure("task payload failed contract v1 validation");
+      const required = ["id", "title", "status", "branch_name"];
+      if (!required.every((key) => typeof (task as Record<string, unknown>)[key] === "string")) {
+        return failure("task payload failed contract v1 validation");
+      }
+      return payload as unknown as TaskResult;
+    },
+    () => ({
+      ok: true,
+      task: {
+        id: taskId,
+        title: "демонстрационная задача",
+        status: "REVIEW_PENDING",
+        branch_name: `task/${taskId}`,
+        worktree_path: null,
+        created_at: null,
+        completed_at: null,
+        reviewer_verdict: "APPROVED",
+        merged_at: null,
+      },
+    })
   );
 }

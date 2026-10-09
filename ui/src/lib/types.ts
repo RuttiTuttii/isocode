@@ -35,6 +35,23 @@ export interface EventsOk {
   events: ExecutionEvent[];
 }
 
+export interface TaskSummary {
+  id: string;
+  title: string;
+  status: string;
+  branch_name: string;
+  worktree_path: string | null;
+  created_at: string | null;
+  completed_at: string | null;
+  reviewer_verdict: string | null;
+  merged_at: string | null;
+}
+
+export interface TaskOk {
+  ok: true;
+  task: TaskSummary;
+}
+
 export interface FailureEnvelope {
   ok: false;
   error: string;
@@ -44,6 +61,7 @@ export interface FailureEnvelope {
 export type DoctorResult = DoctorOk | FailureEnvelope;
 export type InitResult = InitOk | FailureEnvelope;
 export type EventsResult = EventsOk | FailureEnvelope;
+export type TaskResult = TaskOk | FailureEnvelope;
 
 export function isFailure(payload: { ok: boolean }): payload is FailureEnvelope {
   // single narrow point so screens never hand-roll the check

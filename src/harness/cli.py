@@ -184,6 +184,42 @@ def _cmd_events(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_task_show(args: argparse.Namespace) -> int:
+    """Return the small public task snapshot used by the desktop board."""
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    db_path = Path(args.db) if args.db else root / config.database.path
+    init_db(db_path)
+    try:
+        task = fetch_task(db_path, args.task)
+    except KeyError as exc:
+        return fail(args, str(exc), 2)
+    try:
+        pr = fetch_pr(db_path, args.task)
+    except KeyError:
+        pr = {}
+    snapshot = {
+        "id": str(task["id"]),
+        "title": str(task["title"]),
+        "status": str(task["status"]),
+        "branch_name": str(task["branch_name"]),
+        "worktree_path": task.get("worktree_path"),
+        "created_at": task.get("created_at"),
+        "completed_at": task.get("completed_at"),
+        "reviewer_verdict": pr.get("reviewer_verdict"),
+        "merged_at": pr.get("merged_at"),
+    }
+    if is_json(args):
+        emit_ok({"task": snapshot})
+        return 0
+    tell(args, f"{snapshot['id']} · {snapshot['status']} · {snapshot['title']}")
+    tell(args, f"branch: {snapshot['branch_name']}")
+    if snapshot["reviewer_verdict"]:
+        tell(args, f"verdict: {snapshot['reviewer_verdict']}")
+    return 0
+
+
 def _cmd_clarify(args: argparse.Namespace) -> int:
     # stepwise interview loop, persists every turn, ends with SPEC.md + task graph
     config_path = Path(args.config) if args.config else default_config_path(args.root)
@@ -617,6 +653,15 @@ def build_parser() -> argparse.ArgumentParser:
     events_p.add_argument("--task", required=True, help="task id")
     events_p.add_argument("--limit", type=int, default=100, help="maximum events")
     events_p.set_defaults(func=_cmd_events)
+
+    task_p = sub.add_parser("task", help="inspect a task snapshot")
+    task_sub = task_p.add_subparsers(dest="task_cmd", required=True)
+    task_show_p = task_sub.add_parser("show", help="show public task state", parents=[jp])
+    task_show_p.add_argument("--root", default=".", help="project root")
+    task_show_p.add_argument("--config", default=None, help="config path override")
+    task_show_p.add_argument("--db", default=None, help="db path override")
+    task_show_p.add_argument("--task", required=True, help="task id")
+    task_show_p.set_defaults(func=_cmd_task_show)
 
     clarify_p = sub.add_parser("clarify", help="run stepwise interview and build SPEC.md", parents=[jp])
     clarify_p.add_argument("--root", default=".", help="project root")

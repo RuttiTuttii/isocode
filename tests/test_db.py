@@ -36,3 +36,16 @@ def test_events_cli_works_without_config_file(tmp_path, capsys):
     record_event(db, task_id, "node_started", {}, "t1")
     assert main(["events", "--root", str(tmp_path), "--db", str(db), "--task", task_id, "--json"]) == 0
     assert task_id in capsys.readouterr().out
+
+
+def test_task_show_cli_returns_public_snapshot(tmp_path, capsys):
+    from harness.cli import main
+
+    db = tmp_path / "h.db"
+    init_db(db)
+    task_id, branch = create_task(db, "snapshot")
+    assert main(["task", "show", "--root", str(tmp_path), "--db", str(db), "--task", task_id, "--json"]) == 0
+    output = capsys.readouterr().out
+    assert task_id in output
+    assert branch in output
+    assert "CLARIFYING" in output
