@@ -204,7 +204,7 @@ def test_provider_reachability_uses_http_answers_not_just_200(tmp_path: Path):
     ids = _by_id(run_preflight(tmp_path, probe=probe))
     assert ids["provider:up"].status == "ok"  # 401 on an api root still proves the host is there
     assert ids["provider:down"].status == "warn"
-    assert ids["cloud"].status == "ok"
+    assert ids["cloud"].status == "ok" and ids["cloud"].data["url"] == "https://cloud.example"
 
 
 def test_server_errors_do_not_count_as_reachable():

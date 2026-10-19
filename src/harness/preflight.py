@@ -296,7 +296,12 @@ def check_network(config: HarnessConfig, timeout_s: float, probe: Callable[[str,
                 rows.append(Check(key, f"Провайдер {name}", "warn", f"{host}: {probe_result.error or 'ошибка ' + str(probe_result.status)}", "Проверьте адрес API, сеть и прокси.", data={"name": name}))
     if "cloud" in results:
         p = results["cloud"]
-        rows.append(Check("cloud", "Сервис IsoCode", "ok" if p.reachable else "warn", "доступен" if p.reachable else (p.error or "недоступен"), "" if p.reachable else "Гостевой режим и вход недоступны, свои провайдеры работают."))
+        rows.append(
+            Check(
+                "cloud", "Сервис IsoCode", "ok" if p.reachable else "warn", "доступен" if p.reachable else (p.error or "недоступен"),
+                "" if p.reachable else "Гостевой режим и вход недоступны, свои провайдеры работают.", data={"url": p.url},
+            )
+        )
     else:
         rows.append(Check("cloud", "Сервис IsoCode", "info", "адрес сервиса не задан", "Гостевой режим появится, когда сервис будет настроен (cloud.url)."))
     if proxies:
