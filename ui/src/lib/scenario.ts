@@ -15,6 +15,7 @@ export interface ScenarioApi {
   pick(block: ChoiceBlock): Promise<string>;
   confirmMerge(block: VerdictBlock): Promise<void>;
   merged(): void;
+  tokens(input: number, output: number): void;
 }
 
 let seq = 0;
@@ -32,6 +33,7 @@ async function typeText(api: ScenarioApi, text: string, speed = 38) {
   for (const word of text.split(" ")) {
     if (api.cancelled()) return;
     block.text += (block.text ? " " : "") + word;
+    api.tokens(0, 3);
     await api.sleep(speed + Math.random() * 30);
   }
   block.streaming = false;
@@ -44,6 +46,7 @@ async function think(api: ScenarioApi, lines: string[]) {
     if (api.cancelled()) return;
     await api.sleep(ms(850));
     block.lines.push(line);
+    api.tokens(60, 140);
     block.seconds = Math.round((performance.now() - started) / 1000);
   }
   await api.sleep(ms(500));
@@ -58,6 +61,7 @@ async function run(api: ScenarioApi, command: string, cwd: string, output: TermL
     if (api.cancelled()) return block;
     await api.sleep(delay + Math.random() * 160);
     block.lines.push(line);
+    api.tokens(45, 0);
     block.seconds = (performance.now() - started) / 1000;
   }
   await api.sleep(300);
@@ -69,6 +73,7 @@ async function run(api: ScenarioApi, command: string, cwd: string, output: TermL
 
 export async function runScenario(api: ScenarioApi): Promise<void> {
   api.user("Добавь обновление access-токена в auth и покрой тестами");
+  api.tokens(1380, 0);
   api.agent();
 
   api.mark("thinking", 0);
@@ -94,6 +99,7 @@ export async function runScenario(api: ScenarioApi): Promise<void> {
     ],
   });
   api.mark("waiting", 0);
+  api.tokens(220, 90);
   const picked = await api.pick(choice);
   if (api.cancelled()) return;
   const label = choice.options.find((o) => o.id === picked)?.label.toLowerCase() ?? "";

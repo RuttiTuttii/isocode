@@ -4,7 +4,10 @@
   import { preferences } from "../lib/theme.svelte";
   import { runScenario, type ScenarioApi } from "../lib/scenario";
   import { phases, segments, type AgentTurn, type Block, type ChoiceBlock, type Inspectable, type Turn, type VerdictBlock } from "../lib/chat";
-  import AgentMark, { type MarkState } from "./ui/AgentMark.svelte";
+  import type { MarkState } from "../lib/marks";
+  import { models } from "../lib/models";
+  import MarkTile from "./ui/MarkTile.svelte";
+  import Odometer from "./ui/Odometer.svelte";
   import StatusPill from "./ui/StatusPill.svelte";
   import Toggle from "./ui/Toggle.svelte";
   import Terminal from "./chat/Terminal.svelte";
@@ -25,6 +28,15 @@
   let stuck = true;
   let runId = 0;
   let uid = 0;
+  let model = $state("opus-5-5");
+  let effort = $state(1);
+  // real counters tick on every chunk, the shown ones catch up in batches so the wheels roll in calm steps
+  let tokIn = 0;
+  let tokOut = 0;
+  let shownIn = $state(0);
+  let shownOut = $state(0);
+  let contextUsed = $state(24_000);
+  let turnStart = { at: 0, tin: 0, tout: 0 };
   let pickResolve: ((id: string) => void) | null = null;
   let mergeResolve: (() => void) | null = null;
 
@@ -40,23 +52,64 @@
     return last;
   };
 
+  // a status stays on screen long enough to be read and for its animation to play, even when the real step was instant
+  const DWELL = 900;
+  let markAt = 0;
+  let markTimer: ReturnType<typeof setTimeout> | undefined;
+  function showMark(next: MarkState, immediate = false) {
+    clearTimeout(markTimer);
+    const apply = () => {
+      mark = next;
+      markAt = performance.now();
+    };
+    const wait = immediate ? 0 : Math.max(0, markAt + DWELL - performance.now());
+    if (wait === 0) apply();
+    else markTimer = setTimeout(apply, wait);
+  }
+
+  function addTokens(input: number, output: number) {
+    tokIn += input;
+    tokOut += output;
+    contextUsed += input + output;
+  }
+
+  function beginTurn() {
+    turnStart = { at: performance.now(), tin: tokIn, tout: tokOut };
+  }
+
+  function endTurn(turn: AgentTurn) {
+    turn.live = false;
+    turn.meta = {
+      seconds: Math.max(1, Math.round((performance.now() - turnStart.at) / 1000)),
+      tokensIn: tokIn - turnStart.tin,
+      tokensOut: tokOut - turnStart.tout,
+      model: models.find((m) => m.id === model)?.name ?? model,
+    };
+  }
+
   function makeApi(myRun: number): ScenarioApi {
     return {
-      user: (text) => void turns.push({ id: `u${++uid}`, role: "user", text }),
-      agent: () => void turns.push({ id: `a${++uid}`, role: "agent", live: true, blocks: [] }),
+      user: (text) => {
+        beginTurn();
+        turns.push({ id: `u${++uid}`, role: "user", text });
+      },
+      agent: () => {
+        turns.push({ id: `a${++uid}`, role: "agent", live: true, blocks: [] });
+      },
       add: (block) => {
         const turn = currentAgent();
         turn.blocks.push(block as Block);
         return turn.blocks[turn.blocks.length - 1] as typeof block;
       },
       mark: (state, p) => {
-        mark = state;
+        showMark(state);
         phase = p;
       },
       finish: () => {
-        currentAgent().live = false;
+        endTurn(currentAgent());
         running = false;
       },
+      tokens: addTokens,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       cancelled: () => myRun !== runId,
       pick: (block: ChoiceBlock) =>
@@ -78,20 +131,23 @@
     runId += 1;
     turns = [];
     selected = null;
-    mark = "idle";
+    showMark("idle", true);
     phase = 0;
     running = true;
     stuck = true;
+    tokIn = 0;
+    tokOut = 0;
+    contextUsed = 24_000;
     await runScenario(makeApi(runId));
   }
 
   function stop() {
     runId += 1;
     running = false;
-    mark = "idle";
+    showMark("idle", true);
     const last = turns[turns.length - 1];
     if (last?.role === "agent") {
-      last.live = false;
+      endTurn(last);
       for (const block of last.blocks) {
         if (block.kind === "thinking") block.active = false;
         if (block.kind === "terminal" && block.status === "running") block.status = "error";
@@ -102,11 +158,13 @@
 
   async function send(text: string) {
     const myRun = ++runId;
+    beginTurn();
     turns.push({ id: `u${++uid}`, role: "user", text });
+    addTokens(Math.ceil(text.length / 3) + 600, 0);
     turns.push({ id: `a${++uid}`, role: "agent", live: true, blocks: [] });
     running = true;
     stuck = true;
-    mark = "thinking";
+    showMark("thinking", true);
     const turn = currentAgent();
     turn.blocks.push({ id: `t${++uid}`, kind: "thinking", lines: [], active: true, seconds: 0 });
     await new Promise((r) => setTimeout(r, 1100));
@@ -118,20 +176,27 @@
       think.active = false;
     }
     turn.blocks.push({ id: `t${++uid}`, kind: "text", text: "Здесь появится ответ агента. Запустите сценарий слева, чтобы увидеть полный цикл задачи.", streaming: false });
-    turn.live = false;
-    mark = "idle";
+    addTokens(120, 260);
+    endTurn(turn);
+    showMark("idle", true);
     running = false;
   }
 
   // keep the newest content in view unless the reader scrolled away
   onMount(() => {
     void start();
+    const tick = setInterval(() => {
+      shownIn = tokIn;
+      shownOut = tokOut;
+    }, 450);
     const observer = new ResizeObserver(() => {
       if (stuck && scroller) scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
     });
     if (content) observer.observe(content);
     return () => {
       runId += 1;
+      clearInterval(tick);
+      clearTimeout(markTimer);
       observer.disconnect();
     };
   });
@@ -156,7 +221,7 @@
       {#each tasks as task, i (task.id)}
         <li class="m-rise" style="--i:{i}">
           <button class="task" class:active={i === 0}>
-            <span class="tmark">{#if i === 0}<AgentMark state={merged ? "done" : mark} size={20} />{:else}<AgentMark state="done" size={20} />{/if}</span>
+            <span class="tmark"><MarkTile state={i === 0 ? (merged ? "done" : mark) : "done"} size={30} /></span>
             <span class="tcopy"><b>{task.title}</b><small>{task.meta}</small></span>
           </button>
         </li>
@@ -175,7 +240,13 @@
         <h1>Обновление токена в auth</h1>
         <code>task/014-token-refresh</code>
       </div>
-      <StatusPill state={mark} />
+      <div class="head-right">
+        <div class="usage" title="Токены в этой сессии">
+          <span class="u"><svg viewBox="0 0 12 12"><path d="M6 10V2M2.5 5.5L6 2l3.5 3.5" /></svg><Odometer value={shownIn} label="входящих токенов" /></span>
+          <span class="u"><svg viewBox="0 0 12 12"><path d="M6 2v8M2.5 6.5L6 10l3.5-3.5" /></svg><Odometer value={shownOut} label="исходящих токенов" /></span>
+        </div>
+        <StatusPill state={mark} />
+      </div>
     </header>
     <ol class="phases" style="--p:{phase}">
       {#each phases as item, i (item.id)}
@@ -192,7 +263,7 @@
             <div class="user m-rise"><div class="bubble">{turn.text}</div></div>
           {:else}
             <div class="agent m-fade">
-              <div class="avatar"><AgentMark state={turn.live ? mark : merged ? "done" : "idle"} size={30} /></div>
+              <div class="avatar"><MarkTile state={turn.live ? mark : merged ? "done" : "idle"} size={38} /></div>
               <div class="blocks">
                 {#each turn.blocks as block (block.id)}
                   <div class="block m-rise">
@@ -207,6 +278,14 @@
                     {/if}
                   </div>
                 {/each}
+                {#if turn.meta && !turn.live}
+                  <footer class="meta m-fade">
+                    <span>{turn.meta.seconds} с</span><i></i>
+                    <span class="t-num">↑ {turn.meta.tokensIn.toLocaleString("ru-RU")}</span>
+                    <span class="t-num">↓ {turn.meta.tokensOut.toLocaleString("ru-RU")}</span><i></i>
+                    <span>{turn.meta.model}</span>
+                  </footer>
+                {/if}
               </div>
             </div>
           {/if}
@@ -215,7 +294,7 @@
     </div>
 
     <div class="dock">
-      <Composer busy={running} onsend={(t) => void send(t)} onstop={stop} />
+      <Composer busy={running} bind:model bind:effort {contextUsed} onsend={(t) => void send(t)} onstop={stop} />
     </div>
   </section>
 
@@ -273,6 +352,12 @@
   .task:hover { background: var(--surface-sunken); }
   .task.active { background: var(--accent-soft); }
   .tmark { display: grid; place-items: center; }
+  .head-right { display: flex; align-items: center; gap: var(--space-3); flex: none; }
+  .usage { display: flex; align-items: center; gap: var(--space-4); padding: 5px var(--space-4); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-pill); font-size: var(--fs-xs); box-shadow: var(--shadow-1); }
+  .u { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
+  .u svg { width: 12px; height: 12px; fill: none; stroke: var(--mark-accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .meta { display: flex; align-items: center; gap: var(--space-3); margin-top: calc(var(--space-2) * -1); color: var(--text-faint); font-size: var(--fs-xs); }
+  .meta i { width: 3px; height: 3px; border-radius: 50%; background: var(--border-strong); }
   .tcopy { display: flex; flex-direction: column; min-width: 0; }
   .tcopy b { font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tcopy small { color: var(--text-muted); font-size: var(--fs-2xs); font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -289,17 +374,17 @@
   .phases { list-style: none; margin: 0; padding: 0 var(--space-6) var(--space-3); display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-2); border-bottom: 1px solid var(--border); }
   .phases li { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-2xs); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-faint); transition: color var(--dur-base) var(--ease-standard); }
   .pt { position: relative; height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
-  .pt i { position: absolute; inset: 0; background: var(--success); transform: scaleX(0); transform-origin: left; transition: transform var(--dur-slower) var(--ease-out); }
+  .pt i { position: absolute; inset: 0; background: var(--mark-ok); transform: scaleX(0); transform-origin: left; transition: transform var(--dur-slower) var(--ease-out); }
   .phases li.done .pt i { transform: scaleX(1); }
   .phases li.done { color: var(--text-muted); }
   .phases li.now { color: var(--text); }
-  .phases li.now .pt i { background: var(--accent-strong); transform: scaleX(1); animation: m-shimmer 1.6s linear infinite; background: linear-gradient(90deg, var(--accent), var(--accent-strong), var(--accent)) 0 0 / 200% 100%; }
+  .phases li.now .pt i { background: var(--mark-accent); transform: scaleX(1); animation: m-shimmer 1.6s linear infinite; background: linear-gradient(90deg, var(--mark-accent), var(--accent-soft), var(--mark-accent)) 0 0 / 200% 100%; }
 
   .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-6) var(--space-6) var(--space-5); }
   .stream { max-width: var(--chat-max); margin: 0 auto; display: flex; flex-direction: column; gap: var(--space-6); }
   .user { display: flex; justify-content: flex-end; }
   .bubble { max-width: 80%; padding: var(--space-3) var(--space-4); background: var(--text); color: var(--text-inverse); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg); box-shadow: var(--shadow-2); line-height: var(--lh-body); }
-  .agent { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: var(--space-4); }
+  .agent { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: var(--space-4); }
   .avatar { position: sticky; top: 0; align-self: start; }
   .blocks { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
   .block p { margin: 0; line-height: var(--lh-body); text-wrap: pretty; }
@@ -337,6 +422,7 @@
     .app.with-panel { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
     .panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(var(--panel-w), 100vw); z-index: var(--z-modal); }
   }
+  @media (max-width: 1000px) { .usage { display: none; } }
   @media (max-width: 820px) {
     .app, .app.with-panel { grid-template-columns: minmax(0, 1fr); }
     .side { display: none; }

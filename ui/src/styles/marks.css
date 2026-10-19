@@ -4,7 +4,7 @@
      because round caps growing from zero length and thin strokes fade shimmer at 18px
    - sizes <= 20px get .sm: auxiliary details drop out and motion gets calmer */
 
-.glyph { width: 100%; height: 100%; overflow: visible; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; animation: mark-in 0.28s var(--ease-out) both; }
+.glyph { width: 100%; height: 100%; overflow: visible; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .glyph * { transform-box: view-box; transform-origin: 16px 16px; }
 /* groups positioned with a transform attribute already carry their own pivot */
 .glyph g[transform] { transform-origin: 0 0; }
@@ -13,7 +13,6 @@
 .glyph .hide-sm { display: block; }
 .glyph.sm .hide-sm { display: none; }
 
-@keyframes mark-in { from { transform: scale(0.9); } }
 
 @media (prefers-reduced-motion: reduce) {
   .glyph, .glyph * { animation: none !important; transition: none !important; }

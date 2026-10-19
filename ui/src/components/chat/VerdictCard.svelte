@@ -28,7 +28,7 @@
     {#each block.checks as check, i (i)}
       <li class={check.state}>
         <span class="state">
-          {#if check.state === "ok"}<svg viewBox="0 0 16 16"><path d="M4 8.5l3 3 5-6" pathLength="1" /></svg>
+          {#if check.state === "ok"}<svg viewBox="0 0 16 16"><path d="M4 8.5l3 3 5-6" /></svg>
           {:else if check.state === "running"}<i class="arc m-spin"></i>{/if}
         </span>
         <span class="label">{check.label}</span>
@@ -66,8 +66,6 @@
   li.ok .state { background: var(--success); border-color: var(--success); animation: m-pop var(--dur-slow) var(--ease-spring); }
   li.running .state { border-color: var(--info); }
   .state svg { width: 11px; height: 11px; fill: none; stroke: var(--surface-raised); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
-  .state path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: tick 0.4s var(--ease-out) 0.1s forwards; }
-  @keyframes tick { to { stroke-dashoffset: 0; } }
   .arc { width: 9px; height: 9px; border: 2px solid transparent; border-top-color: var(--info); border-radius: 50%; }
   .foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--border); }
   .note { color: var(--text-muted); font-size: var(--fs-sm); }
@@ -75,5 +73,4 @@
   .note code { font: var(--fs-xs) var(--font-mono); padding: 1px 5px; background: var(--surface-sunken); border-radius: var(--radius-xs); }
   .merge { height: var(--control-h); padding: 0 var(--space-5); background: var(--text); color: var(--text-inverse); border: 0; border-radius: var(--radius-sm); font-weight: 600; font-size: var(--fs-sm); cursor: pointer; box-shadow: var(--shadow-2); transition: box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-standard); }
   .merge:hover { box-shadow: var(--shadow-3); }
-  @media (prefers-reduced-motion: reduce) { .state path { animation: none; stroke-dashoffset: 0; } }
 </style>

@@ -1,5 +1,4 @@
-// registry of agent-mark animation sets. every set implements all nine states,
-// the active set can be chosen globally or mixed per state (see theme.svelte.ts)
+// agent mark states. one glyph family (the slash), nine statuses
 
 export type MarkState =
   | "idle"
@@ -12,23 +11,14 @@ export type MarkState =
   | "done"
   | "error";
 
-export type MarkSetId = "origami" | "slash";
-
-export const markStates: { id: MarkState; label: string }[] = [
-  { id: "idle", label: "покой" },
-  { id: "thinking", label: "думает" },
-  { id: "reading", label: "читает" },
-  { id: "running", label: "выполняет" },
-  { id: "reviewing", label: "рецензия" },
-  { id: "merging", label: "слияние" },
-  { id: "waiting", label: "ждёт" },
-  { id: "done", label: "готово" },
-  { id: "error", label: "ошибка" },
+export const markStates: { id: MarkState; label: string; note: string }[] = [
+  { id: "idle", label: "покой", note: "слэш покачивается" },
+  { id: "thinking", label: "думает", note: "поворот шагами по 45°" },
+  { id: "reading", label: "читает", note: "слэш скользит по строке" },
+  { id: "running", label: "выполняет", note: "приглашение и растущий курсор" },
+  { id: "reviewing", label: "рецензия", note: "пометки на полях" },
+  { id: "merging", label: "слияние", note: "два слэша смыкаются и размыкаются" },
+  { id: "waiting", label: "ждёт ввода", note: "слэш мигает как каретка" },
+  { id: "done", label: "готово", note: "слэш раскрывается в галочку" },
+  { id: "error", label: "ошибка", note: "слэш пересекается в крест" },
 ];
-
-export const markSets: { id: MarkSetId; name: string; idea: string; physics: string; note?: string }[] = [
-  { id: "origami", name: "Оригами", idea: "лист бумаги, который складывается", physics: "бумажная: сгибы через ребро, мягкая посадка", note: "лёгкая заливка граней" },
-  { id: "slash", name: "Слэш", idea: "слэш из логотипа isocode/", physics: "движение пера: повороты вокруг концов штриха", note: "штрих 3px" },
-];
-
-export type MarkMix = Partial<Record<MarkState, MarkSetId>>;

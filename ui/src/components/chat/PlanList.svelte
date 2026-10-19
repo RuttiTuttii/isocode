@@ -15,7 +15,7 @@
       <li class="step {step.state} m-rise" style="--i:{i}">
         <span class="marker">
           {#if step.state === "done"}
-            <svg viewBox="0 0 16 16"><path d="M4 8.5l3 3 5-6" pathLength="1" /></svg>
+            <svg viewBox="0 0 16 16"><path d="M4 8.5l3 3 5-6" /></svg>
           {:else if step.state === "active"}
             <i class="arc m-spin"></i>
           {/if}
@@ -39,10 +39,7 @@
   .step.done { color: var(--text-muted); }
   .marker { position: relative; z-index: 1; display: grid; place-items: center; width: 20px; height: 20px; flex: none; background: var(--surface-raised); border: 2px solid var(--border-strong); border-radius: 50%; transition: background-color var(--dur-base) var(--ease-standard), border-color var(--dur-base) var(--ease-standard), transform var(--dur-slow) var(--ease-spring); }
   .step.active .marker { border-color: var(--accent-strong); }
-  .step.done .marker { background: var(--success); border-color: var(--success); animation: m-pop var(--dur-slow) var(--ease-spring); }
+  .step.done .marker { background: var(--mark-ok); border-color: var(--mark-ok); animation: m-pop var(--dur-slow) var(--ease-spring); }
   .marker svg { width: 12px; height: 12px; fill: none; stroke: var(--surface-raised); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
-  .marker path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: tick 0.4s var(--ease-out) 0.1s forwards; }
   .arc { width: 10px; height: 10px; border: 2px solid transparent; border-top-color: var(--accent-strong); border-radius: 50%; }
-  @keyframes tick { to { stroke-dashoffset: 0; } }
-  @media (prefers-reduced-motion: reduce) { .marker path { animation: none; stroke-dashoffset: 0; } }
 </style>

@@ -79,11 +79,19 @@ export interface UserTurn {
   text: string;
 }
 
+export interface TurnMeta {
+  seconds: number;
+  tokensIn: number;
+  tokensOut: number;
+  model: string;
+}
+
 export interface AgentTurn {
   id: string;
   role: "agent";
   live: boolean;
   blocks: Block[];
+  meta?: TurnMeta;
 }
 
 export type Turn = UserTurn | AgentTurn;

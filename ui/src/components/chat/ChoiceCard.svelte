@@ -28,7 +28,7 @@
         disabled={block.picked !== null}
         onclick={() => onpick(option.id)}
       >
-        <span class="radio"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" pathLength="1" /></svg></span>
+        <span class="radio"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
         <span class="copy"><b>{option.label}</b><small>{option.hint}</small></span>
       </button>
     {/each}
@@ -50,9 +50,9 @@
   .opt.dim { opacity: 0.4; transform: scale(0.985); }
   .radio { display: grid; place-items: center; width: 20px; height: 20px; flex: none; margin-top: 1px; border: 1.5px solid var(--border-strong); border-radius: 50%; transition: background-color var(--dur-base) var(--ease-standard), border-color var(--dur-base) var(--ease-standard); }
   .radio svg { width: 12px; height: 12px; fill: none; stroke: var(--on-accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
-  .radio path { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset var(--dur-base) var(--ease-out) 80ms; }
+  .radio svg { transform: scale(0); transition: transform var(--dur-base) var(--ease-spring) 60ms; }
   .opt.picked .radio { background: var(--accent); border-color: var(--accent); }
-  .opt.picked .radio path { stroke-dashoffset: 0; }
+  .opt.picked .radio svg { transform: scale(1); }
   .copy { display: flex; flex-direction: column; gap: 2px; }
   .copy b { font-weight: 600; font-size: var(--fs-sm); }
   .copy small { color: var(--text-muted); font-size: var(--fs-xs); }
