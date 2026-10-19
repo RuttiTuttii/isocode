@@ -129,6 +129,11 @@ class SandboxConfig(BaseModel):
     worktrees_dir: str = ".harness/worktrees"
 
 
+class CloudConfig(BaseModel):
+    # the IsoCode service for guest quota and accounts; empty means "not configured", self-hosted needs none of it
+    url: str = ""
+
+
 class McpConfig(BaseModel):
     # sidecar commands, empty means builtin only with graceful fallback
     graphify_command: list[str] = Field(default_factory=list)
@@ -144,6 +149,7 @@ class HarnessConfig(BaseModel):
     database: DatabaseConfig = DatabaseConfig()
     sandbox: SandboxConfig = SandboxConfig()
     mcp: McpConfig = McpConfig()
+    cloud: CloudConfig = CloudConfig()
 
     def active_providers(self) -> list[ProviderConfig]:
         # only talk to providers the user switched on

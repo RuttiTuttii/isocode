@@ -6,6 +6,7 @@ import type { DoctorResult, InitResult, EventsResult, TaskResult, FailureEnvelop
 import { isFailure } from "./types";
 import { inTauri } from "./env";
 import { sidecarCommand } from "./sidecar";
+import type { PreflightReport } from "./setup";
 import doctorFixture from "../mocks/doctor.json";
 import initFixture from "../mocks/init.json";
 
@@ -281,5 +282,50 @@ export async function runImagePull(root: string): Promise<{ ok: true; bytes: num
       return isFailure(payload) ? payload : { ok: true as const, bytes: Number(payload.bytes ?? 0) };
     },
     () => ({ ok: true as const, bytes: 0 })
+  );
+}
+
+// the report carries ok:false when something blocks, so it is told apart from a failure envelope by its checks list
+function asReport(payload: { ok: boolean; [k: string]: unknown }): PreflightReport | FailureEnvelope {
+  if (Array.isArray(payload.checks)) return payload as unknown as PreflightReport;
+  return isFailure(payload) ? payload : failure("preflight payload failed contract validation");
+}
+
+// browser preview of the screens that need a broken machine: #/?preflight=fail | integrity | offline | warn
+function mockPreflight(scope: string): PreflightReport {
+  const mode = new URLSearchParams(location.hash.split("?")[1] ?? "").get("preflight") ?? "";
+  const ok = (id: string, title: string, detail: string) => ({ id, title, status: "ok" as const, detail, hint: "", blocking: false, ms: 5 });
+  const checks: PreflightReport["checks"] = [
+    ok("platform", "Система", "Windows 10 x64, ядро в составе приложения"),
+    ok("git", "Git", "git version 2.45.1"),
+    ok("disk", "Место на диске", "свободно 48 ГБ"),
+    { ...ok("integrity", "Файлы встроенной песочницы", "проверено файлов: 969, суммы совпали"), data: { checked: 969 } },
+    { ...ok("sandbox", "Изоляция команд", "встроенная песочница (WebAssembly, Python)"), data: { active: "wasi" } },
+    ok("internet", "Интернет", "есть связь (84 мс)"),
+    ok("clock", "Дата и время", "расхождение 1 с"),
+    { id: "cloud", title: "Сервис IsoCode", status: "info", detail: "адрес сервиса не задан", hint: "Гостевой режим появится, когда сервис будет настроен (cloud.url).", blocking: false, ms: 0 },
+  ];
+  if (scope !== "system") checks.splice(2, 0, ok("project", "Папка проекта", "C:\\Users\\student\\project"), ok("writable", "Запись в проект", "C:\\Users\\student\\project"));
+  const set = (id: string, patch: Partial<PreflightReport["checks"][number]>) => {
+    const row = checks.find((c) => c.id === id);
+    if (row) Object.assign(row, patch);
+  };
+  if (mode === "fail") set("git", { status: "fail", detail: "git не найден в PATH", hint: "Установите Git (git-scm.com) и перезапустите приложение.", blocking: true });
+  if (mode === "integrity") set("integrity", { status: "fail", detail: "python.wasm: контрольная сумма не совпала с ожидаемой", hint: "Файлы повреждены или изменены. Переустановите приложение.", blocking: true });
+  if (mode === "offline") {
+    set("internet", { status: "warn", detail: "нет связи: ConnectError", hint: "Проверьте подключение, а в сети колледжа возможно нужен прокси (HTTPS_PROXY). Локальные модели работают и без сети." });
+    set("clock", { status: "info", detail: "не проверялось без сети" });
+  }
+  if (mode === "warn") set("clock", { status: "warn", detail: "часы расходятся с сетевыми на 47 мин", hint: "Включите автоматическую установку времени: иначе возможны ошибки TLS и ключей." });
+  const blocking = checks.filter((c) => c.status === "fail" && c.blocking).map((c) => c.id);
+  return { ok: blocking.length === 0, blocking, failures: checks.filter((c) => c.status === "fail").length, warnings: checks.filter((c) => c.status === "warn").length, checks };
+}
+
+export async function runPreflight(root: string, scope: "all" | "system" | "project" = "all", offline = false): Promise<PreflightReport | FailureEnvelope> {
+  const args = ["preflight", "--root", root, "--scope", scope, "--json"];
+  if (offline) args.push("--offline");
+  return withFallback(
+    async () => asReport(await execSidecar(args)),
+    () => mockPreflight(scope)
   );
 }

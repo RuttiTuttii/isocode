@@ -26,6 +26,12 @@
       { d: "M14 62 C34 22 88 20 100 48 C110 74 72 86 64 62 C56 38 108 26 150 42 C192 58 218 66 256 44 C274 34 288 30 302 34" },
       { d: "M236 82 L262 30", accent: true },
     ],
+    // a level line with one tick: the machine is measured before anything is built on it
+    system: [
+      { d: "M12 70 L306 70" },
+      { d: "M44 70 L44 54 M88 70 L88 58 M132 70 L132 54 M176 70 L176 42 M220 70 L220 54 M264 70 L264 58" },
+      { d: "M176 42 C190 18 214 14 238 24", accent: true },
+    ],
     // a heartbeat across the page: the core is alive and the runtime answers
     environment: [
       { d: "M12 56 L78 56 C92 56 94 18 108 18 C122 18 118 84 134 84 C148 84 146 38 162 38 C176 38 174 56 190 56 L308 56" },

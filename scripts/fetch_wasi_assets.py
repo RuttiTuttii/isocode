@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -59,6 +60,13 @@ def main() -> int:
     )
     for junk in list(site.glob("bin")) + list(site.rglob("__pycache__")):
         shutil.rmtree(junk, ignore_errors=True)
+    # digests of every file, `harness preflight` re-checks them on each start (python.wasm is also pinned in the code)
+    files = {
+        path.relative_to(out).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(out.rglob("*"))
+        if path.is_file()
+    }
+    (out / "manifest.json").write_text(json.dumps({"files": files}, indent=0), encoding="utf-8")
     total = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     print(f"assets ready in {out} ({total // 1024 // 1024} MiB)")
     return 0

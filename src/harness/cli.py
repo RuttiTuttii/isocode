@@ -325,6 +325,26 @@ def _env_names(path: Path, provider: str) -> list[str]:
     return []
 
 
+def _cmd_preflight(args: argparse.Namespace) -> int:
+    """Check the machine before the first task: platform, git, disk, files, sandbox, network, clock."""
+    from harness.preflight import run_preflight, summarize
+
+    rows = run_preflight(
+        Path(args.root).resolve(),
+        Path(args.config) if args.config else None,
+        offline=bool(args.offline),
+        timeout_s=float(args.timeout),
+        scope=args.scope,
+    )
+    report = summarize(rows)
+    marks = {"ok": "ok  ", "info": "info", "warn": "warn", "fail": "FAIL"}
+    for row in rows:
+        tell(args, f"{marks.get(row.status, row.status)} {row.title}: {row.detail}" + (f"  -> {row.hint}" if row.hint and row.status in ("warn", "fail") else ""))
+    if is_json(args):
+        emit({k: v for k, v in report.items()})
+    return 0 if report["ok"] else 1
+
+
 def _cmd_task_show(args: argparse.Namespace) -> int:
     """Return the small public task snapshot used by the desktop board."""
     root = Path(args.root).resolve()
@@ -868,6 +888,14 @@ def build_parser() -> argparse.ArgumentParser:
     events_p.add_argument("--task", required=True, help="task id")
     events_p.add_argument("--limit", type=int, default=100, help="maximum events")
     events_p.set_defaults(func=_cmd_events)
+
+    pre_p = sub.add_parser("preflight", help="check this machine before the first task", parents=[jp])
+    pre_p.add_argument("--root", default=".", help="project root")
+    pre_p.add_argument("--config", default=None, help="config path override")
+    pre_p.add_argument("--scope", default="all", choices=["all", "system", "project"], help="system: the machine only, before a project exists")
+    pre_p.add_argument("--offline", action="store_true", help="skip every network probe")
+    pre_p.add_argument("--timeout", default=4.0, help="seconds per network probe")
+    pre_p.set_defaults(func=_cmd_preflight)
 
     stream_p = sub.add_parser("stream", help="task timeline as ui events (ndjson under --json)", parents=[jp])
     stream_p.add_argument("--root", default=".", help="project root")

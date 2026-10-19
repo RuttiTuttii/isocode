@@ -270,11 +270,11 @@
               <div class="grid in" style="--i:4">
                 <label class="field">
                   <span>Адрес API</span>
-                  <input bind:value={baseUrl} spellcheck="false" autocomplete="off" placeholder={preset.customUrl ? "https://api.example.com" : preset.baseUrl} aria-invalid={error === URL_INVALID} disabled={busy} />
+                  <input bind:value={baseUrl} spellcheck="false" autocomplete="off" placeholder={preset.id === "openai" ? preset.baseUrl : preset.baseUrl} aria-invalid={error === URL_INVALID} disabled={busy} />
                   {#if error === URL_INVALID}
                     <small class="invalid m-rise" role="alert"><AgentMark state="error" size={14} label="ошибка" /> {URL_INVALID}.</small>
                   {:else}
-                    <small class="fieldnote">{preset.customUrl ? "Корень API без /v1." : `По умолчанию ${preset.baseUrl}. Можно заменить, например на свой прокси.`}</small>
+                    <small class="fieldnote">{preset.kind === "guest" ? "" : `По умолчанию ${preset.baseUrl}. Можно заменить, например на свой прокси.`}</small>
                   {/if}
                 </label>
                 <label class="field">
