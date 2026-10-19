@@ -100,6 +100,18 @@
   --z-modal: 50;
   --z-toast: 70;
 
+  /* terminal stays dark in both themes, it reads as a real console */
+  --term-bg: #1d1a17;
+  --term-bar: #26221e;
+  --term-border: #3a342e;
+  --term-fg: #e8e0d6;
+  --term-dim: #8f857b;
+  --term-prompt: #d9b2b0;
+  --term-ok: #7fc596;
+  --term-err: #ee8a84;
+  --term-warn: #dcae4c;
+  --term-info: #8fb8da;
+
   /* workspace geometry */
   --sidebar-w: 264px;
   --panel-w: 420px;
@@ -150,6 +162,9 @@
   --shadow-2: 0 4px 14px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.4);
   --shadow-3: 0 20px 50px rgb(0 0 0 / 0.6), 0 4px 12px rgb(0 0 0 / 0.4);
   --ring: 0 0 0 3px rgb(217 178 176 / 0.32);
+  --term-bg: #0f0d0c;
+  --term-bar: #181513;
+  --term-border: #2c2723;
 }
 
 /* follow the OS only when asked, so the default stays predictable */
@@ -196,5 +211,8 @@
     --shadow-2: 0 4px 14px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.4);
     --shadow-3: 0 20px 50px rgb(0 0 0 / 0.6), 0 4px 12px rgb(0 0 0 / 0.4);
     --ring: 0 0 0 3px rgb(217 178 176 / 0.32);
+    --term-bg: #0f0d0c;
+    --term-bar: #181513;
+    --term-border: #2c2723;
   }
 }

@@ -1,7 +1,10 @@
 <script lang="ts">
   // living reference for tokens, type and motion. open with #/design
   import { preferences, type ThemeMode } from "../lib/theme.svelte";
-  import { replay, reveal, stagger } from "../lib/motion";
+  import { reveal, stagger } from "../lib/motion";
+  import AgentMark, { type MarkState } from "./ui/AgentMark.svelte";
+  import StatusPill from "./ui/StatusPill.svelte";
+  import Toggle from "./ui/Toggle.svelte";
 
   const themes: { id: ThemeMode; label: string }[] = [
     { id: "light", label: "светлая" },
@@ -25,6 +28,22 @@
     { cls: "t-label", name: "label", sample: "Рецензия" },
     { cls: "t-mono", name: "mono", sample: "git worktree add task/014" },
   ];
+
+  const markStates: { id: MarkState; note: string }[] = [
+    { id: "idle", note: "лучи дышат" },
+    { id: "thinking", note: "лучи растут и сжимаются" },
+    { id: "reading", note: "книга листает страницы" },
+    { id: "running", note: "консоль, бегущий контур" },
+    { id: "reviewing", note: "луч сканирует документ" },
+    { id: "merging", note: "две ветки сливаются" },
+    { id: "waiting", note: "ждёт решения" },
+    { id: "done", note: "рисуется галочка" },
+    { id: "error", note: "крест с тряской" },
+  ];
+  let toggleA = $state(true);
+  let toggleB = $state(false);
+  let checkA = $state(true);
+  let checkB = $state(false);
 
   const durations = [
     { name: "instant", ms: 80 },
@@ -65,10 +84,8 @@
           <button class="m-press" class:on={preferences.theme === theme.id} onclick={() => preferences.setTheme(theme.id)}>{theme.label}</button>
         {/each}
       </div>
-      <label class="switch">
-        <input type="checkbox" checked={preferences.motion === "off"} onchange={(e) => preferences.setMotion(e.currentTarget.checked ? "off" : "full")} />
-        без анимаций
-      </label>
+      <Toggle label="без анимаций" checked={preferences.motion === "off"} onchange={(on) => preferences.setMotion(on ? "off" : "full")} />
+      <a class="to-app" href="#/">чат →</a>
     </div>
   </header>
 
@@ -152,7 +169,33 @@
   </section>
 
   <section use:reveal>
-    <p class="t-label">04 · состояния</p>
+    <p class="t-label">04 · агент</p>
+    <h3 class="t-subhead">логотип по статусам</h3>
+    <div class="marks" use:stagger>
+      {#each markStates as item (item.id)}
+        <div class="mark-cell m-pop">
+          <div class="mark-stage"><AgentMark state={item.id} size={56} /></div>
+          <code>{item.id}</code>
+          <span class="t-small">{item.note}</span>
+        </div>
+      {/each}
+    </div>
+    <h3 class="t-subhead">статус-пилюля</h3>
+    <div class="pills">
+      {#each markStates as item (item.id)}<StatusPill state={item.id} />{/each}
+    </div>
+    <h3 class="t-subhead">переключатели</h3>
+    <div class="toggles">
+      <Toggle bind:checked={toggleA} label="switch включён" />
+      <Toggle bind:checked={toggleB} label="switch выключен" />
+      <Toggle kind="check" bind:checked={checkA} label="checkbox отмечен" />
+      <Toggle kind="check" bind:checked={checkB} label="checkbox пуст" />
+      <Toggle disabled label="недоступен" />
+    </div>
+  </section>
+
+  <section use:reveal>
+    <p class="t-label">05 · состояния</p>
     <div class="chips">
       <span class="chip success">слито</span>
       <span class="chip warning">на рецензии</span>
@@ -177,7 +220,11 @@
   .seg { display: inline-flex; padding: 3px; background: var(--surface-sunken); border-radius: var(--radius-pill); }
   .seg button { padding: 5px var(--space-3); border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-muted); font-size: var(--fs-xs); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard); }
   .seg button.on { background: var(--surface-raised); color: var(--text); box-shadow: var(--shadow-1); }
-  .switch { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); font-size: var(--fs-xs); }
+  .to-app { color: var(--accent-text); font-size: var(--fs-xs); text-decoration: none; }
+  .marks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-3); }
+  .mark-cell { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding: var(--space-4) var(--space-3); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); text-align: center; }
+  .mark-stage { display: grid; place-items: center; width: 88px; height: 88px; margin-bottom: var(--space-2); background: var(--surface-sunken); border-radius: var(--radius-lg); }
+  .pills, .toggles { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); align-items: center; }
 
   section { padding: var(--space-6) 0 var(--space-7); border-bottom: 1px solid var(--border); }
   h3 { margin: var(--space-6) 0 var(--space-3); display: flex; align-items: center; gap: var(--space-3); }
