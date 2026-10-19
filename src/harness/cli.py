@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sqlite3
 import subprocess
@@ -181,6 +182,43 @@ def _cmd_events(args: argparse.Namespace) -> int:
     for event in events:
         node = f" [{event['node_id']}]" if event.get("node_id") else ""
         tell(args, f"{event['created_at']} {event['event_type']}{node} {event['payload']}")
+    return 0
+
+
+def _cmd_stream(args: argparse.Namespace) -> int:
+    """Print the task timeline as ui events (docs/UI_EVENTS.md), NDJSON under --json."""
+    from harness import stream
+
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    db_path = Path(args.db) if args.db else root / config.database.path
+    init_db(db_path)
+    try:
+        fetch_task(db_path, args.task)
+    except KeyError as exc:
+        return fail(args, str(exc), 2)
+
+    def emit_line(event: dict) -> None:
+        if is_json(args):
+            # one object per line, flushed so the desktop sees it while the worker runs
+            print(json.dumps(event, ensure_ascii=False), flush=True)
+        else:
+            print(f"{event['seq']:>3} {event['type']} " + " ".join(
+                f"{k}={v}" for k, v in event.items() if k not in {"v", "seq", "ts", "type"} and v not in (None, "", [])
+            )[:160], flush=True)
+
+    try:
+        stream.follow(
+            db_path,
+            args.task,
+            emit_line,
+            only_new=bool(args.new),
+            tail=bool(args.follow),
+            timeout_s=float(args.timeout),
+        )
+    except KeyboardInterrupt:
+        return 0
     return 0
 
 
@@ -653,6 +691,16 @@ def build_parser() -> argparse.ArgumentParser:
     events_p.add_argument("--task", required=True, help="task id")
     events_p.add_argument("--limit", type=int, default=100, help="maximum events")
     events_p.set_defaults(func=_cmd_events)
+
+    stream_p = sub.add_parser("stream", help="task timeline as ui events (ndjson under --json)", parents=[jp])
+    stream_p.add_argument("--root", default=".", help="project root")
+    stream_p.add_argument("--config", default=None, help="config path override")
+    stream_p.add_argument("--db", default=None, help="db path override")
+    stream_p.add_argument("--task", required=True, help="task id")
+    stream_p.add_argument("--follow", action="store_true", help="keep tailing until the next turn_finished")
+    stream_p.add_argument("--new", action="store_true", help="skip history, only events recorded from now on")
+    stream_p.add_argument("--timeout", default=3600, help="follow gives up after this many seconds")
+    stream_p.set_defaults(func=_cmd_stream)
 
     task_p = sub.add_parser("task", help="inspect a task snapshot")
     task_sub = task_p.add_subparsers(dest="task_cmd", required=True)

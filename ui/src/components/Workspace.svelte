@@ -1,10 +1,14 @@
 <script lang="ts">
   // main screen. you talk to the orchestrator only; it creates tasks, delegates to subagents, calls MCP tools
-  // and brings you the decisions. driven by a scripted scenario until the event stream is wired (docs/UI_EVENTS.md)
+  // and brings you the decisions. blocks come from the core's event stream (lib/events.ts, docs/UI_EVENTS.md);
+  // the scripted scenario survives as a demo behind #/?demo
   import { onMount } from "svelte";
   import { preferences } from "../lib/theme.svelte";
   import { runScenario, type ScenarioApi } from "../lib/scenario";
-  import type { AgentTurn, Block, ChoiceBlock, DelegationBlock, Inspectable, Turn, VerdictBlock } from "../lib/chat";
+  import { createReducer, type ChatHost, type EventReducer } from "../lib/events";
+  import { inTauri, readConfig, startRun, type CoreRun } from "../lib/live";
+  import { runPrMerge } from "../lib/api";
+  import type { AgentTurn, Block, ChoiceBlock, DelegationBlock, Inspectable, TaskBlock, Turn, TurnMeta, VerdictBlock } from "../lib/chat";
   import { markStates, type MarkState } from "../lib/marks";
   import { models } from "../lib/models";
   import AgentMark from "./ui/AgentMark.svelte";
@@ -36,18 +40,25 @@
   let pickResolve: ((id: string) => void) | null = null;
   let mergeResolve: (() => void) | null = null;
 
-  const tasks = [
+  const config = readConfig();
+  const demo = config.mode === "demo";
+  // a browser tab has no sidecar: without ?replay the live source has nothing to talk to
+  const unavailable = !demo && config.mode === "live" && (!inTauri() || !config.task);
+  let core: CoreRun | null = null;
+  let reducer: EventReducer | null = null;
+
+  const demoTasks = [
     { id: "task-014", title: "Обновление токена в auth", meta: "task/014-token-refresh" },
     { id: "task-013", title: "Экспорт журнала событий", meta: "слито · вчера" },
     { id: "task-012", title: "Лимит параллельных субагентов", meta: "слито · 2 дня назад" },
   ];
 
   // MCP sidecars behind circuit breakers (MANIFESTO): a broken tool never takes the core down
-  const sidecars = [
+  let sidecars = $state([
     { name: "graphify", note: "замкнут", ok: true },
     { name: "gost-standardizer", note: "замкнут", ok: true },
-    { name: "ida-pro-mcp", note: "разомкнут · fallback", ok: false },
-  ];
+    { name: "ida-pro-mcp", note: demo ? "разомкнут · fallback" : "замкнут", ok: !demo },
+  ]);
 
   const currentAgent = (): AgentTurn => {
     const last = turns[turns.length - 1];
@@ -60,6 +71,18 @@
     return blocks.filter((b): b is DelegationBlock => b.kind === "delegation");
   }
   const lastTurn = $derived(turns[turns.length - 1]);
+  // the task card of this conversation, if the core has created one
+  const taskBlock = $derived.by(() => {
+    for (const turn of turns) {
+      if (turn.role !== "agent") continue;
+      const found = turn.blocks.find((b): b is TaskBlock => b.kind === "task");
+      if (found) return found;
+    }
+    return undefined;
+  });
+  const tasks = $derived(
+    demo ? demoTasks : taskBlock ? [{ id: taskBlock.taskId, title: taskBlock.title, meta: taskBlock.branch }] : []
+  );
   const liveDelegations = $derived(lastTurn?.role === "agent" ? delegations(lastTurn.blocks) : []);
   const waitingOnYou = $derived(lastTurn?.role === "agent" && lastTurn.blocks.some((b) => b.kind === "choice" && b.picked === null));
   function agentState(agent: DelegationBlock["agent"]): MarkState {
@@ -149,21 +172,119 @@
     };
   }
 
+  // the reducer in lib/events.ts writes into the same turn list the scenario used
+  function makeHost(): ChatHost {
+    return {
+      live: () => {
+        const last = turns[turns.length - 1];
+        return last?.role === "agent" && last.live;
+      },
+      agent: () => {
+        beginTurn();
+        turns.push({ id: `a${++uid}`, role: "agent", live: true, blocks: [] });
+      },
+      list: () => currentAgent().blocks,
+      mark: (state) => showMark(state),
+      usage: (input, output, used) => {
+        tokIn += input;
+        tokOut += output;
+        contextUsed = used ?? contextUsed + input + output;
+      },
+      finish: (meta?: Partial<TurnMeta>) => {
+        const turn = currentAgent();
+        endTurn(turn);
+        // the core's own numbers beat the ui's stopwatch
+        if (turn.meta && meta) {
+          if (meta.seconds !== undefined) turn.meta.seconds = Math.max(1, Math.round(meta.seconds));
+          if (meta.tokensIn !== undefined) turn.meta.tokensIn = meta.tokensIn;
+          if (meta.tokensOut !== undefined) turn.meta.tokensOut = meta.tokensOut;
+          if (meta.model) turn.meta.model = meta.model === "offline" ? "офлайн-режим" : (models.find((m) => m.id === meta.model)?.name ?? meta.model);
+        }
+      },
+      now: () => performance.now(),
+      sidecar: (name, ok, note) => {
+        const car = sidecars.find((c) => c.name === name || c.name.startsWith(name));
+        if (car) {
+          car.ok = ok;
+          car.note = note;
+        }
+      },
+    };
+  }
+
+  async function startLive(myRun: number) {
+    const host = makeHost();
+    reducer = createReducer(host);
+    const sinks = { onEvent: (event: Parameters<EventReducer["apply"]>[0]) => myRun === runId && reducer?.apply(event), onFailure: (message: string) => myRun === runId && reducer?.fail(message) };
+    core = startRun(config, sinks);
+    await core.finished;
+    if (myRun !== runId) return;
+    core = null;
+    running = false;
+  }
+
   async function start() {
     runId += 1;
+    core?.stop();
+    core = null;
+    reducer = null;
     turns = [];
     selected = null;
     showMark("idle", true);
-    running = true;
     atBottom = true;
     tokIn = 0;
     tokOut = 0;
     contextUsed = 24_000;
-    await runScenario(makeApi(runId));
+    if (demo) {
+      running = true;
+      await runScenario(makeApi(runId));
+    } else if (unavailable) {
+      running = false;
+      beginTurn();
+      turns.push({ id: `a${++uid}`, role: "agent", live: true, blocks: [{ id: `t${++uid}`, kind: "text", text: !inTauri() ? "Ядро доступно только в настольном приложении. В браузере откройте `#/?replay=offline` для записи реального запуска или `#/?demo` для сценария." : "Задача не выбрана. Укажите её в адресе: `#/?task=<id>&root=<путь к проекту>`, задача должна пройти `harness clarify` и `harness gitbus checkout`.", streaming: false }] });
+      endTurn(currentAgent());
+    } else {
+      running = true;
+      await startLive(runId);
+    }
+  }
+
+  async function liveMerge() {
+    const card = reducer?.verdict();
+    if (!card || card.merge !== "idle") return;
+    card.merge = "merging";
+    showMark("merging", true);
+    if (config.mode === "live") {
+      const result = await runPrMerge(config.root, config.task);
+      if (!result.ok) {
+        card.merge = "idle";
+        showMark("waiting", true);
+        turns.push({ id: `a${++uid}`, role: "agent", live: false, blocks: [{ id: `t${++uid}`, kind: "text", text: `Слияние не выполнено: ${result.error}`, streaming: false }] });
+        return;
+      }
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    reducer?.apply({ v: 1, seq: 0, ts: null, type: "task_phase", phase: "merged" });
+  }
+
+  function onmerge() {
+    if (demo) mergeResolve?.();
+    else void liveMerge();
+  }
+
+  // a clarifying question from the core waits for an answer; the answer path back into the core comes with the orchestrator
+  function onpick(id: string) {
+    if (demo) return pickResolve?.(id);
+    const last = turns[turns.length - 1];
+    const open = last?.role === "agent" ? last.blocks.find((b): b is ChoiceBlock => b.kind === "choice" && b.picked === null) : undefined;
+    if (open) open.picked = id;
   }
 
   function stop() {
     runId += 1;
+    core?.stop();
+    core = null;
     running = false;
     showMark("idle", true);
     const last = turns[turns.length - 1];
@@ -308,7 +429,7 @@
     <header class="top">
       <div class="title">
         <h1>Оркестратор</h1>
-        <span class="sub">проект <code>isocode</code> · ветка <code>main</code>{#if turns.length} · задача 014{/if}</span>
+        <span class="sub">проект <code>isocode</code> · ветка <code>main</code>{#if demo && turns.length} · задача 014{:else if taskBlock} · задача {taskBlock.taskId}{/if}</span>
       </div>
       <div class="head-right">
         <div class="usage" title="Токены в этой сессии">
@@ -330,7 +451,7 @@
             <div class="agent m-fade">
               <div class="avatar"><MarkTile state={turn.live ? mark : merged ? "done" : "idle"} size={38} /></div>
               <div class="blocks">
-                <BlockList blocks={turn.blocks} oninspect={(b) => (selected = b)} onpick={(id) => pickResolve?.(id)} onmerge={() => mergeResolve?.()} onstop={stop} />
+                <BlockList blocks={turn.blocks} oninspect={(b) => (selected = b)} {onpick} {onmerge} onstop={stop} />
                 {#if turn.meta && !turn.live}
                   <footer class="meta m-fade">
                     <span>{turn.meta.seconds} с</span><i></i>

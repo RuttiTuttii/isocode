@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import time
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -16,6 +19,16 @@ class Hub:
         self._breakers: dict[str, CircuitBreaker] = {}
         self._fallbacks: dict[str, Callable[[str, dict[str, Any]], ToolResult]] = {}
         self.warnings: list[str] = []
+        # optional (event_type, payload) hook; the ui timeline listens here, errors never reach callers
+        self.observer: Callable[[str, dict[str, Any]], None] | None = None
+
+    def _notify(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self.observer is None:
+            return
+        try:
+            self.observer(event_type, payload)
+        except Exception:
+            pass
 
     def register(
         self,
@@ -31,6 +44,42 @@ class Hub:
             self._fallbacks[provider.name] = fallback
 
     def call(self, provider_name: str, tool: str, args: dict[str, Any]) -> ToolResult:
+        # observed wrapper, the dispatch below is unchanged
+        if self.observer is None:
+            return self._dispatch(provider_name, tool, args)
+        from harness.stream import clip_lines, redact
+
+        call_id = uuid.uuid4().hex[:8]
+        breaker = self._breakers.get(provider_name)
+        was_open = bool(breaker and breaker.is_open)
+        self._notify(
+            "tool_call_started",
+            {"call_id": call_id, "server": provider_name, "tool": tool, "args": redact(json.dumps(args, default=str, ensure_ascii=False))[:200]},
+        )
+        started = time.monotonic()
+        result = self._dispatch(provider_name, tool, args)
+        text = json.dumps(result.result, default=str, ensure_ascii=False, indent=1) if result.result is not None else ""
+        self._notify(
+            "tool_call_finished",
+            {
+                "call_id": call_id,
+                "server": provider_name,
+                "tool": tool,
+                "ok": result.ok,
+                "fallback": result.fallback_used,
+                "error": redact(result.error)[:200],
+                "result": clip_lines(text, max_lines=8, max_chars=160),
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            },
+        )
+        if breaker is not None and breaker.is_open and not was_open:
+            self._notify(
+                "breaker_opened",
+                {"server": provider_name, "fallback": provider_name in self._fallbacks, "reason": redact(breaker.last_error)[:200]},
+            )
+        return result
+
+    def _dispatch(self, provider_name: str, tool: str, args: dict[str, Any]) -> ToolResult:
         # breaker first, sidecar second, fallback last, never raise to callers
         breaker = self._breakers.get(provider_name)
         provider = self._providers.get(provider_name)

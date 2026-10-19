@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import time
 from pathlib import Path
 
 from harness.config import HarnessConfig, default_config_path, load_config
@@ -55,7 +56,12 @@ def cmd_review_run(args: argparse.Namespace) -> int:
         "review_started",
         {"offline": bool(args.offline), "target": target},
     )
+    # mcp calls of the audit land on the same timeline the chat reads
+    engine.hub.observer = lambda etype, payload: record_event(db_path, args.task, etype, payload)
+    review_started = time.monotonic()
     report = engine.review(args.task, root, branch, target, worktree, offline=bool(args.offline))
+    for check in report.checks:
+        record_event(db_path, args.task, "review_check", check.model_dump())
     # upsert first so set_verdict always has a row to update, otherwise the
     # verdict from this review is silently lost when no pr exists yet
     create_or_update_pr(db_path, args.task, branch, target, report.diff_stat)
@@ -65,7 +71,20 @@ def cmd_review_run(args: argparse.Namespace) -> int:
         db_path,
         args.task,
         "review_completed",
-        {"verdict": report.verdict, "files": report.files, "reviewed_sha": reviewed_sha},
+        {"verdict": report.verdict, "files": report.files, "reviewed_sha": reviewed_sha,
+         "critique": [note[:200] for note in report.critique[:10]]},
+    )
+    record_event(
+        db_path,
+        args.task,
+        "turn_finished",
+        {
+            "status": "ok",
+            "seconds": round(time.monotonic() - review_started, 2),
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "model": "offline" if args.offline else args.model,
+        },
     )
     manifest = build_manifest(bus, root, args.task, branch, target, verdict=report.verdict, critique=report.critique)
     write_manifest(root, manifest)

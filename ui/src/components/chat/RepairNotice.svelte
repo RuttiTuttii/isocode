@@ -10,6 +10,14 @@
   }
 
   let { block, onretry }: Props = $props();
+  // the headline names what went wrong, so a failing test does not read like a format error
+  const fixing = $derived(
+    block.cause === "policy" ? "Действие отклонено политикой, прошу исправить"
+    : block.cause === "verify" ? "Проверка не прошла, исполнитель исправляет"
+    : block.cause === "undeclared_changes" ? "Проверка изменила лишние файлы, исполнитель исправляет"
+    : block.cause === "provider" ? "Модель не ответила"
+    : "Формат ответа не прошёл проверку, прошу модель исправить"
+  );
   const mark = $derived(block.status === "fixing" ? "thinking" : block.status === "fixed" ? "done" : "error");
 </script>
 
@@ -17,9 +25,9 @@
   <AgentMark state={mark} size={20} />
   <div class="copy">
     <span class="title">
-      {#if block.status === "fixing"}Формат ответа не прошёл проверку, прошу модель исправить
-      {:else if block.status === "fixed"}Формат исправлен с попытки {block.attempt}
-      {:else}Модель не смогла вернуть корректный ответ{/if}
+      {#if block.status === "fixing"}{fixing}
+      {:else if block.status === "fixed"}{block.cause && block.cause !== "invalid_json" ? "Исправлено" : "Формат исправлен"} с попытки {block.attempt}
+      {:else}{block.cause && block.cause !== "invalid_json" ? "Исправить не удалось" : "Модель не смогла вернуть корректный ответ"}{/if}
     </span>
     <code>{block.reason}: {block.detail}</code>
   </div>

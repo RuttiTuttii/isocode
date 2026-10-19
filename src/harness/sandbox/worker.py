@@ -12,9 +12,11 @@ from pathlib import Path
 from harness.clarifier.types import TaskNode
 from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus
+from harness.gitbus.store import record_event
 from harness.providers.base import ChatMessage, ChatRequest, ProviderError
 from harness.sandbox.types import SandboxRunner
 from harness.sandbox.context import BUILTIN_CONTEXT
+from harness.stream import clip_lines, parse_unified_diff, redact
 
 
 class WorkerError(RuntimeError):
@@ -22,6 +24,11 @@ class WorkerError(RuntimeError):
     def __init__(self, node_id: str, message: str):
         super().__init__(f"[{node_id}] {message}")
         self.node_id = node_id
+
+
+class PlanFormatError(ValueError):
+    # model answered, but not with a usable plan; recoverable by asking again (ui kind: invalid_json)
+    pass
 
 
 @dataclass
@@ -62,12 +69,45 @@ class WorkerLoop:
     max_attempts: int = 3
     _snapshot_paths: set[str] = None  # type: ignore[assignment]
     _snapshot_hashes: dict[str, str] = None  # type: ignore[assignment]
+    # event stream state, run_all arms it; without a db every _emit is a no-op
+    _db_path: object = None
+    _task_id: str = ""
+    _node_id: str | None = None
+    _tokens_in: int = 0
+    _tokens_out: int = 0
+    _verify_detail: str = ""
 
     def __post_init__(self) -> None:
         if self._snapshot_paths is None:
             self._snapshot_paths = set()
         if self._snapshot_hashes is None:
             self._snapshot_hashes = {}
+
+    def _emit(self, event_type: str, payload: dict, node_id: str | None = None) -> None:
+        # timeline is telemetry for the ui, a broken write must never fail the node
+        if self._db_path is None:
+            return
+        try:
+            record_event(self._db_path, self._task_id, event_type, payload, node_id or self._node_id)  # type: ignore[arg-type]
+        except Exception:
+            pass
+
+    def _attempt_failed(self, kind: str, detail: str, attempt: int) -> None:
+        self._emit(
+            "attempt_failed",
+            {"kind": kind, "detail": redact(detail.strip())[:300], "attempt": attempt, "max": self.max_attempts},
+        )
+
+    def _emit_diff(self, sha: str) -> None:
+        # what the commit changed, shaped for the diff card
+        try:
+            text = self.gitbus._run("show", "--format=", "-U2", sha, cwd=self.worktree)
+            branch = self.gitbus._run("rev-parse", "--abbrev-ref", "HEAD", cwd=self.worktree).strip()
+        except Exception:
+            return
+        files = parse_unified_diff(text)
+        if files:
+            self._emit("diff_ready", {"branch": branch, "sha": sha, "files": files})
 
     def _file_tree(self, limit: int = 80) -> str:
         # relative file list so the model sees the real layout, not a guess
@@ -142,7 +182,21 @@ class WorkerLoop:
             self.provider_name,
             ChatRequest(messages=messages, model=self.model, max_tokens=2048, temperature=0.2),
         )
-        return parse_plan_json(resp.text, node)
+        self._tokens_in += resp.prompt_tokens
+        self._tokens_out += resp.completion_tokens
+        self._emit(
+            "usage",
+            {
+                "input": resp.prompt_tokens,
+                "output": resp.completion_tokens,
+                "used": resp.prompt_tokens + resp.completion_tokens,
+                "model": resp.model,
+            },
+        )
+        try:
+            return parse_plan_json(resp.text, node)
+        except ValueError as exc:
+            raise PlanFormatError(str(exc)) from exc
 
     def _plan(self, node: TaskNode, spec: str, last_error: str) -> WorkerPlan:
         # offline is an explicit demo mode; model failures must remain failures
@@ -152,6 +206,8 @@ class WorkerLoop:
             raise WorkerError(node.id, "no model gateway configured; use --offline only for a demo")
         try:
             return self._llm_plan(node, spec, last_error)
+        except PlanFormatError:
+            raise
         except ProviderError as exc:
             raise WorkerError(node.id, f"model request failed: {exc}") from exc
         except Exception as exc:
@@ -230,20 +286,32 @@ class WorkerLoop:
     def run_node(self, node: TaskNode, task_id: str, spec: str) -> str:
         # returns the commit sha, raises WorkerError after max_attempts
         last_error = ""
+        self._node_id = node.id
         for attempt in range(1, self.max_attempts + 1):
-            plan = self._plan(node, spec, last_error)
+            try:
+                plan = self._plan(node, spec, last_error)
+            except PlanFormatError as exc:
+                # conversational repair: the next prompt carries what exactly was broken
+                last_error = f"invalid json: {exc}"
+                self._attempt_failed("invalid_json", str(exc), attempt)
+                continue
+            except WorkerError as exc:
+                self._attempt_failed("provider", str(exc), attempt)
+                raise
             try:
                 validate_plan(self.worktree, plan, self._snapshot_paths, self._snapshot_hashes)
                 validate_commands(plan.commands)
                 apply_plan(self.worktree, plan)
             except ValueError as exc:
                 last_error = str(exc)
+                self._attempt_failed("policy", last_error, attempt)
                 continue
-            passed, log = self._verify(plan.commands)
+            passed, log = self._verify(plan.commands, attempt)
             if passed:
                 unexpected = unexpected_changes(self.gitbus, self.worktree, plan)
                 if unexpected:
                     last_error = f"verification changed undeclared paths: {', '.join(unexpected)}"
+                    self._attempt_failed("undeclared_changes", last_error, attempt)
                     continue
                 message = build_commit_message(
                     plan.commit_subject,
@@ -255,17 +323,35 @@ class WorkerLoop:
                 if not self.gitbus.status_short(self.worktree):
                     # nothing changed (e.g. rerun), reuse head sha instead of empty commit
                     return self.gitbus._run("rev-parse", "HEAD", cwd=self.worktree).strip()
-                return self.gitbus.commit(self.worktree, message)
+                sha = self.gitbus.commit(self.worktree, message)
+                self._emit_diff(sha)
+                return sha
             last_error = log
+            self._attempt_failed("verify", self._verify_detail, attempt)
         raise WorkerError(node.id, f"gave up after {self.max_attempts} attempts: {last_error[:500]}")
 
-    def _verify(self, commands: list[str]) -> tuple[bool, str]:
+    def _verify(self, commands: list[str], attempt: int = 1) -> tuple[bool, str]:
         # run every command in order, first failure stops the chain
         logs: list[str] = []
-        for cmd in commands:
+        for index, cmd in enumerate(commands, start=1):
+            command_id = f"{self._node_id}:{attempt}:{index}"
+            self._emit("command_started", {"command_id": command_id, "command": redact(cmd)[:300], "cwd": str(self.worktree)})
             result = self.sandbox.exec(cmd)
             logs.append(f"$ {cmd}\nexit={result.exit_code}\n{result.stdout}\n{result.stderr}")
+            lines = [{"kind": "out", "text": t} for t in clip_lines(result.stdout)]
+            lines += [{"kind": "out" if result.ok else "err", "text": t} for t in clip_lines(result.stderr)]
+            self._emit(
+                "command_finished",
+                {
+                    "command_id": command_id,
+                    "exit_code": result.exit_code,
+                    "duration_ms": result.duration_ms,
+                    "lines": lines[-40:],
+                },
+            )
             if not result.ok:
+                tail = clip_lines(result.stderr or result.stdout, max_lines=1)
+                self._verify_detail = f"{cmd} exit {result.exit_code}" + (f": {tail[0]}" if tail else "")
                 return False, "\n".join(logs)[-3000:]
         return True, "\n".join(logs)[-3000:]
 
@@ -273,34 +359,57 @@ class WorkerLoop:
         self, nodes: list[TaskNode], task_id: str, spec: str, db_path: str | Path
     ) -> list[WorkerOutcome]:
         # sequential over the graph, DONE nodes skipped so reruns resume cleanly
-        from harness.gitbus.store import done_nodes, mark_node_done, record_event, record_run
+        from harness.gitbus.store import done_nodes, mark_node_done, record_run
 
+        self._db_path = db_path
+        self._task_id = task_id
+        self._tokens_in = self._tokens_out = 0
+        run_started = time.monotonic()
+        status = "ok"
         done = done_nodes(db_path, task_id)
-        nodes = self._ordered_nodes(nodes)
-        outcomes: list[WorkerOutcome] = []
-        for node in nodes:
-            if node.id in done:
-                record_event(db_path, task_id, "node_skipped", {"sha": done[node.id]}, node.id)
-                outcomes.append(WorkerOutcome(node_id=node.id, sha=done[node.id], skipped=True))
-                continue
-            started = time.monotonic()
-            record_event(db_path, task_id, "node_started", {"attempts": self.max_attempts}, node.id)
-            try:
-                sha = self.run_node(node, task_id, spec)
-                record_run(db_path, task_id, "WORKER", "OK", int((time.monotonic() - started) * 1000))
-                mark_node_done(db_path, task_id, node.id, sha)
-                record_event(
-                    db_path, task_id, "node_committed",
-                    {"sha": sha, "duration_ms": int((time.monotonic() - started) * 1000)}, node.id,
-                )
-                outcomes.append(WorkerOutcome(node_id=node.id, sha=sha))
-            except WorkerError as exc:
-                record_run(
-                    db_path, task_id, "WORKER", "FAILED", int((time.monotonic() - started) * 1000), exit_code=1
-                )
-                record_event(db_path, task_id, "node_failed", {"error": str(exc)[:500]}, node.id)
-                raise
-        return outcomes
+        try:
+            nodes = self._ordered_nodes(nodes)
+            outcomes: list[WorkerOutcome] = []
+            for node in nodes:
+                self._node_id = node.id
+                if node.id in done:
+                    record_event(db_path, task_id, "node_skipped", {"sha": done[node.id], "title": node.title}, node.id)
+                    outcomes.append(WorkerOutcome(node_id=node.id, sha=done[node.id], skipped=True))
+                    continue
+                started = time.monotonic()
+                record_event(db_path, task_id, "node_started", {"attempts": self.max_attempts, "title": node.title}, node.id)
+                try:
+                    sha = self.run_node(node, task_id, spec)
+                    record_run(db_path, task_id, "WORKER", "OK", int((time.monotonic() - started) * 1000))
+                    mark_node_done(db_path, task_id, node.id, sha)
+                    record_event(
+                        db_path, task_id, "node_committed",
+                        {"sha": sha, "duration_ms": int((time.monotonic() - started) * 1000)}, node.id,
+                    )
+                    outcomes.append(WorkerOutcome(node_id=node.id, sha=sha))
+                except WorkerError as exc:
+                    record_run(
+                        db_path, task_id, "WORKER", "FAILED", int((time.monotonic() - started) * 1000), exit_code=1
+                    )
+                    record_event(db_path, task_id, "node_failed", {"error": str(exc)[:500]}, node.id)
+                    raise
+            return outcomes
+        except Exception:
+            status = "error"
+            raise
+        finally:
+            # one closing line per run, even when a node failed: the chat footer needs it
+            self._node_id = None
+            self._emit(
+                "turn_finished",
+                {
+                    "status": status,
+                    "seconds": round(time.monotonic() - run_started, 2),
+                    "tokens_in": self._tokens_in,
+                    "tokens_out": self._tokens_out,
+                    "model": "offline" if self.offline else self.model,
+                },
+            )
 
     @staticmethod
     def _ordered_nodes(nodes: list[TaskNode]) -> list[TaskNode]:

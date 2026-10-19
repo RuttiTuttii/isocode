@@ -1,0 +1,19 @@
+{"v": 1, "seq": 1, "ts": "2026-10-19 21:38:41", "type": "task_created", "task_id": "8b59ac40", "title": "Refresh токена", "branch": "task/8b59ac40-refresh"}
+{"v": 1, "seq": 2, "ts": "2026-10-19 21:38:41", "type": "task_phase", "task_id": "8b59ac40", "phase": "sandbox"}
+{"v": 1, "seq": 3, "ts": "2026-10-19 21:38:41", "type": "delegation_started", "delegation": "worker:t1", "agent": "worker", "node": "t1", "brief": "Атомарный refresh токена"}
+{"v": 1, "seq": 4, "ts": "2026-10-19 21:38:41", "type": "delegation_state", "delegation": "worker:t1", "state": "thinking"}
+{"v": 1, "seq": 5, "ts": "2026-10-19 21:38:41", "type": "usage", "delegation": "worker:t1", "input": 1800, "output": 240, "used": 2040, "model": "scripted"}
+{"v": 1, "seq": 6, "ts": "2026-10-19 21:38:41", "type": "attempt_failed", "delegation": "worker:t1", "kind": "invalid_json", "detail": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", "attempt": 1, "max": 3}
+{"v": 1, "seq": 7, "ts": "2026-10-19 21:38:41", "type": "usage", "delegation": "worker:t1", "input": 1800, "output": 240, "used": 2040, "model": "scripted"}
+{"v": 1, "seq": 8, "ts": "2026-10-19 21:38:41", "type": "delegation_state", "delegation": "worker:t1", "state": "running"}
+{"v": 1, "seq": 9, "ts": "2026-10-19 21:38:41", "type": "command_started", "delegation": "worker:t1", "command_id": "t1:2:1", "command": "false", "cwd": "/work/recovery-tree"}
+{"v": 1, "seq": 10, "ts": "2026-10-19 21:38:41", "type": "command_finished", "delegation": "worker:t1", "command_id": "t1:2:1", "exit_code": 1, "duration_ms": 11}
+{"v": 1, "seq": 11, "ts": "2026-10-19 21:38:41", "type": "delegation_state", "delegation": "worker:t1", "state": "thinking"}
+{"v": 1, "seq": 12, "ts": "2026-10-19 21:38:41", "type": "attempt_failed", "delegation": "worker:t1", "kind": "verify", "detail": "false exit 1", "attempt": 2, "max": 3}
+{"v": 1, "seq": 13, "ts": "2026-10-19 21:38:41", "type": "usage", "delegation": "worker:t1", "input": 1800, "output": 240, "used": 2040, "model": "scripted"}
+{"v": 1, "seq": 14, "ts": "2026-10-19 21:38:41", "type": "delegation_state", "delegation": "worker:t1", "state": "running"}
+{"v": 1, "seq": 15, "ts": "2026-10-19 21:38:41", "type": "command_started", "delegation": "worker:t1", "command_id": "t1:3:1", "command": "test -f auth.py", "cwd": "/work/recovery-tree"}
+{"v": 1, "seq": 16, "ts": "2026-10-19 21:38:41", "type": "command_finished", "delegation": "worker:t1", "command_id": "t1:3:1", "exit_code": 0, "duration_ms": 11}
+{"v": 1, "seq": 17, "ts": "2026-10-19 21:38:41", "type": "diff_ready", "delegation": "worker:t1", "branch": "task/8b59ac40-refresh", "sha": "afbc88a2e637ed9d7b4699de8bff5eb0b20bdbe4", "files": [{"path": "auth.py", "add": 2, "del": 0, "lines": [{"kind": "add", "text": "def refresh():"}, {"kind": "add", "text": "    return True"}]}]}
+{"v": 1, "seq": 18, "ts": "2026-10-19 21:38:41", "type": "delegation_state", "delegation": "worker:t1", "state": "done", "sha": "afbc88a2e637ed9d7b4699de8bff5eb0b20bdbe4", "duration_ms": 274}
+{"v": 1, "seq": 19, "ts": "2026-10-19 21:38:41", "type": "turn_finished", "delegation": null, "status": "ok", "seconds": 0.28, "tokens_in": 5400, "tokens_out": 720, "model": "scripted"}

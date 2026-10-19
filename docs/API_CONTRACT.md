@@ -64,6 +64,15 @@
 - ok: `{"ok": true, "rounds": 1, "verdict": "APPROVED", "shas": ["abc..."]}`
 - Still red: exit 1 with the last verdict in the payload.
 
+## stream
+
+`harness stream --root R --task T --json [--follow] [--new] [--timeout S]`
+
+- The one command that breaks "exactly one JSON object": stdout is NDJSON, one event per line, flushed per line.
+  Event shape and the full table live in `UI_EVENTS.md` (section 2). Every event carries `"v": 1`.
+- Usage error (unknown task): a single failure envelope line, exit 2.
+- Unknown event types and fields must be ignored by readers.
+
 ## pr create / show / merge
 
 - create: `{"ok": true, "manifest": "<path>", "files": 3, "commits": 3}`

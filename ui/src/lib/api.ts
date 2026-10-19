@@ -178,3 +178,20 @@ export async function runTask(root: string, taskId: string): Promise<TaskResult>
     })
   );
 }
+
+export interface MergeOk {
+  ok: true;
+  sha: string;
+  target: string;
+}
+
+// merging changes the user's branch, so there is deliberately no mock fallback: a missing binary is a failure
+export async function runPrMerge(root: string, taskId: string): Promise<MergeOk | FailureEnvelope> {
+  try {
+    const payload = await execSidecar(["pr", "merge", "--root", root, "--task", taskId, "--json"]);
+    if (isFailure(payload)) return payload;
+    return { ok: true, sha: String(payload.sha ?? ""), target: String(payload.target ?? "main") };
+  } catch (err) {
+    return failure(err instanceof Error ? err.message : String(err));
+  }
+}
