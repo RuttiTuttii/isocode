@@ -72,11 +72,12 @@ class _Gateway:
         return ChatResponse(text=reply, model="m", prompt_tokens=100, completion_tokens=20)
 
 
-def _run_loop(tmp_path: Path, replies, max_attempts: int = 3):
+def _run_loop(tmp_path: Path, replies, max_attempts: int = 3, **loop_kwargs):
     bus, tree, db, task_id = _worker_env(tmp_path)
     loop = WorkerLoop(
         sandbox=LocalSandbox(tree), gitbus=bus, worktree=tree, gateway=_Gateway(replies),
         provider_name="p", model="m", max_attempts=max_attempts,
+        **loop_kwargs,
     )
     error = None
     try:
@@ -210,10 +211,29 @@ def test_attempt_failed_undeclared_changes(tmp_path: Path):
 
 
 def test_attempt_failed_provider(tmp_path: Path):
-    events, error = _run_loop(tmp_path, [ProviderError("p", "timeout", 504)])
+    # transient error: 1 try + 2 retries with backoff, then one attempt_failed and the node aborts
+    pauses: list[float] = []
+    down = [ProviderError("p", "timeout", 504)] * 3
+    events, error = _run_loop(tmp_path, down, _sleep=pauses.append)
     assert isinstance(error, WorkerError)
     assert _failures(events) == [("provider", 1, 3)]
+    assert pauses == [1.0, 2.0]
     assert events[-1]["status"] == "error"
+
+
+def test_provider_retry_recovers(tmp_path: Path):
+    pauses: list[float] = []
+    events, error = _run_loop(tmp_path, [ProviderError("p", "429", 429), PLAN_OK], _sleep=pauses.append)
+    assert error is None
+    assert pauses == [1.0] and _failures(events) == []
+    assert "diff_ready" in _types(events)
+
+
+def test_provider_auth_error_is_not_retried(tmp_path: Path):
+    pauses: list[float] = []
+    events, error = _run_loop(tmp_path, [ProviderError("p", "http 401", 401)], _sleep=pauses.append)
+    assert isinstance(error, WorkerError)
+    assert pauses == [] and _failures(events) == [("provider", 1, 3)]
 
 
 def test_hub_observer_reports_calls_and_breaker():

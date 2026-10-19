@@ -139,6 +139,13 @@ class GitBus:
         # porcelain v1, empty string means clean tree
         return self._run("status", "--short", cwd=path).strip()
 
+    def reset_worktree(self, path: str | Path, keep: tuple[str, ...] = (".harness",)) -> None:
+        # drop uncommitted edits and untracked files back to HEAD, harness state under `keep` is left alone
+        excludes = [f":(exclude){k}" for k in keep]
+        self._run("reset", "-q", "HEAD", "--", ".", *excludes, cwd=path)
+        self._run("checkout", "HEAD", "--", ".", *excludes, cwd=path)
+        self._run("clean", "-fdq", *[a for k in keep for a in ("-e", k)], cwd=path)
+
     def add_all(self, path: str | Path) -> None:
         # stage everything including deletions, worker owns the whole tree
         self._run("add", "-A", cwd=path)

@@ -67,6 +67,10 @@ class WorkerLoop:
     model: str = "default"
     offline: bool = False
     max_attempts: int = 3
+    # transient provider errors get this many extra tries, pausing 1s, 2s, ... between them
+    provider_retries: int = 2
+    provider_backoff_s: float = 1.0
+    _sleep: object = time.sleep
     _snapshot_paths: set[str] = None  # type: ignore[assignment]
     _snapshot_hashes: dict[str, str] = None  # type: ignore[assignment]
     # event stream state, run_all arms it; without a db every _emit is a no-op
@@ -98,6 +102,13 @@ class WorkerLoop:
             {"kind": kind, "detail": redact(detail.strip())[:300], "attempt": attempt, "max": self.max_attempts},
         )
 
+    def _rollback(self) -> None:
+        # a failed attempt must not poison the next one, back to HEAD (best effort, the retry still runs)
+        try:
+            self.gitbus.reset_worktree(self.worktree)
+        except Exception:
+            pass
+
     def _emit_diff(self, sha: str) -> None:
         # what the commit changed, shaped for the diff card
         try:
@@ -116,13 +127,15 @@ class WorkerLoop:
         for path in sorted(self.worktree.rglob("*")):
             if len(found) >= limit:
                 break
-            if any(part in skip for part in path.parts):
+            # judge the path inside the worktree only, the worktree itself lives under .harness/worktrees
+            try:
+                rel = path.relative_to(self.worktree)
+            except ValueError:
+                continue
+            if any(part in skip for part in rel.parts):
                 continue
             if path.is_file():
-                try:
-                    found.append(str(path.relative_to(self.worktree)))
-                except ValueError:
-                    continue
+                found.append(str(rel))
         return "\n".join(found) or "(empty worktree)"
 
     def _workspace_snapshot(self, limit: int = 40, max_bytes: int = 12000) -> str:
@@ -133,13 +146,16 @@ class WorkerLoop:
         self._snapshot_paths.clear()
         self._snapshot_hashes.clear()
         for path in sorted(self.worktree.rglob("*")):
-            if len(chunks) >= limit or any(part in skip for part in path.parts) or not path.is_file():
+            if len(chunks) >= limit or not path.is_file():
                 continue
             try:
+                rel_path = path.relative_to(self.worktree)
+                if any(part in skip for part in rel_path.parts):
+                    continue
                 data = path.read_bytes()
                 if b"\0" in data or len(data) > 6000:
                     continue
-                rel = str(path.relative_to(self.worktree))
+                rel = str(rel_path)
                 piece = f"--- {rel} ---\n{data.decode('utf-8', errors='replace')}\n"
                 if total + len(piece) > max_bytes:
                     break
@@ -204,14 +220,21 @@ class WorkerLoop:
             return self._offline_plan(node)
         if self.gateway is None:
             raise WorkerError(node.id, "no model gateway configured; use --offline only for a demo")
-        try:
-            return self._llm_plan(node, spec, last_error)
-        except PlanFormatError:
-            raise
-        except ProviderError as exc:
-            raise WorkerError(node.id, f"model request failed: {exc}") from exc
-        except Exception as exc:
-            raise WorkerError(node.id, f"model plan failed: {exc}") from exc
+        retry = 0
+        while True:
+            try:
+                return self._llm_plan(node, spec, last_error)
+            except PlanFormatError:
+                raise
+            except ProviderError as exc:
+                if retry < self.provider_retries and _transient(exc):
+                    # ladder step 4: wait and ask again before giving the node up
+                    self._sleep(self.provider_backoff_s * 2**retry)  # type: ignore[operator]
+                    retry += 1
+                    continue
+                raise WorkerError(node.id, f"model request failed: {exc}") from exc
+            except Exception as exc:
+                raise WorkerError(node.id, f"model plan failed: {exc}") from exc
 
     def fix_review(self, task_id: str, spec: str, critique: list[str], diff: str) -> str:
         # one fixup commit from review notes, raises WorkerError when stuck
@@ -305,6 +328,7 @@ class WorkerLoop:
             except ValueError as exc:
                 last_error = str(exc)
                 self._attempt_failed("policy", last_error, attempt)
+                self._rollback()
                 continue
             passed, log = self._verify(plan.commands, attempt)
             if passed:
@@ -312,6 +336,7 @@ class WorkerLoop:
                 if unexpected:
                     last_error = f"verification changed undeclared paths: {', '.join(unexpected)}"
                     self._attempt_failed("undeclared_changes", last_error, attempt)
+                    self._rollback()
                     continue
                 message = build_commit_message(
                     plan.commit_subject,
@@ -328,6 +353,7 @@ class WorkerLoop:
                 return sha
             last_error = log
             self._attempt_failed("verify", self._verify_detail, attempt)
+            self._rollback()
         raise WorkerError(node.id, f"gave up after {self.max_attempts} attempts: {last_error[:500]}")
 
     def _verify(self, commands: list[str], attempt: int = 1) -> tuple[bool, str]:
@@ -440,6 +466,11 @@ class WorkerLoop:
         for node in nodes:
             visit(node.id)
         return ordered
+
+
+def _transient(exc: ProviderError) -> bool:
+    # network trouble (status 0), timeouts, rate limits and 5xx are worth another try; auth and bad requests are not
+    return exc.status in (0, 408, 429) or exc.status >= 500
 
 
 def shlex_quote(path: str) -> str:
