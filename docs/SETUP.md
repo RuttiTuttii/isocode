@@ -31,7 +31,7 @@ harness sandbox image pull --root .
 ```
 
 ## Образ песочницы: что нужно сделать вам один раз
-1. Собрать на машине с Docker: `scripts/build-sandbox-image.sh arm64 amd64` (минимальный Alpine, ≈70 МБ).
+1. Собрать на машине с Docker: `scripts/build-sandbox-image.sh arm64 amd64` (минимальный Alpine, ≈100 МБ на диске, ≈26 МБ при загрузке).
 2. Выложить на VPS: `scripts/publish-sandbox-image.sh` (сухой прогон), затем `--yes`. Параметры по умолчанию: хост `msk`, каталог `/var/www/fragmentzal.store/isocode/sandbox`.
 3. На VPS отдавать каталог статикой по https (nginx-фрагмент в `docs/SANDBOX_IMAGES.md`). Проверка: `curl -fsSL https://fragmentzal.store/isocode/sandbox/manifest.json`.
 4. Для защиты от подмены впишите дайджест архива в `sandbox.image_sha256` (его печатает скрипт сборки).

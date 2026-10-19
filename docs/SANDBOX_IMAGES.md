@@ -1,6 +1,6 @@
 # Образы песочницы
 
-Команды исполнителя выполняются в контейнере с минимальным Linux: Alpine 3.20, python3, pytest, git, make (≈70 МБ), сеть выключена, `--cap-drop ALL`, `no-new-privileges`, лимиты процессов и памяти, worktree смонтирован в `/workspace`. Описание: `docker/sandbox/Dockerfile`, образ называется `isocode/sandbox:0.1`.
+Команды исполнителя выполняются в контейнере с минимальным Linux: Alpine 3.20, python3, pytest, git, make (≈100 МБ на диске, ≈26 МБ при загрузке), сеть выключена, `--cap-drop ALL`, `no-new-privileges`, лимиты процессов и памяти, worktree смонтирован в `/workspace`. Описание: `docker/sandbox/Dockerfile`, образ называется `isocode/sandbox:0.1`.
 
 ## Как образ попадает к пользователю
 
@@ -28,5 +28,11 @@ scripts/build-...sh --> https://fragmentzal.store/isocode/     harness sandbox i
 ## Про «крошечное ядро Linux»
 Идея разумная, но это следующая ступень, а не замена. Образы OCI работают везде, где есть Docker или Podman, и именно их доставляет текущая схема. Собственное ядро плюс rootfs имеет смысл как микро-ВМ: своё ядро даёт изоляцию сильнее общего ядра контейнеров, старт 100–200 мс. Цена: свой гипервизорный слой на каждую ОС (Virtualization.framework на macOS, KVM/Firecracker на Linux, WSL2/Hyper-V на Windows), контейнеры на macOS и так живут внутри такой ВМ. Интерфейс `SandboxRunner` (`src/harness/sandbox/types.py`) уже изолирует бэкенд: микро-ВМ добавляется как третий бэкенд рядом с `docker` и `local`, формат манифеста (arch, file, sha256) годится и для образов ядра и rootfs, достаточно добавить поле `kind`.
 
-## Проверено и нет
-Проверено: разбор манифеста, выбор по архитектуре, отказ при подмене архива до Docker, загрузка через фальшивый runtime (`tests/test_image.py`), подсказка при отсутствующем образе. Не проверено на этой машине: реальная сборка образа и запуск контейнера, потому что здесь нет Docker или Podman. Команды для проверки: `scripts/build-sandbox-image.sh && harness sandbox image status && harness worker run --backend docker ...`.
+## Что проверено
+На Intel Mac (colima 0.10.3 с `--vm-type vz`, Docker CLI 29.9.1, ставятся бинарными релизами без Homebrew):
+- сборка образа `scripts/build-sandbox-image.sh amd64`: архив 26 МБ, на диске 98 МБ;
+- полный круг доставки: образ удалён, `harness sandbox image pull` скачал по http, сверил sha256 и загрузил; неверный дайджест отклонён до `docker load`;
+- `harness worker run --backend docker` с реальной моделью (`deepseek-v4.1-flash`): 3 узла, 3 коммита, `python -m pytest -q` выполнялся внутри Alpine (на хосте pytest нет), контейнеры после прогона не остаются;
+- тесты распределения без Docker: `tests/test_image.py`.
+
+Не проверено: арм-сборка (`arm64`), публикация на `fragmentzal.store` (ничего не загружалось на VPS), Linux и Windows. Colima по умолчанию монтирует домашний каталог в ВМ, поэтому worktree должен лежать под `$HOME`.

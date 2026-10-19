@@ -1,4 +1,4 @@
-# minimal sandbox for worker verification commands: busybox userland + python + pytest + git (~70 MB)
+# minimal sandbox for worker verification commands: busybox userland + python + pytest + git (~100 MB on disk, ~26 MB to download)
 # build: scripts/build-sandbox-image.sh   (the harness mounts the task worktree at /workspace)
 FROM alpine:3.20
 
