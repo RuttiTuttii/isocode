@@ -65,3 +65,54 @@ def test_gateway_counts_failures(monkeypatch):
             pass
     assert gateway.health("p1").consecutive_failures == 3
     assert gateway.health("p1").alive is False
+
+
+def test_file_slots_cap_holds_across_holders(tmp_path):
+    # limit 2: two holders run, the third waits (times out here), a freed slot is reusable
+    import contextlib
+
+    import pytest
+
+    from harness.providers.slots import FileSlots, SlotTimeout
+
+    slots = FileSlots(tmp_path, poll_s=0.01)
+    with contextlib.ExitStack() as stack:
+        first = stack.enter_context(slots.hold("p", 2))
+        second = stack.enter_context(slots.hold("p", 2))
+        assert {first, second} == {0, 1}
+        with pytest.raises(SlotTimeout):
+            with slots.hold("p", 2, timeout_s=0.05):
+                pass
+        # other providers have their own slots
+        with slots.hold("other", 2):
+            pass
+    with slots.hold("p", 2, timeout_s=1):
+        pass
+
+
+def test_gateway_chat_respects_shared_slots(tmp_path, monkeypatch):
+    # a second "process" (here: a held slot) occupying the only slot makes the call wait, not run
+    import contextlib
+
+    import pytest
+
+    from harness.providers.base import ChatMessage, ChatRequest
+    from harness.providers.slots import FileSlots, SlotTimeout
+
+    config = HarnessConfig.model_validate(
+        {"providers": [{"name": "p1", "base_url": "http://localhost:1", "protocol_type": "openai", "max_concurrency": 1}]}
+    )
+    gateway = build_gateway(config, tmp_path)
+    monkeypatch.setattr(
+        gateway._adapters["p1"], "chat",
+        lambda request, timeout_s=60.0: __import__("harness.providers.base", fromlist=["ChatResponse"]).ChatResponse(text="ok", model="m"),
+    )
+    request = ChatRequest(messages=[ChatMessage(role="user", content="hi")])
+    assert gateway.chat("p1", request).text == "ok"
+    monkeypatch.setattr("harness.providers.gateway.FileSlots", lambda root: FileSlots(root, poll_s=0.01))
+    original_hold = FileSlots.hold
+    monkeypatch.setattr(FileSlots, "hold", lambda self, name, limit, timeout_s=900.0: original_hold(self, name, limit, timeout_s=0.05))
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(FileSlots(tmp_path / ".harness" / "slots", poll_s=0.01).hold("p1", 1))
+        with pytest.raises(SlotTimeout):
+            gateway.chat("p1", request)

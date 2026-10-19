@@ -241,10 +241,11 @@ export interface ProviderInput {
   protocol: "openai" | "anthropic" | "ollama";
   model: string;
   key: string;
+  maxConcurrency: number;
 }
 
 export async function runProviderAdd(root: string, input: ProviderInput): Promise<{ ok: true } | FailureEnvelope> {
-  const args = ["provider", "add", "--root", root, "--name", input.name, "--base-url", input.baseUrl, "--protocol", input.protocol, "--model", input.model, "--json"];
+  const args = ["provider", "add", "--root", root, "--name", input.name, "--base-url", input.baseUrl, "--protocol", input.protocol, "--model", input.model, "--max-concurrency", String(input.maxConcurrency), "--json"];
   if (input.key) args.push("--key-stdin");
   try {
     const payload = input.key ? await runWithStdin(args, input.key) : await execSidecar(args);

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from harness.config import HarnessConfig
 from harness.providers.anthropic import AnthropicAdapter
@@ -11,6 +12,7 @@ from harness.providers.base import ChatRequest, ChatResponse, ProviderAdapter, P
 from harness.providers.ollama import OllamaAdapter
 from harness.providers.openai import OpenAIAdapter
 from harness.providers.pool import ConcurrencyPool
+from harness.providers.slots import FileSlots
 from harness.providers.scraper import discover_models
 
 
@@ -29,6 +31,8 @@ class Gateway:
     # single entry point for the core, no direct adapter imports elsewhere
     config: HarnessConfig
     pool: ConcurrencyPool = field(default_factory=lambda: ConcurrencyPool(default_limit=3))
+    # lock-file slots shared by every harness process of this project; None keeps the cap per process only
+    slots_dir: Path | None = None
     _adapters: dict[str, ProviderAdapter] = field(default_factory=dict, init=False, repr=False)
     _health: dict[str, ProviderHealth] = field(default_factory=dict, init=False, repr=False)
 
@@ -99,9 +103,20 @@ class Gateway:
             health.alive = True
             return resp
 
-        return self.pool.run(provider_name, _call, limit=limit)
+        slots = FileSlots(self.slots_dir) if self.slots_dir is not None else None
+
+        def _guarded() -> ChatResponse:
+            # the thread semaphore bounds this process, the slot bounds all processes together
+            if slots is None:
+                return _call()
+            with slots.hold(provider_name, limit or self.config.concurrency.default_limit):
+                return _call()
+
+        return self.pool.run(provider_name, _guarded, limit=limit)
 
 
-def build_gateway(config: HarnessConfig) -> Gateway:
-    # tiny constructor helper so callers do not touch the dataclass directly
-    return Gateway(config=config)
+def build_gateway(config: HarnessConfig, root: str | Path | None = None) -> Gateway:
+    # tiny constructor helper so callers do not touch the dataclass directly;
+    # with a project root the request cap is shared between processes through .harness/slots
+    slots = Path(root) / ".harness" / "slots" if root is not None else None
+    return Gateway(config=config, slots_dir=slots)

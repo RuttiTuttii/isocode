@@ -5,7 +5,7 @@
   import { tick } from "svelte";
   import { runDoctor, runImagePull, runImageStatus, runInit, runProviderAdd, type ImageStatus } from "../lib/api";
   import { isFailure, type DoctorOk } from "../lib/types";
-  import { formatBytes, loadSetup, providerPresets, saveSetup, steps, type StepId } from "../lib/setup";
+  import { formatBytes, loadSetup, providerIdFor, providerPresets, saveSetup, steps, type StepId } from "../lib/setup";
   import type { MarkState } from "../lib/marks";
   import AgentMark from "./ui/AgentMark.svelte";
   import Ink from "./onboarding/Ink.svelte";
@@ -29,6 +29,8 @@
   let baseUrl = $state(first.baseUrl);
   let model = $state(saved.model ?? first.models[0] ?? "");
   let key = $state("");
+  // parallel requests to this provider; the core enforces it across all its processes
+  let concurrency = $state(saved.concurrency ?? first.concurrency);
   let busy = $state(false);
   let error = $state("");
   let note = $state("");
@@ -40,12 +42,14 @@
 
   const index = $derived(steps.findIndex((s) => s.id === step));
   const KEY_MISSING = "нужен ключ провайдера";
+  const URL_INVALID = "нужен адрес API, начинающийся с http:// или https://";
 
   function choose(id: string) {
     presetId = id;
     const next = providerPresets.find((p) => p.id === id) ?? providerPresets[0]!;
     baseUrl = next.baseUrl;
     model = next.models[0] ?? "";
+    concurrency = next.concurrency;
   }
 
   function go(to: StepId) {
@@ -72,6 +76,10 @@
   }
 
   async function saveProvider() {
+    if (!/^https?:\/\/\S+$/.test(baseUrl.trim())) {
+      error = URL_INVALID;
+      return;
+    }
     if (!preset.keyless && !key.trim()) {
       error = KEY_MISSING;
       return;
@@ -79,11 +87,12 @@
     busy = true;
     error = "";
     const result = await runProviderAdd(root.trim() || ".", {
-      name: preset.id,
+      name: providerIdFor(preset, baseUrl.trim()),
       baseUrl: baseUrl.trim(),
       protocol: preset.protocol,
       model: model.trim(),
       key: key.trim(),
+      maxConcurrency: Math.min(32, Math.max(1, Math.round(Number(concurrency)) || 1)),
     });
     busy = false;
     key = ""; // the core has it now, nothing in the webview keeps it
@@ -125,7 +134,7 @@
   }
 
   function finish() {
-    saveSetup({ done: true, root: root.trim() || ".", provider: preset.id, model: model.trim() });
+    saveSetup({ done: true, root: root.trim() || ".", provider: preset.id, model: model.trim(), concurrency: Math.min(32, Math.max(1, Math.round(Number(concurrency)) || 1)) });
     onfinish();
   }
 
@@ -258,13 +267,23 @@
               <div class="grid in" style="--i:4">
                 <label class="field">
                   <span>Адрес API</span>
-                  <input bind:value={baseUrl} spellcheck="false" autocomplete="off" disabled={busy} />
+                  <input bind:value={baseUrl} spellcheck="false" autocomplete="off" placeholder={preset.customUrl ? "https://api.example.com" : preset.baseUrl} aria-invalid={error === URL_INVALID} disabled={busy} />
+                  {#if error === URL_INVALID}
+                    <small class="invalid m-rise" role="alert"><AgentMark state="error" size={14} label="ошибка" /> {URL_INVALID}.</small>
+                  {:else}
+                    <small class="fieldnote">{preset.customUrl ? "Корень API без /v1." : `По умолчанию ${preset.baseUrl}. Можно заменить, например на свой прокси.`}</small>
+                  {/if}
                 </label>
                 <label class="field">
                   <span>Модель</span>
                   <input bind:value={model} list="models" spellcheck="false" autocomplete="off" placeholder="id модели" disabled={busy} />
                 </label>
               </div>
+              <label class="field in" style="--i:5">
+                <span>Параллельных запросов</span>
+                <input class="narrow" type="number" min="1" max="32" step="1" bind:value={concurrency} disabled={busy} />
+                <small class="fieldnote">Сколько запросов к этому провайдеру могут идти одновременно, считая все процессы вместе. Дешёвые прокси обычно держат около 3, у локальной модели лучше 1.</small>
+              </label>
               <datalist id="models">{#each preset.models as m (m)}<option value={m}></option>{/each}</datalist>
               {#if !preset.keyless}
                 <label class="field in" style="--i:5">
@@ -404,13 +423,9 @@
   /* the rail stays put while a tall step scrolls */
   .setup > :global(.rail) { position: sticky; top: 0; height: 100vh; height: 100dvh; overflow-y: auto; }
 
-  /* warm light falls on the paper from the upper right */
+  /* one flat colour behind rail and sheet: no seam between them */
   .stage {
     position: relative; display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: var(--space-7) var(--space-6);
-    background:
-      radial-gradient(ellipse 70% 55% at 85% 0%, color-mix(in srgb, var(--accent-soft) 85%, transparent), transparent 70%),
-      radial-gradient(ellipse 50% 40% at 0% 100%, color-mix(in srgb, var(--warning-soft) 40%, transparent), transparent 70%),
-      var(--bg);
   }
 
   .sheet { width: min(620px, 100%); padding: var(--space-6) var(--space-7) var(--space-6); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-3); }
@@ -449,6 +464,8 @@
   .keynote svg { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
 
   /* provider cards are real radios: arrows move between them, the pick is a drawn check plus a border, not only a tint */
+  .fieldnote { color: var(--text-muted); font-size: var(--fs-2xs); line-height: 1.4; }
+  .narrow { width: 6rem; }
   .presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
   .preset { position: relative; display: flex; flex-direction: column; gap: 3px; padding: var(--space-3) var(--space-3) var(--space-3) var(--space-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); cursor: pointer; }
   .preset:hover { border-color: var(--border-strong); }

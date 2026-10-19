@@ -42,7 +42,7 @@ def cmd_review_run(args: argparse.Namespace) -> int:
         active = config.active_providers()
         if active:
             provider_name = provider_name or active[0].name
-            gateway = build_gateway(config)
+            gateway = build_gateway(config, root)
         else:
             tell(args, "no active providers, rules-only review")
             args.offline = True

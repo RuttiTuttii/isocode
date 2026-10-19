@@ -20,22 +20,39 @@ export interface ProviderPreset {
   models: string[];
   // local providers need no key
   keyless?: boolean;
+  // the address must be typed by the user (no sensible default)
+  customUrl?: boolean;
+  // parallel requests the provider usually tolerates
+  concurrency: number;
   note: string;
 }
 
 export const providerPresets: ProviderPreset[] = [
+  { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com", protocol: "openai", models: [], concurrency: 3, note: "официальный API" },
+  { id: "anthropic", label: "Anthropic", baseUrl: "https://api.anthropic.com", protocol: "anthropic", models: [], concurrency: 3, note: "Claude через Messages API" },
+  { id: "ollama", label: "Ollama", baseUrl: "http://localhost:11434", protocol: "ollama", models: [], keyless: true, concurrency: 1, note: "локальные модели, без сети и ключа" },
   {
-    id: "cheapvibecode",
-    label: "CheapVibeCode",
-    baseUrl: "https://ru.cheapvibecode.ru",
+    id: "custom",
+    label: "Другой, OpenAI-совместимый",
+    baseUrl: "",
     protocol: "openai",
-    models: ["deepseek-v4.1-flash", "glm-5.3-flash"],
-    note: "OpenAI-совместимый прокси, дешёвые модели для циклов исполнителя",
+    models: [],
+    customUrl: true,
+    concurrency: 3,
+    note: "любой прокси или шлюз с /v1/chat/completions: укажите адрес без /v1",
   },
-  { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com", protocol: "openai", models: [], note: "официальный API" },
-  { id: "anthropic", label: "Anthropic", baseUrl: "https://api.anthropic.com", protocol: "anthropic", models: [], note: "Claude через Messages API" },
-  { id: "ollama", label: "Ollama", baseUrl: "http://localhost:11434", protocol: "ollama", models: [], keyless: true, note: "локальные модели, без сети и ключа" },
 ];
+
+// the name the core stores the provider (and its key variable) under: stable for known ones, host-based for custom
+export function providerIdFor(preset: ProviderPreset, baseUrl: string): string {
+  if (!preset.customUrl) return preset.id;
+  try {
+    const host = new URL(baseUrl).hostname.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase();
+    return host || preset.id;
+  } catch {
+    return preset.id;
+  }
+}
 
 const KEY = "isocode.setup";
 
@@ -44,6 +61,7 @@ export interface SavedSetup {
   root: string;
   provider?: string;
   model?: string;
+  concurrency?: number;
 }
 
 // the api key is deliberately not part of this: it goes to the core once and never lives in webview storage
@@ -52,7 +70,7 @@ export function loadSetup(): SavedSetup {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedSetup>;
-      if (typeof parsed.root === "string") return { done: parsed.done === true, root: parsed.root, provider: parsed.provider, model: parsed.model };
+      if (typeof parsed.root === "string") return { done: parsed.done === true, root: parsed.root, provider: parsed.provider, model: parsed.model, concurrency: parsed.concurrency };
     }
   } catch {
     // blocked storage or broken json: behave like a first run

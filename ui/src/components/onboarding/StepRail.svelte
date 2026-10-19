@@ -55,7 +55,7 @@
 </aside>
 
 <style>
-  .rail { position: relative; display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-6) var(--space-5) var(--space-5) var(--space-6); background: var(--surface); border-right: 1px solid var(--border); }
+  .rail { position: relative; display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-6) var(--space-5) var(--space-5) var(--space-6); background: transparent; }
   .brand { display: flex; align-items: center; gap: var(--space-3); }
   .word { font: 400 var(--fs-2xl) / 1 var(--font-display); letter-spacing: var(--tracking-display); color: var(--text); }
   .slash { color: var(--accent); margin-left: 1px; }
@@ -70,7 +70,7 @@
   li.now { color: var(--text); }
   li.done { color: var(--text-muted); }
 
-  .node { position: relative; display: grid; place-items: center; width: 24px; height: 24px; flex: none; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--surface); font-size: var(--fs-2xs); transition: border-color var(--dur-base) var(--ease-standard), background-color var(--dur-base) var(--ease-standard), box-shadow var(--dur-base) var(--ease-standard); }
+  .node { position: relative; display: grid; place-items: center; width: 24px; height: 24px; flex: none; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--bg); font-size: var(--fs-2xs); transition: border-color var(--dur-base) var(--ease-standard), background-color var(--dur-base) var(--ease-standard), box-shadow var(--dur-base) var(--ease-standard); }
   li.now .node { border-color: var(--accent-strong); background: var(--accent-soft); color: var(--accent-text); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-soft) 70%, transparent); font-weight: 600; }
   li.done .node { border-color: var(--mark-ok); background: var(--success-soft); color: var(--success); }
   .node svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; --dur-ink: var(--dur-slow); }
@@ -83,14 +83,14 @@
 
   .mini { display: none; }
 
-  footer { margin-top: auto; display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-4); border-top: 1px solid var(--border); }
+  footer { margin-top: auto; display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-4); }
   .lock { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-1) 0 0; font-size: var(--fs-2xs); color: var(--text-muted); }
   .lock svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
 
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
   @media (max-width: 820px) {
-    .rail { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); padding: var(--space-3) var(--space-4); border-right: 0; border-bottom: 1px solid var(--border); }
+    .rail { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); padding: var(--space-3) var(--space-4); }
     .word { font-size: var(--fs-xl); }
     .kicker, .lock, ol { display: none; }
     .mini { display: flex; flex-direction: column; gap: var(--space-2); flex: 1 1 140px; order: 3; }

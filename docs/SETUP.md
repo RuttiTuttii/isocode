@@ -7,9 +7,10 @@
 | Шаг | Поле | Значение |
 |---|---|---|
 | Проект | Путь к проекту | абсолютный путь к git-репозиторию, например `/Users/you/work/myapp` (должен быть репозиторий с коммитом) |
-| Модель | Провайдер | `CheapVibeCode` |
-| Модель | Адрес API | `https://ru.cheapvibecode.ru` (без `/v1`, ядро добавляет сам) |
-| Модель | Модель | `deepseek-v4.1-flash` (дёшево, контекст 1M); запасная `glm-5.3-flash` |
+| Модель | Провайдер | `Другой, OpenAI-совместимый` (для прокси вроде вашего) или OpenAI, Anthropic, Ollama |
+| Модель | Адрес API | для своего прокси `https://ru.cheapvibecode.ru` (без `/v1`, ядро добавляет сам); у OpenAI и Anthropic адрес по умолчанию уже стоит и его можно заменить |
+| Модель | Модель | например `deepseek-v4.1-flash` (дёшево, контекст 1M) |
+| Модель | Параллельных запросов | `3` (прокси такого типа не держат больше; предел общий для всех процессов харнеса, хранится в `.harness/slots`) |
 | Модель | Ключ | ваш `sk-cvc-…` (уходит в `.harness/secrets.env`, права 0600, в `config.yaml` и в git не попадает) |
 | Среда | проверка | нужен контейнерный исполнитель и ответ провайдера |
 | Песочница | образ | `isocode/sandbox:0.1`, кнопка «Загрузить» качает с `https://fragmentzal.store/isocode/sandbox/manifest.json` |
@@ -25,7 +26,7 @@
 ```bash
 harness init --root . --json
 echo "$CHEAPVIBECODE_API_KEY" | harness provider add --root . --name cheapvibecode \
-  --base-url https://ru.cheapvibecode.ru --model deepseek-v4.1-flash --key-stdin
+  --base-url https://ru.cheapvibecode.ru --model deepseek-v4.1-flash --max-concurrency 3 --key-stdin
 harness doctor --root . --json
 harness sandbox image pull --root .
 ```

@@ -131,7 +131,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     except sqlite3.Error as exc:
         return fail(args, f"db broken: {exc}", 1)
 
-    gateway = build_gateway(config)
+    gateway = build_gateway(config, args.root)
     results = gateway.ping_all()
     providers = [ProviderStatus(name=name, alive=bool(alive)) for name, alive in results.items()]
     failed = any(not entry.alive for entry in providers)
@@ -259,7 +259,7 @@ def _cmd_provider_add(args: argparse.Namespace) -> int:
         "base_url": args.base_url,
         "protocol_type": args.protocol,
         "api_key": "{env:" + env_name + "}" if (key or args.key_env) else "",
-        "max_concurrency": 3,
+        "max_concurrency": int(args.max_concurrency),
         "is_active": True,
         "default_model": args.model,
     }
@@ -296,6 +296,7 @@ def _cmd_provider_list(args: argparse.Namespace) -> int:
             "protocol_type": p.protocol_type,
             "is_active": p.is_active,
             "default_model": p.default_model,
+            "max_concurrency": p.max_concurrency,
             "has_key": bool(p.api_key),
             "key_in_file": any(name in stored for name in _env_names(path, p.name)),
         }
@@ -378,7 +379,7 @@ def _cmd_clarify(args: argparse.Namespace) -> int:
             args.offline = True
         else:
             provider_name = provider_name or active[0].name
-            gateway = build_gateway(config)
+            gateway = build_gateway(config, args.root)
 
     engine = ClarifierEngine(
         gateway=gateway,  # type: ignore[arg-type]
@@ -682,7 +683,7 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
         active = config.active_providers()
         if active:
             provider_name = provider_name or active[0].name
-            gateway = build_gateway(config)
+            gateway = build_gateway(config, root)
         else:
             tell(args, "no active providers, worker falls back to offline stubs")
             args.offline = True
@@ -757,7 +758,7 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
     if not active:
         return fail(args, "no active providers for the fix loop", 1)
     provider_name = provider_name or active[0].name
-    gateway = build_gateway(config)
+    gateway = build_gateway(config, root)
     backend = args.backend or config.sandbox.backend
     try:
         resolved = resolve_backend(backend)
@@ -855,6 +856,8 @@ def build_parser() -> argparse.ArgumentParser:
     padd.add_argument("--model", default="", help="default model id")
     padd.add_argument("--key-env", default="", help="env var name that holds the key (default NAME_API_KEY)")
     padd.add_argument("--key-stdin", action="store_true", help="read the key from the first stdin line")
+    padd.add_argument("--max-concurrency", type=int, default=3, choices=range(1, 33), metavar="1-32",
+                      help="parallel requests this provider tolerates, shared by all harness processes")
     padd.add_argument("--keep-others", action="store_true", help="do not switch other providers off")
     padd.set_defaults(func=_cmd_provider_add)
     plist = provider_sub.add_parser("list", help="providers without their keys", parents=[jp])
