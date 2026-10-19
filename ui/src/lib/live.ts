@@ -5,6 +5,7 @@
 // the source is chosen from the hash query (#/?task=ID&root=PATH, #/?demo, #/?replay=offline) or localStorage
 
 import { inTauri } from "./env";
+import { sidecarCommand } from "./sidecar";
 import { loadSetup } from "./setup";
 import { lineBuffer, parseStreamLine, type StreamEvent } from "./events";
 import offlineFixture from "../mocks/stream-offline.ndjson?raw";
@@ -111,7 +112,6 @@ export function startSidecars(config: LiveConfig, sinks: RunSinks): CoreRun {
   };
 
   const finished = (async () => {
-    const { Command } = await import("@tauri-apps/plugin-shell");
     let sawTurnEnd = false;
     let firstLine: () => void = () => undefined;
     const started = new Promise<void>((resolve) => (firstLine = resolve));
@@ -125,7 +125,7 @@ export function startSidecars(config: LiveConfig, sinks: RunSinks): CoreRun {
       if (!stopped) sinks.onEvent(parsed.event);
     });
 
-    const streamCmd = Command.sidecar("binaries/harness", ["stream", "--root", config.root, "--task", config.task, "--follow", "--new", "--json"]);
+    const streamCmd = await sidecarCommand(["stream", "--root", config.root, "--task", config.task, "--follow", "--new", "--json"]);
     const streamClosed = new Promise<void>((resolve) => {
       streamCmd.on("close", () => {
         buffer.flush();
@@ -142,7 +142,7 @@ export function startSidecars(config: LiveConfig, sinks: RunSinks): CoreRun {
 
     const workerArgs = ["worker", "run", "--root", config.root, "--task", config.task, "--json"];
     if (config.offline) workerArgs.push("--offline");
-    const workerCmd = Command.sidecar("binaries/harness", workerArgs);
+    const workerCmd = await sidecarCommand(workerArgs);
     let workerOut = "";
     workerCmd.stdout.on("data", (chunk) => (workerOut += chunk));
     const workerClosed = new Promise<number | null>((resolve) => {

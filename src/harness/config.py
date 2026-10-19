@@ -119,7 +119,7 @@ class DatabaseConfig(BaseModel):
 
 class SandboxConfig(BaseModel):
     # auto requires Docker/Podman; local is an explicit development-only choice
-    backend: Literal["auto", "docker", "local"] = "auto"
+    backend: Literal["auto", "docker", "wasi", "local"] = "auto"
     image: str = "isocode/sandbox:0.1"
     # where `harness sandbox image pull` fetches manifest.json from; empty means build or load the image yourself
     image_url: str = ""

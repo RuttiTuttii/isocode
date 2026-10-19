@@ -27,7 +27,7 @@ from harness.pr.store import create_or_update_pr, fetch_pr, set_verdict
 from harness.providers.gateway import build_gateway
 from harness.reviewer.cli import register_review_commands
 from harness.reviewer.engine import ReviewerEngine, default_hub
-from harness.sandbox.runner import build_runner, resolve_backend
+from harness.sandbox.runner import build_runner, detect_runtime, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
 
 
@@ -150,7 +150,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             tell(args, f"runtime broken: {exc}")
     else:
         tell(args, "runtime missing: install docker or podman for sandbox week")
-    ok = not failed and runtime is not None
+    from harness.sandbox.wasi import wasi_available
+
+    wasi = wasi_available()
+    active = runtime or ("wasi" if wasi else None)
+    if wasi:
+        tell(args, "runtime ok: built-in wasm sandbox (python only)")
+    ok = not failed and active is not None
     if is_json(args):
         emit(
             {
@@ -159,6 +165,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "db": str(db_path),
                 "providers": [entry.model_dump() for entry in providers],
                 "runtime": runtime,
+                "sandbox": {"active": active, "docker": runtime, "wasi": wasi},
             }
         )
     return 0 if ok else 1
@@ -559,7 +566,9 @@ def _cmd_gitbus_remove(args: argparse.Namespace) -> int:
 def _cmd_sandbox_exec(args: argparse.Namespace) -> int:
     # one-shot command inside the sandbox, backend from config unless overridden
     root = Path(args.root).resolve()
-    config = load_config(Path(args.config) if args.config else default_config_path(args.root))
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    # a one-off command needs no initialized project, defaults are enough
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
     db_path = _db_for(root, args, config)
     if args.task:
         try:
@@ -608,17 +617,42 @@ def _sandbox_image_context(args: argparse.Namespace):
     root = Path(args.root).resolve()
     config_path = Path(args.config) if args.config else default_config_path(args.root)
     config = load_config(config_path) if config_path.is_file() else HarnessConfig()
-    return config.sandbox, resolve_backend_or_none(args.backend or config.sandbox.backend)
+    # images are only for container runtimes; the built-in sandbox needs none
+    return config.sandbox, detect_runtime() or None
 
 
-def resolve_backend_or_none(preference: str) -> str | None:
-    # a container runtime name, or None when there is none (local is not a container backend)
-    if preference == "local":
-        return None
+def _cmd_sandbox_status(args: argparse.Namespace) -> int:
+    """Which isolation will run commands, and why (docker, built-in wasm, or none)."""
+    from harness.sandbox.wasi import SUPPORTED, find_assets, wasi_available
+
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    docker = detect_runtime() or None
+    wasi = wasi_available()
     try:
-        return resolve_backend(preference)
+        active: str | None = resolve_backend(args.backend or config.sandbox.backend)
     except RuntimeError:
-        return None
+        active = None
+    note = {
+        "docker": f"container runtime {active}",
+        "podman": f"container runtime {active}",
+        "wasi": "built-in WebAssembly sandbox: python and pytest, no network",
+        "local": "no isolation (explicitly chosen)",
+    }.get(active or "", "nothing available: install Docker/Podman or add the built-in sandbox files")
+    tell(args, f"sandbox: {active or 'none'}: {note}")
+    if is_json(args):
+        emit_ok(
+            {
+                "active": active,
+                "configured": config.sandbox.backend,
+                "docker": docker,
+                "wasi": wasi,
+                "wasi_assets": str(find_assets()) if wasi else None,
+                "wasi_commands": list(SUPPORTED),
+                "note": note,
+            }
+        )
+    return 0 if active else 1
 
 
 def _cmd_sandbox_image_status(args: argparse.Namespace) -> int:
@@ -923,10 +957,17 @@ def build_parser() -> argparse.ArgumentParser:
     exec_p.add_argument("--db", default=None, help="db path override")
     exec_p.add_argument("--task", default="", help="task id (uses its worktree)")
     exec_p.add_argument("--path", default="", help="direct workdir when no task given")
-    exec_p.add_argument("--backend", default="", help="auto, docker or local")
+    exec_p.add_argument("--backend", default="", help="auto, docker, wasi or local")
     exec_p.add_argument("--timeout", type=float, default=120.0, help="exec timeout seconds")
     exec_p.add_argument("cmd", nargs=argparse.REMAINDER, help="command after --")
     exec_p.set_defaults(func=_cmd_sandbox_exec)
+
+    sstat = sandbox_sub.add_parser("status", help="which isolation runs commands", parents=[jp])
+    sstat.add_argument("--root", default=".", help="repo root")
+    sstat.add_argument("--config", default=None, help="config path override")
+    sstat.add_argument("--db", default=None, help="unused, flag symmetry")
+    sstat.add_argument("--backend", default="", help="auto, docker, wasi or local")
+    sstat.set_defaults(func=_cmd_sandbox_status)
 
     image_p = sandbox_sub.add_parser("image", help="sandbox image: status and pull")
     image_sub = image_p.add_subparsers(dest="image_cmd", required=True)
@@ -953,7 +994,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--task", required=True, help="task id")
     run_p.add_argument("--provider", default="", help="provider name from config")
     run_p.add_argument("--model", default="default", help="model id for patches")
-    run_p.add_argument("--backend", default="", help="auto, docker or local")
+    run_p.add_argument("--backend", default="", help="auto, docker, wasi or local")
     run_p.add_argument("--offline", action="store_true", help="template stubs, no llm")
     run_p.add_argument("--max-attempts", default=3, help="self-heal retries per node")
     run_p.set_defaults(func=_cmd_worker_run)
@@ -965,7 +1006,7 @@ def build_parser() -> argparse.ArgumentParser:
     fix_p.add_argument("--task", required=True, help="task id")
     fix_p.add_argument("--provider", default="", help="provider name from config")
     fix_p.add_argument("--model", default="default", help="model id for patches")
-    fix_p.add_argument("--backend", default="", help="auto, docker or local")
+    fix_p.add_argument("--backend", default="", help="auto, docker, wasi or local")
     fix_p.add_argument("--offline", action="store_true", help="refuse, fix needs an llm")
     fix_p.add_argument("--offline-llm", action="store_true", help="rules-only re-review, no llm audit")
     fix_p.add_argument("--max-attempts", default=3, help="self-heal retries per round")
@@ -979,6 +1020,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     # single exit point so tests can call me without subprocess
+    for stream in (sys.stdout, sys.stderr, sys.stdin):
+        # json carries cyrillic; a Windows pipe would otherwise use the ANSI code page and fail on it
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8")
+            except (OSError, ValueError):
+                pass
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))

@@ -68,8 +68,8 @@ class WorkerLoop:
     offline: bool = False
     max_attempts: int = 3
     # transient provider errors get this many extra tries, pausing 1s, 2s, ... between them
-    provider_retries: int = 2
-    provider_backoff_s: float = 1.0
+    provider_retries: int = 3
+    provider_backoff_s: float = 2.0
     _sleep: object = time.sleep
     _snapshot_paths: set[str] = None  # type: ignore[assignment]
     _snapshot_hashes: dict[str, str] = None  # type: ignore[assignment]
@@ -189,6 +189,7 @@ class WorkerLoop:
             '{"read_files": [str], "files": [{"path": str, "content": str}], "commands": [str], "commit_subject": str}. '
             "keep paths relative, no .. or absolute paths, max 5 files. "
             "never write under .harness/ or *.db, that is harness state, not project code."
+            + (f"\n{caps}" if (caps := getattr(self.sandbox, "capabilities", "")) else "")
         )
         messages = [
             ChatMessage(role="system", content=BUILTIN_CONTEXT + "\nReturn only the requested JSON patch, no prose."),

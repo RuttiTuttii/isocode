@@ -217,7 +217,7 @@ def test_attempt_failed_provider(tmp_path: Path):
     events, error = _run_loop(tmp_path, down, _sleep=pauses.append)
     assert isinstance(error, WorkerError)
     assert _failures(events) == [("provider", 1, 3)]
-    assert pauses == [1.0, 2.0]
+    assert pauses == [2.0, 4.0, 8.0]
     assert events[-1]["status"] == "error"
 
 
@@ -225,7 +225,7 @@ def test_provider_retry_recovers(tmp_path: Path):
     pauses: list[float] = []
     events, error = _run_loop(tmp_path, [ProviderError("p", "429", 429), PLAN_OK], _sleep=pauses.append)
     assert error is None
-    assert pauses == [1.0] and _failures(events) == []
+    assert pauses == [2.0] and _failures(events) == []
     assert "diff_ready" in _types(events)
 
 

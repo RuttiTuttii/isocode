@@ -151,7 +151,10 @@
 
   // --- presentation state, derived from the logic above ---
 
-  const envOk = $derived(!!doctor && !!doctor.runtime && doctor.providers.every((p) => p.alive));
+  // isolation is either a container runtime or the sandbox built into the app, the user installs nothing for the latter
+  const builtin = $derived(!!doctor?.sandbox?.wasi && !doctor.runtime);
+  const isolated = $derived(!!doctor && (!!doctor.runtime || !!doctor.sandbox?.wasi));
+  const envOk = $derived(!!doctor && isolated && doctor.providers.every((p) => p.alive));
   const deadProviders = $derived(doctor ? doctor.providers.filter((p) => !p.alive) : []);
 
   const busyMark: Partial<Record<StepId, MarkState>> = { project: "running", provider: "calling", environment: "reading", sandbox: "running" };
@@ -311,22 +314,22 @@
           {:else if step === "environment"}
             <p class="t-label in" style="--i:1">шаг {ordinal} из {working.length}</p>
             <h1 class="in" style="--i:2" tabindex="-1">Среда</h1>
-            <p class="lead in" style="--i:3">{busy ? "Проверяю связь с провайдером и контейнерный исполнитель…" : "Связь с провайдером и контейнерный исполнитель."}</p>
+            <p class="lead in" style="--i:3">{busy ? "Проверяю связь с провайдером и изоляцию команд…" : "Связь с провайдером и изоляция, в которой исполнитель запускает команды."}</p>
             <ul class="checks" aria-busy={busy}>
               {#if doctor}
-                <CheckRow i={0} state={doctor.runtime ? "ok" : "bad"} title="Контейнерный исполнитель" value={doctor.runtime ?? "не найден"} />
+                <CheckRow i={0} state={isolated ? "ok" : "bad"} title="Изоляция команд" value={builtin ? "встроенная песочница (WebAssembly)" : doctor.runtime ?? "не найдена"} />
                 {#each doctor.providers as p, n (p.name)}
                   <CheckRow i={n + 1} state={p.alive ? "ok" : "warn"} title="Провайдер {p.name}" value={p.alive ? "отвечает" : "не отвечает"} />
                 {/each}
               {:else if busy}
-                <CheckRow i={0} state="pending" title="Контейнерный исполнитель" />
+                <CheckRow i={0} state="pending" title="Изоляция команд" />
                 <CheckRow i={1} state="pending" title="Провайдер" />
               {/if}
             </ul>
             {#if doctor && !busy}
-              {#if !doctor.runtime}
-                <Notice tone="warning" title="Нет Docker или Podman">
-                  <p>Без контейнеров команды исполнителя не изолированы. Установите Docker или Podman и проверьте ещё раз.</p>
+              {#if !isolated}
+                <Notice tone="warning" title="Нет изоляции">
+                  <p>Не найдены ни встроенная песочница, ни Docker или Podman: команды исполнителя нечем изолировать. Переустановите приложение или установите Docker.</p>
                 </Notice>
               {/if}
               {#if deadProviders.length}
@@ -349,9 +352,11 @@
           {:else if step === "sandbox"}
             <p class="t-label in" style="--i:1">шаг {ordinal} из {working.length}</p>
             <h1 class="in" style="--i:2" tabindex="-1">Песочница</h1>
-            <p class="lead in" style="--i:3">Образ контейнера, в котором исполнитель запускает команды отдельно от вашей системы.</p>
-            <ul class="checks" aria-busy={busy && !pulling}>
-              {#if image}
+            <p class="lead in" style="--i:3">{builtin ? "Исполнитель запускает команды проверки отдельно от вашей системы." : "Образ контейнера, в котором исполнитель запускает команды отдельно от вашей системы."}</p>
+            <ul class="checks" aria-busy={busy && !pulling && !builtin}>
+              {#if builtin}
+                <CheckRow i={0} state="ok" title="Встроенная песочница" value="WebAssembly · Python и pytest · без сети" />
+              {:else if image}
                 <CheckRow i={0} state={image.runtime ? "ok" : "bad"} title="Контейнерный исполнитель" value={image.runtime ? `${image.runtime} · ${image.arch}` : "нет Docker или Podman"} />
                 <CheckRow i={1} state={image.runtime === null ? "warn" : image.present ? "ok" : "warn"} title="Образ {image.image}" value={image.runtime === null ? "не проверить" : image.present ? "загружен" : "не загружен"} />
               {:else if busy}
@@ -359,7 +364,11 @@
                 <CheckRow i={1} state="pending" title="Образ" />
               {/if}
             </ul>
-            {#if image}
+            {#if builtin}
+              <Notice tone="success" title="Docker не нужен">
+                <p>Песочница уже внутри приложения: видит только папку задачи, без сети и без запуска посторонних программ. Работает с проектами на Python; для других языков понадобится Docker или Podman.</p>
+              </Notice>
+            {:else if image}
               {#if image.runtime && !image.present}
                 <div class="pull in" style="--i:2">
                   <button class="secondary m-press" type="button" disabled={busy || !image.image_url} aria-busy={pulling} data-autofocus={image.image_url ? "" : undefined} onclick={() => void pullImage()}>
@@ -389,7 +398,7 @@
             <div class="actions in" style="--i:4">
               <button class="ghost m-press" type="button" disabled={busy} onclick={back}>Назад</button>
               <button class="primary m-press end" type="button" disabled={busy} data-autofocus onclick={() => go("done")}>
-                {image?.present ? "Дальше" : "Пропустить"} <span class="arrow" aria-hidden="true">→</span>
+                {builtin || image?.present ? "Дальше" : "Пропустить"} <span class="arrow" aria-hidden="true">→</span>
               </button>
             </div>
           {:else}
@@ -399,7 +408,7 @@
             <dl class="summary">
               <div class="in" style="--i:3"><dt>Проект</dt><dd><code>{root.trim() || "."}</code></dd></div>
               <div class="in" style="--i:4"><dt>Модель</dt><dd>{preset.label} · <code>{model || "по умолчанию"}</code></dd></div>
-              <div class="in" style="--i:5"><dt>Песочница</dt><dd>{image?.present ? "образ загружен" : "образ не загружен, можно вернуться позже через #/setup"}</dd></div>
+              <div class="in" style="--i:5"><dt>Песочница</dt><dd>{builtin ? "встроенная (WebAssembly)" : image?.present ? "образ загружен" : "образ не загружен, можно вернуться позже через #/setup"}</dd></div>
             </dl>
             <div class="actions in" style="--i:6">
               <button class="ghost m-press" type="button" onclick={back}>Назад</button>

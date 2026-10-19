@@ -35,18 +35,27 @@ def detect_runtime() -> str:
 
 
 def resolve_backend(preference: str) -> str:
-    # auto means the safe default: never silently execute untrusted code on host
+    # auto means the safe default: never silently execute untrusted code on host.
+    # order: a container runtime if one is installed, else the built-in wasm sandbox, else an explicit choice
+    from harness.sandbox.wasi import wasi_available
+
     if preference == "docker":
         runtime = detect_runtime()
         if not runtime:
             raise RuntimeError("docker backend requested but no docker/podman binary found")
         return runtime
+    if preference == "wasi":
+        if not wasi_available():
+            raise RuntimeError("built-in sandbox requested but its files or the wasmtime package are missing")
+        return "wasi"
     if preference == "local":
         return "local"
     runtime = detect_runtime()
-    if not runtime:
-        raise RuntimeError("no container runtime found; install Docker/Podman or explicitly choose backend=local")
-    return runtime
+    if runtime:
+        return runtime
+    if wasi_available():
+        return "wasi"
+    raise RuntimeError("no isolation available: install Docker/Podman, add the built-in sandbox files, or explicitly choose backend=local")
 
 
 class LocalSandbox:
@@ -203,4 +212,8 @@ def build_runner(
     resolved = resolve_backend(backend)
     if resolved == "local":
         return LocalSandbox(workdir)
+    if resolved == "wasi":
+        from harness.sandbox.wasi import WasiSandbox
+
+        return WasiSandbox(workdir)
     return DockerSandbox(workdir, image=image, network=network, runtime=resolved)

@@ -21,8 +21,18 @@
 
 - ok: `{"ok": true, "config": "<path>", "db": "<path>",
   "providers": [{"name": "local-ollama", "alive": false}], "runtime": "docker|null"}`
-- `ok` mirrors process exit: any down provider or missing runtime flips `ok` to false,
+- `ok` mirrors process exit: any down provider or no isolation at all flips `ok` to false,
   details stay in the payload.
+- Additive: `"sandbox": {"active": "docker|podman|wasi|null", "docker": "docker|null", "wasi": true}`.
+  `runtime` stays the container runtime only; `wasi` is the built-in WebAssembly sandbox (python only),
+  `active` is what `backend: auto` would use.
+
+## sandbox status
+
+`harness sandbox status --root R --json [--backend B]`
+
+- ok: `{"ok": true, "active": "wasi", "configured": "auto", "docker": null, "wasi": true,
+  "wasi_assets": "<path>", "wasi_commands": ["python", "pytest", ...], "note": "..."}`; exit 1 when nothing is available.
 
 ## clarify
 

@@ -73,7 +73,8 @@ def test_doctor_json(tmp_path: Path, capsys):
     # payload mirrors the contract keys, ok mirrors the process exit
     repo = _harness_repo(tmp_path, capsys)
     code, payload, _ = _run_json(capsys, ["doctor", "--root", str(repo), "--json"])
-    assert set(payload) == {"ok", "config", "db", "providers", "runtime"}
+    assert {"ok", "config", "db", "providers", "runtime"} <= set(payload)  # new fields are additive
+    assert set(payload["sandbox"]) == {"active", "docker", "wasi"}
     assert payload["providers"][0]["name"] == "local-ollama"
     assert isinstance(payload["providers"][0]["alive"], bool)
     assert payload["runtime"] is None or isinstance(payload["runtime"], str)

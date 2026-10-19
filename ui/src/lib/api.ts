@@ -5,6 +5,7 @@
 import type { DoctorResult, InitResult, EventsResult, TaskResult, FailureEnvelope } from "./types";
 import { isFailure } from "./types";
 import { inTauri } from "./env";
+import { sidecarCommand } from "./sidecar";
 import doctorFixture from "../mocks/doctor.json";
 import initFixture from "../mocks/init.json";
 
@@ -106,10 +107,9 @@ function tryEnvelope(stdout: string): { ok: boolean; [k: string]: unknown } | nu
 }
 
 async function execSidecar(args: string[]): Promise<{ ok: boolean; [k: string]: unknown }> {
-  // dynamic import keeps browser `npm run dev` working with zero tauri globals
-  const { Command } = await import("@tauri-apps/plugin-shell");
+  // dynamic import keeps browser `npm run dev` working with zero tauri globals;
   // the bundled binary (tauri externalBin), not whatever `harness` happens to be on PATH
-  const output = await Command.sidecar("binaries/harness", args).execute();
+  const output = await (await sidecarCommand(args)).execute();
   // exit 1 still carries a json envelope per the contract, only 2+ is usage noise
   if (output.code !== 0 && output.code !== 1) {
     // usage errors (exit 2) still print a failure envelope, prefer its message over the bare code
@@ -214,8 +214,7 @@ export async function runPrMerge(root: string, taskId: string): Promise<MergeOk 
 
 // run the sidecar to completion, optionally feeding one line to stdin (secrets never go through argv)
 async function runWithStdin(args: string[], stdin: string): Promise<{ ok: boolean; [k: string]: unknown }> {
-  const { Command } = await import("@tauri-apps/plugin-shell");
-  const cmd = Command.sidecar("binaries/harness", args);
+  const cmd = await sidecarCommand(args);
   let out = "";
   let err = "";
   cmd.stdout.on("data", (chunk) => (out += chunk));

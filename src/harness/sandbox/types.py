@@ -6,7 +6,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-BackendName = Literal["auto", "docker", "local"]
+BackendName = Literal["auto", "docker", "wasi", "local"]
 
 
 class SandboxSpec(BaseModel):
