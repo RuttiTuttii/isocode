@@ -1,4 +1,26 @@
-:root { color-scheme:light; font-family:Arial,Helvetica,sans-serif; --paper:#f1ece5; --ink:#282420; --muted:#847a72; --line:#c9c0b8; --rose:#bd9291; }
-body { margin:0; min-width:320px; background:var(--paper); color:var(--ink); }
-* { box-sizing:border-box; }
-::selection { background:#d7bcb4; color:#282420; }
+@import "./styles/tokens.css";
+@import "./styles/motion.css";
+@import "./styles/type.css";
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; text-rendering: optimizeLegibility; }
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 var(--fs-md) / var(--lh-body) var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  transition: background-color var(--dur-base) var(--ease-standard), color var(--dur-base) var(--ease-standard);
+}
+
+::selection { background: var(--accent-soft); color: var(--text); }
+
+:focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--radius-xs); }
+
+button, input, textarea, select { font: inherit; color: inherit; }
+
+/* thin scrollbars that follow the theme */
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }

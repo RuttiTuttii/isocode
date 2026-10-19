@@ -1,0 +1,16 @@
+/* semantic text styles. pick the role, not the size.
+   display serif carries brand moments, sans carries the working interface */
+
+.t-display { font: 400 var(--fs-display) / var(--lh-tight) var(--font-display); letter-spacing: var(--tracking-display); }
+.t-title { font: 400 var(--fs-3xl) / var(--lh-tight) var(--font-display); letter-spacing: var(--tracking-display); }
+.t-heading { font: 400 var(--fs-xl) / var(--lh-snug) var(--font-display); letter-spacing: var(--tracking-tight); }
+.t-subhead { font: 600 var(--fs-md) / var(--lh-snug) var(--font-sans); letter-spacing: var(--tracking-tight); }
+.t-body { font: 400 var(--fs-md) / var(--lh-body) var(--font-sans); }
+.t-small { font: 400 var(--fs-sm) / var(--lh-body) var(--font-sans); color: var(--text-muted); }
+.t-label { font: 500 var(--fs-2xs) / 1 var(--font-sans); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); }
+.t-mono { font: 400 var(--fs-sm) / var(--lh-body) var(--font-mono); font-variant-numeric: tabular-nums; }
+.t-num { font-variant-numeric: tabular-nums; }
+.t-accent { color: var(--accent-text); }
+.t-muted { color: var(--text-muted); }
+.t-balance { text-wrap: balance; }
+.t-pretty { text-wrap: pretty; }

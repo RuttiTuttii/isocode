@@ -1,0 +1,123 @@
+/* motion primitives. rules of the system:
+   - move things with transform and opacity only, never layout properties
+   - entrances use ease-out, exits use ease-in and are shorter than entrances
+   - one stagger step is --stagger, cap a staggered group at ~8 items
+   - everything collapses to near-zero under prefers-reduced-motion or data-motion="off" */
+
+:root {
+  /* durations */
+  --dur-instant: 80ms;
+  --dur-fast: 140ms;
+  --dur-base: 240ms;
+  --dur-slow: 420ms;
+  --dur-slower: 700ms;
+  --stagger: 45ms;
+
+  /* easings */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.5, 0, 0.9, 0.4);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  /* damped spring sampled as a linear() curve, used for pop-ins and drag settle */
+  --ease-spring: linear(
+    0, 0.0087, 0.0328, 0.0698, 0.1175, 0.1736, 0.2361, 0.3032, 0.373, 0.4441, 0.5149,
+    0.5841, 0.6505, 0.7131, 0.7711, 0.8239, 0.8711, 0.9125, 0.9482, 0.9782, 1.0027, 1.0219,
+    1.0361, 1.0457, 1.0512, 1.0531, 1.0519, 1.0482, 1.0424, 1.0351, 1.0267, 1.0178, 1.0087,
+    1, 0.9925, 0.9866, 0.9823, 0.9797, 0.9786, 0.9789, 0.9803, 0.9825, 0.9853, 0.9884,
+    0.9917, 0.9949, 0.9977, 1
+  );
+
+  /* distances */
+  --rise: 12px;
+  --slide: 24px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-instant: 1ms;
+    --dur-fast: 1ms;
+    --dur-base: 1ms;
+    --dur-slow: 1ms;
+    --dur-slower: 1ms;
+    --stagger: 0ms;
+    --rise: 0px;
+    --slide: 0px;
+  }
+}
+:root[data-motion="off"] {
+  --dur-instant: 1ms;
+  --dur-fast: 1ms;
+  --dur-base: 1ms;
+  --dur-slow: 1ms;
+  --dur-slower: 1ms;
+  --stagger: 0ms;
+  --rise: 0px;
+  --slide: 0px;
+}
+
+/* keyframes */
+@keyframes m-fade { from { opacity: 0; } }
+@keyframes m-rise { from { opacity: 0; transform: translateY(var(--rise)); } }
+@keyframes m-scale { from { opacity: 0; transform: scale(0.96); } }
+@keyframes m-pop { from { opacity: 0; transform: scale(0.82); } }
+@keyframes m-slide-left { from { opacity: 0; transform: translateX(calc(var(--slide) * -1)); } }
+@keyframes m-slide-right { from { opacity: 0; transform: translateX(var(--slide)); } }
+@keyframes m-pulse { 50% { opacity: 0.35; transform: scale(0.8); } }
+@keyframes m-ring { from { opacity: 0.55; transform: scale(1); } to { opacity: 0; transform: scale(2.4); } }
+@keyframes m-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes m-blink { 50% { opacity: 0; } }
+@keyframes m-spin { to { transform: rotate(360deg); } }
+/* demo only: slides a 16px marker across a container-type:inline-size track */
+@keyframes m-travel { from { transform: translateX(0); } to { transform: translateX(calc(100cqw - 22px)); } }
+@keyframes m-draw { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* entrance utilities. add one class, optionally --i for stagger position */
+.m-fade { animation: m-fade var(--dur-base) var(--ease-standard) both; }
+.m-rise { animation: m-rise var(--dur-slow) var(--ease-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
+.m-scale { animation: m-scale var(--dur-base) var(--ease-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
+.m-pop { animation: m-pop var(--dur-slow) var(--ease-spring) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
+.m-slide-left { animation: m-slide-left var(--dur-slow) var(--ease-out) both; }
+.m-slide-right { animation: m-slide-right var(--dur-slow) var(--ease-out) both; }
+
+/* scroll reveal: hidden until lib/motion.ts reveal() flags it as in view */
+.reveal { opacity: 0; transform: translateY(var(--rise)); }
+.reveal.in {
+  opacity: 1;
+  transform: none;
+  transition: opacity var(--dur-slow) var(--ease-out), transform var(--dur-slow) var(--ease-out);
+  transition-delay: calc(var(--i, 0) * var(--stagger));
+}
+
+/* interaction feedback */
+.m-lift { transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-standard); }
+.m-lift:hover { transform: translateY(-2px); box-shadow: var(--shadow-2); }
+.m-press { transition: transform var(--dur-instant) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard); }
+.m-press:active:not(:disabled) { transform: scale(0.97); }
+
+/* status and activity */
+.m-live { position: relative; }
+.m-live::before, .m-live::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: currentColor; }
+.m-live::before { animation: m-pulse 1.8s var(--ease-in-out) infinite; }
+.m-live::after { animation: m-ring 1.8s var(--ease-out) infinite; }
+.m-shimmer {
+  background: linear-gradient(100deg, var(--surface-sunken) 30%, var(--surface-raised) 50%, var(--surface-sunken) 70%) 0 0 / 200% 100%;
+  animation: m-shimmer 1.6s linear infinite;
+}
+.m-caret::after { content: ""; display: inline-block; width: 0.5ch; height: 1.05em; margin-left: 2px; vertical-align: text-bottom; background: var(--accent-strong); animation: m-blink 1s steps(1) infinite; }
+.m-spin { animation: m-spin 0.9s linear infinite; }
+.m-draw { transform-origin: left center; animation: m-draw var(--dur-slower) var(--ease-out) both; }
+
+/* streaming tokens: each new chunk fades in rather than snapping */
+.m-token { animation: m-fade var(--dur-base) var(--ease-standard) both; }
+
+/* continuous loops stop for reduced motion, they are decoration */
+@media (prefers-reduced-motion: reduce) {
+  .m-live::before, .m-live::after, .m-shimmer, .m-spin, .m-caret::after { animation: none; }
+  .m-live::after { opacity: 0; }
+}
+:root[data-motion="off"] .m-live::before,
+:root[data-motion="off"] .m-live::after,
+:root[data-motion="off"] .m-shimmer,
+:root[data-motion="off"] .m-spin,
+:root[data-motion="off"] .m-caret::after { animation: none; }
+:root[data-motion="off"] .m-live::after { opacity: 0; }

@@ -1,0 +1,200 @@
+/* design tokens: the only place raw colors, sizes and shadows are defined.
+   components read var(--*), never hex. light is the default; dark is opt-in via
+   data-theme="dark" (or "system" to follow the OS) set by lib/theme.svelte.ts */
+
+:root {
+  color-scheme: light;
+
+  /* surfaces, from the page backdrop up to floating layers */
+  --bg: #f4efe8;
+  --surface: #faf7f2;
+  --surface-raised: #fffdfa;
+  --surface-sunken: #ebe5dc;
+  --overlay: rgb(37 33 29 / 0.38);
+
+  /* lines */
+  --border: #d9d0c6;
+  --border-strong: #bfb4a8;
+  --focus: #9a625f;
+
+  /* text, faint is for large or decorative text only (fails 4.5:1 on small sizes) */
+  --text: #25211d;
+  --text-muted: #6b625a;
+  --text-faint: #8a8077;
+  --text-inverse: #faf7f2;
+
+  /* brand rose: fill for surfaces and marks, text variant for copy */
+  --accent: #bd9291;
+  --accent-strong: #9a625f;
+  --accent-text: #8a5451;
+  --accent-soft: #efe0db;
+  --on-accent: #25211d;
+
+  /* status */
+  --success: #35684a;
+  --success-soft: #dfeadf;
+  --warning: #7f530d;
+  --warning-soft: #f3e6cc;
+  --danger: #a33a37;
+  --danger-soft: #f3dcd9;
+  --info: #3f6b8f;
+  --info-soft: #dce7f0;
+
+  /* code review */
+  --diff-add: #35684a;
+  --diff-add-bg: #e3eee2;
+  --diff-del: #a33a37;
+  --diff-del-bg: #f4e0dc;
+
+  /* shadows are layered and warm, never pure black */
+  --shadow-1: 0 1px 2px rgb(60 40 30 / 0.06), 0 1px 1px rgb(60 40 30 / 0.04);
+  --shadow-2: 0 4px 12px rgb(60 40 30 / 0.08), 0 1px 3px rgb(60 40 30 / 0.06);
+  --shadow-3: 0 18px 44px rgb(60 40 30 / 0.16), 0 4px 12px rgb(60 40 30 / 0.08);
+  --ring: 0 0 0 3px rgb(154 98 95 / 0.28);
+
+  /* type families: system stacks only, the desktop shell must work offline */
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* type scale, 1.2 ratio, fluid only at the display end */
+  --fs-2xs: 0.6875rem;
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.8125rem;
+  --fs-md: 0.9375rem;
+  --fs-lg: 1.125rem;
+  --fs-xl: 1.375rem;
+  --fs-2xl: 1.75rem;
+  --fs-3xl: clamp(2.25rem, 1.6rem + 2.4vw, 3.5rem);
+  --fs-display: clamp(3.25rem, 2rem + 5vw, 6.5rem);
+
+  --lh-tight: 1.05;
+  --lh-snug: 1.25;
+  --lh-body: 1.55;
+
+  --tracking-display: -0.045em;
+  --tracking-tight: -0.02em;
+  --tracking-label: 0.08em;
+
+  /* spacing, 4px base */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4.5rem;
+  --space-9: 7rem;
+
+  /* radii: soft but not bubbly */
+  --radius-xs: 3px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  /* layers */
+  --z-sticky: 10;
+  --z-popover: 30;
+  --z-modal: 50;
+  --z-toast: 70;
+
+  /* workspace geometry */
+  --sidebar-w: 264px;
+  --panel-w: 420px;
+  --chat-max: 760px;
+  --control-h: 2.25rem;
+}
+
+/* dark is a warm charcoal, not blue-black: it keeps the paper identity */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #171412;
+  --surface: #1f1b18;
+  --surface-raised: #28231f;
+  --surface-sunken: #110f0d;
+  --overlay: rgb(0 0 0 / 0.55);
+
+  --border: #35302b;
+  --border-strong: #4d453e;
+  --focus: #d9b2b0;
+
+  --text: #ece5dc;
+  --text-muted: #a39a90;
+  --text-faint: #7d746b;
+  --text-inverse: #171412;
+
+  --accent: #c9a09e;
+  --accent-strong: #d9b2b0;
+  --accent-text: #dcaeab;
+  --accent-soft: #3a2927;
+  --on-accent: #171412;
+
+  --success: #6fb589;
+  --success-soft: #1f2f25;
+  --warning: #d6a23f;
+  --warning-soft: #33290f;
+  --danger: #e07a75;
+  --danger-soft: #3a2220;
+  --info: #7fadd1;
+  --info-soft: #1d2b37;
+
+  --diff-add: #6fb589;
+  --diff-add-bg: #1b2a21;
+  --diff-del: #e07a75;
+  --diff-del-bg: #301e1c;
+
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-2: 0 4px 14px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.4);
+  --shadow-3: 0 20px 50px rgb(0 0 0 / 0.6), 0 4px 12px rgb(0 0 0 / 0.4);
+  --ring: 0 0 0 3px rgb(217 178 176 / 0.32);
+}
+
+/* follow the OS only when asked, so the default stays predictable */
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    color-scheme: dark;
+
+    --bg: #171412;
+    --surface: #1f1b18;
+    --surface-raised: #28231f;
+    --surface-sunken: #110f0d;
+    --overlay: rgb(0 0 0 / 0.55);
+
+    --border: #35302b;
+    --border-strong: #4d453e;
+    --focus: #d9b2b0;
+
+    --text: #ece5dc;
+    --text-muted: #a39a90;
+    --text-faint: #7d746b;
+    --text-inverse: #171412;
+
+    --accent: #c9a09e;
+    --accent-strong: #d9b2b0;
+    --accent-text: #dcaeab;
+    --accent-soft: #3a2927;
+    --on-accent: #171412;
+
+    --success: #6fb589;
+    --success-soft: #1f2f25;
+    --warning: #d6a23f;
+    --warning-soft: #33290f;
+    --danger: #e07a75;
+    --danger-soft: #3a2220;
+    --info: #7fadd1;
+    --info-soft: #1d2b37;
+
+    --diff-add: #6fb589;
+    --diff-add-bg: #1b2a21;
+    --diff-del: #e07a75;
+    --diff-del-bg: #301e1c;
+
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-2: 0 4px 14px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.4);
+    --shadow-3: 0 20px 50px rgb(0 0 0 / 0.6), 0 4px 12px rgb(0 0 0 / 0.4);
+    --ring: 0 0 0 3px rgb(217 178 176 / 0.32);
+  }
+}
