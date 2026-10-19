@@ -29,11 +29,14 @@
       {#each [11, 16, 21] as y (y)}<line x1="11" x2="19" y1={y} y2={y} />{/each}
       <path class="mark-tri fill" d="M23 5L28 5L23 10Z" />
     {:else if state === "merging"}
-      <rect class="sheet" x="4" y="9" width="12" height="14" rx="1.5" />
-      <g class="join"><rect class="sheet leaf" x="16" y="9" width="12" height="14" rx="1.5" /></g>
+      <path class="rail" d="M9 12C9 17 16 16 16 19" /><path class="rail" d="M23 12C23 17 16 16 16 19" />
+      <rect class="sheet solid target" x="12" y="18" width="8" height="8" rx="2" />
+      <rect class="sheet tile ta" x="5" y="4" width="8" height="8" rx="2" />
+      <rect class="sheet tile tb" x="19" y="4" width="8" height="8" rx="2" />
     {:else if state === "waiting"}
-      <rect class="sheet" x="6" y="12" width="20" height="13" rx="2" />
-      <path class="flap-env" d="M6 12L16 19L26 12Z" />
+      <rect class="sheet" x="7" y="5" width="18" height="22" rx="2.5" />
+      <line x1="11" y1="12" x2="21" y2="12" /><line x1="11" y1="17" x2="16" y2="17" />
+      <line class="caret" x1="19.5" y1="14.5" x2="19.5" y2="20" />
     {:else if state === "done"}
       <g class="back card"><rect class="sheet solid" x="8" y="8" width="16" height="16" rx="3" /><path d="M12 16.5l3 3 5.5-6.5" /></g>
       <rect class="front sheet" x="8" y="8" width="16" height="16" rx="3" />
@@ -67,12 +70,18 @@
   .mark-tri { animation: bookmark 2.4s cubic-bezier(0.3, 0.7, 0.2, 1) infinite; }
   @keyframes bookmark { 0%, 20% { transform: translateY(0); } 33%, 53% { transform: translateY(6px); } 66%, 86% { transform: translateY(12px); } 100% { transform: translateY(0); } }
 
-  .join { animation: join 3.2s cubic-bezier(0.6, 0, 0.4, 1) infinite; }
-  .leaf { transform-origin: 16px 16px; }
-  @keyframes join { 0%, 10% { transform: scaleX(1); } 38%, 78% { transform: scaleX(-1); } 100% { transform: scaleX(1); } }
+  /* merging: two paper tiles slide down the rails and land on the target tile, which answers with a small pulse */
+  .rail { opacity: 0.3; stroke-width: 1.6; }
+  .tile { animation: slide 3s cubic-bezier(0.6, 0, 0.3, 1) infinite; }
+  .ta { --dx: 7px; }
+  .tb { --dx: -7px; }
+  .target { transform-origin: 16px 22px; animation: catch 3s var(--ease-in-out) infinite; }
+  @keyframes slide { 0% { transform: translate(0, 0) scale(0); } 12% { transform: translate(0, 0) scale(1); } 45%, 100% { transform: translate(var(--dx), 14px) scale(1); } }
+  @keyframes catch { 0%, 42% { transform: scale(1); } 52% { transform: scale(1.14); } 65%, 100% { transform: scale(1); } }
 
-  .flap-env { fill: color-mix(in srgb, currentColor 22%, transparent); transform-origin: 16px 12px; animation: open 4s cubic-bezier(0.3, 0.7, 0.2, 1) infinite; }
-  @keyframes open { 0%, 8% { transform: scaleY(1); } 33%, 60% { transform: scaleY(-0.55); } 85%, 100% { transform: scaleY(1); } }
+  /* waiting: a sheet with a line of text and a caret that fades in and out, the line is waiting for your input */
+  .caret { stroke-width: 2.4; animation: caret 1.4s var(--ease-in-out) infinite; }
+  @keyframes caret { 0%, 40% { opacity: 1; } 60%, 90% { opacity: 0.1; } 100% { opacity: 1; } }
 
   /* done / error: the blank sheet turns edge-on and the finished card swings in. content swaps at zero width, never crossfades */
   .front { animation: front 0.35s cubic-bezier(0.5, 0, 0.9, 0.5) both; }

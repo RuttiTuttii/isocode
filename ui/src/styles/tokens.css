@@ -100,6 +100,13 @@
   --z-modal: 50;
   --z-toast: 70;
 
+  /* agent mark colors: pastel, all >= 3:1 against bg, raised and sunken surfaces */
+  --mark-accent: #a8716f;
+  --mark-ok: #5b8b6b;
+  --mark-warn: #a57829;
+  --mark-err: #b66a66;
+  --mark-info: #5c82a4;
+
   /* terminal stays dark in both themes, it reads as a real console */
   --term-bg: #1d1a17;
   --term-bar: #26221e;
@@ -162,6 +169,11 @@
   --shadow-2: 0 4px 14px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.4);
   --shadow-3: 0 20px 50px rgb(0 0 0 / 0.6), 0 4px 12px rgb(0 0 0 / 0.4);
   --ring: 0 0 0 3px rgb(217 178 176 / 0.32);
+  --mark-accent: #d9aeab;
+  --mark-ok: #8fc4a0;
+  --mark-warn: #dcb872;
+  --mark-err: #e69a95;
+  --mark-info: #94b9d6;
   --term-bg: #0f0d0c;
   --term-bar: #181513;
   --term-border: #2c2723;
@@ -211,6 +223,11 @@
     --shadow-2: 0 4px 14px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.4);
     --shadow-3: 0 20px 50px rgb(0 0 0 / 0.6), 0 4px 12px rgb(0 0 0 / 0.4);
     --ring: 0 0 0 3px rgb(217 178 176 / 0.32);
+    --mark-accent: #d9aeab;
+    --mark-ok: #8fc4a0;
+    --mark-warn: #dcb872;
+    --mark-err: #e69a95;
+    --mark-info: #94b9d6;
     --term-bg: #0f0d0c;
     --term-bar: #181513;
     --term-border: #2c2723;

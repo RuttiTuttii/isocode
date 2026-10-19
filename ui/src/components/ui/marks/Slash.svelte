@@ -25,15 +25,14 @@
       <line class="pen m-a" x1="11" y1="25" x2="21" y2="7" />
       <line class="pen m-b" x1="11" y1="25" x2="21" y2="7" />
     {:else if state === "waiting"}
-      <line class="pen" x1="7" y1="24" x2="15" y2="9" />
-      <line class="caret" x1="24" y1="10" x2="24" y2="22" />
+      <line class="pen blink" x1="11" y1="25" x2="21" y2="7" />
     {:else if state === "done"}
       <line class="short" x1="13" y1="22" x2="8" y2="17" />
       <line x1="13" y1="22" x2="24" y2="9" />
     {:else if state === "error"}
       <g class="nod">
-        <line x1="11" y1="25" x2="21" y2="7" />
-        <line class="cross" x1="11" y1="7" x2="21" y2="25" />
+        <line x1="11" y1="11" x2="21" y2="21" />
+        <line class="cross" x1="21" y1="11" x2="11" y2="21" />
       </g>
     {/if}
   </svg>
@@ -66,17 +65,17 @@
   @keyframes merge-a { from { transform: translateX(-5px); } 60%, to { transform: translateX(0); } }
   @keyframes merge-b { from { transform: translateX(5px); } 60%, to { transform: translateX(0); } }
 
-  /* the caret breathes instead of blinking: no on/off flashing */
-  .caret { transform-origin: 24px 16px; animation: breathe 1.6s var(--ease-in-out) infinite; }
-  @keyframes breathe { 50% { transform: scaleY(0.55); } }
+  /* the slash is the cursor of a line that waits for your input: it fades in and out like a caret */
+  .blink { animation: blink 1.3s var(--ease-in-out) infinite; }
+  @keyframes blink { 0%, 40% { opacity: 1; } 60%, 90% { opacity: 0.1; } 100% { opacity: 1; } }
 
   /* done: the short leg starts folded along the long one and swings open around the shared vertex */
   .short { transform-origin: 13px 22px; animation: unfold 0.9s cubic-bezier(0.5, 0, 0.1, 1) both; }
   @keyframes unfold { from { transform: rotate(85.3deg); } 75% { transform: rotate(-3deg); } to { transform: rotate(0); } }
 
-  /* error: the second stroke starts on top of the slash and swings into the cross, then one nod */
+  /* error: a square cross, the second stroke starts on top of the first and swings 90deg into place, then one nod */
   .cross { animation: cross 0.6s cubic-bezier(0.5, 0, 0.1, 1) both; }
-  @keyframes cross { from { transform: rotate(-121.8deg); } to { transform: rotate(0); } }
+  @keyframes cross { from { transform: rotate(-90deg); } to { transform: rotate(0); } }
   .nod { animation: nod 0.45s var(--ease-out) 0.6s both; }
   @keyframes nod { 40% { transform: rotate(-7deg); } }
   .slash.sm .nod { animation: none; }

@@ -37,12 +37,12 @@ function initialMotion(): MotionMode {
   return read(MOTION_KEY) === "off" ? "off" : "full";
 }
 
-const MARK_SETS: MarkSetId[] = ["spark", "ink", "iso", "origami", "flock", "slash"];
+const MARK_SETS: MarkSetId[] = ["origami", "slash"];
 
 function initialMarks(): { base: MarkSetId; mix: MarkMix } {
   try {
     const raw = JSON.parse(read(MARKS_KEY) ?? "null") as { base?: string; mix?: Record<string, string> } | null;
-    const base = MARK_SETS.find((id) => id === raw?.base) ?? "spark";
+    const base = MARK_SETS.find((id) => id === raw?.base) ?? "origami";
     const mix: MarkMix = {};
     for (const [state, id] of Object.entries(raw?.mix ?? {})) {
       const known = MARK_SETS.find((s) => s === id);
@@ -50,7 +50,7 @@ function initialMarks(): { base: MarkSetId; mix: MarkMix } {
     }
     return { base, mix };
   } catch {
-    return { base: "spark", mix: {} };
+    return { base: "origami", mix: {} };
   }
 }
 
@@ -94,7 +94,7 @@ class Preferences {
   }
 
   resetMarks(): void {
-    this.markBase = "spark";
+    this.markBase = "origami";
     this.markMix = {};
     this.saveMarks();
   }

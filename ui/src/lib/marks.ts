@@ -12,7 +12,7 @@ export type MarkState =
   | "done"
   | "error";
 
-export type MarkSetId = "spark" | "ink" | "iso" | "origami" | "flock" | "slash";
+export type MarkSetId = "origami" | "slash";
 
 export const markStates: { id: MarkState; label: string }[] = [
   { id: "idle", label: "покой" },
@@ -27,11 +27,7 @@ export const markStates: { id: MarkState; label: string }[] = [
 ];
 
 export const markSets: { id: MarkSetId; name: string; idea: string; physics: string; note?: string }[] = [
-  { id: "spark", name: "Лучи", idea: "искра, книга, консоль", physics: "плавное дыхание, кривые ease-in-out" },
-  { id: "ink", name: "Тушь", idea: "капля чернил на бумаге", physics: "вязкая: сквош и растекание, всё всплывает из-под ядра", note: "заливка вместо штриха" },
-  { id: "iso", name: "Изометрия", idea: "куб-песочница", physics: "храповик: шаги по 60°, резкий старт и жёсткий стоп" },
-  { id: "origami", name: "Оригами", idea: "лист, который складывается", physics: "бумажная: сгибы через ребро, мягкая посадка", note: "лёгкая заливка граней" },
-  { id: "flock", name: "Стая", idea: "пять точек в формациях", physics: "пружинная: точки перетекают между статусами", note: "заливка вместо штриха" },
+  { id: "origami", name: "Оригами", idea: "лист бумаги, который складывается", physics: "бумажная: сгибы через ребро, мягкая посадка", note: "лёгкая заливка граней" },
   { id: "slash", name: "Слэш", idea: "слэш из логотипа isocode/", physics: "движение пера: повороты вокруг концов штриха", note: "штрих 3px" },
 ];
 

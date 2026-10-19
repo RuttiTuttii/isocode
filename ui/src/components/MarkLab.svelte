@@ -134,7 +134,7 @@
   .ghost:hover, .chip-btn:hover:not(.on) { border-color: var(--accent-strong); color: var(--text); }
 
   .matrix-wrap { overflow-x: auto; padding-bottom: var(--space-2); }
-  .matrix { display: grid; grid-template-columns: 110px repeat(var(--cols), minmax(76px, 1fr)); gap: 6px; min-width: 640px; }
+  .matrix { display: grid; grid-template-columns: 110px repeat(var(--cols), minmax(76px, 140px)); gap: 6px; }
   .col-head { align-self: end; text-align: center; padding-bottom: 4px; }
   .row-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-sm); color: var(--text-muted); padding-right: var(--space-2); }
   .replay { width: 24px; height: 24px; border: 0; border-radius: 50%; background: none; color: var(--text-faint); cursor: pointer; font-size: var(--fs-md); }
