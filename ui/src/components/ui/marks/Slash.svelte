@@ -3,7 +3,7 @@
   // status looks bigger than another. changing status plays a short exit/enter (turn + scale), then the loop starts
   import type { MarkState } from "../../../lib/marks";
 
-  let { state, sm = false }: { state: MarkState; sm?: boolean } = $props();
+  let { state, sm = false, still = false }: { state: MarkState; sm?: boolean; still?: boolean } = $props();
 
   const calm = () =>
     typeof window !== "undefined" &&
@@ -21,7 +21,7 @@
 
 <span class="stack">
   {#key state}
-    <svg viewBox="0 0 32 32" class="glyph slash st-{state}" class:sm in:enter out:leave>
+    <svg viewBox="0 0 32 32" class="glyph slash st-{state}" class:sm class:still in:enter out:leave>
       {#if state === "idle"}
         <line class="sway" x1="10.5" y1="26" x2="21.5" y2="6" />
       {:else if state === "thinking"}
@@ -35,6 +35,10 @@
       {:else if state === "reviewing"}
         {#each [9, 16, 23] as y (y)}<line class="dim" x1="12" y1={y} x2="27" y2={y} />{/each}
         <line class="note" x1="4" y1="13" x2="8.5" y2="5" />
+      {:else if state === "calling"}
+        <line x1="8" y1="25" x2="16" y2="7" />
+        <circle class="ping fill" cx="21" cy="16" r="2.4" />
+        <path class="dim" d="M27 10.5q3.5 5.5 0 11" />
       {:else if state === "merging"}
         <line class="m-a" x1="10.5" y1="26" x2="21.5" y2="6" />
         <line class="m-b" x1="10.5" y1="26" x2="21.5" y2="6" />
@@ -72,6 +76,9 @@
 
   .under { transform-origin: 18px 23px; animation: under 2.4s var(--ease-in-out) infinite; }
   @keyframes under { 0% { transform: scaleX(0.3); } 66%, 82% { transform: scaleX(1); } 100% { transform: scaleX(0.3); } }
+
+  .ping { animation: ping 1.5s var(--ease-in-out) infinite; }
+  @keyframes ping { 0%, 100% { transform: translateX(0) scale(1); } 50% { transform: translateX(4px) scale(0.7); } }
 
   .note { animation: note 2.4s cubic-bezier(0.5, 0, 0.1, 1) infinite; }
   @keyframes note { 0%, 20% { transform: translateY(0); } 33%, 53% { transform: translateY(7px); } 66%, 86% { transform: translateY(14px); } 100% { transform: translateY(0); } }

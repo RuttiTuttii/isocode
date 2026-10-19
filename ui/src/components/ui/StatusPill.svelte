@@ -15,6 +15,7 @@
     reading: "читает код",
     running: "выполняет",
     reviewing: "рецензия",
+    calling: "вызывает инструмент",
     merging: "слияние",
     waiting: "ждёт вас",
     done: "готово",

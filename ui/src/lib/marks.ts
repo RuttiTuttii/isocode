@@ -6,6 +6,7 @@ export type MarkState =
   | "reading"
   | "running"
   | "reviewing"
+  | "calling"
   | "merging"
   | "waiting"
   | "done"
@@ -17,6 +18,7 @@ export const markStates: { id: MarkState; label: string; note: string }[] = [
   { id: "reading", label: "читает", note: "слэш скользит по строке" },
   { id: "running", label: "выполняет", note: "приглашение и растущий курсор" },
   { id: "reviewing", label: "рецензия", note: "пометки на полях" },
+  { id: "calling", label: "вызов инструмента", note: "точка уходит к приёмнику и возвращается" },
   { id: "merging", label: "слияние", note: "два слэша смыкаются и размыкаются" },
   { id: "waiting", label: "ждёт ввода", note: "слэш мигает как каретка" },
   { id: "done", label: "готово", note: "слэш раскрывается в галочку" },

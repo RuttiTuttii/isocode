@@ -6,6 +6,7 @@
   import StatusPill from "./ui/StatusPill.svelte";
   import Odometer from "./ui/Odometer.svelte";
   import ContextRing from "./ui/ContextRing.svelte";
+  import Segmented from "./ui/Segmented.svelte";
 
   const sizes = [18, 32, 56];
   let size = $state(32);
@@ -19,6 +20,7 @@
     reading: "Читаю код в ветке.",
     running: "Запускаю тесты в песочнице.",
     reviewing: "Ревьюер проверяет изменения.",
+    calling: "Обращаюсь к инструменту graphify.",
     merging: "Сливаю ветку в main.",
     waiting: "Нужно ваше решение, чтобы продолжить.",
     done: "Готово, ветка слита.",
@@ -53,9 +55,7 @@
 <div class="lab">
   <h3 class="t-subhead">
     слэш по статусам
-    <span class="sizes" role="group" aria-label="размер">
-      {#each sizes as s (s)}<button class="chip-btn m-press" class:on={size === s} onclick={() => (size = s)}>{s}px</button>{/each}
-    </span>
+    <span class="sizes"><Segmented options={sizes.map((s) => ({ id: String(s), label: `${s}px` }))} value={String(size)} label="размер" onchange={(id) => (size = Number(id))} /></span>
     <button class="ghost m-press" onclick={() => (allKey += 1)}>проиграть всё заново</button>
   </h3>
   <p class="t-small">Все глифы вписаны в один «ink box» ~20px, поэтому ни один статус не выглядит крупнее другого. В рамке слэш держит силуэт.</p>
@@ -111,9 +111,8 @@
   h3 { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-6) 0 var(--space-1); }
   p { margin: 0; }
   .sizes { display: inline-flex; gap: 4px; margin-left: auto; }
-  .chip-btn, .ghost { padding: 2px var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: transparent; color: var(--text-muted); font-size: var(--fs-xs); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard); }
-  .chip-btn.on { background: var(--text); color: var(--text-inverse); border-color: var(--text); }
-  .ghost:hover, .chip-btn:hover:not(.on) { border-color: var(--accent-strong); color: var(--text); }
+  .ghost { padding: 2px var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: transparent; color: var(--text-muted); font-size: var(--fs-xs); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard); }
+  .ghost:hover { border-color: var(--accent-strong); color: var(--text); }
 
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-3); }
   .cell { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: var(--space-4) var(--space-3); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); text-align: center; }

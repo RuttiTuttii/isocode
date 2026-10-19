@@ -1,3 +1,5 @@
+import type { MarkState } from "./marks";
+
 // view models for the chat stream. the stream is a list of turns, an agent turn holds typed blocks
 
 export type LineKind = "out" | "dim" | "ok" | "err" | "warn" | "info";
@@ -71,7 +73,66 @@ export interface VerdictBlock {
   merge: "idle" | "merging" | "merged";
 }
 
-export type Block = TextBlock | ThinkingBlock | PlanBlock | TerminalBlock | DiffBlock | ChoiceBlock | VerdictBlock;
+export interface McpBlock {
+  id: string;
+  kind: "mcp";
+  server: string;
+  tool: string;
+  args: string;
+  status: "calling" | "ok" | "error" | "fallback";
+  seconds: number;
+  result: string[];
+  // set when the circuit breaker is open and a built-in fallback answered instead
+  fallback?: string;
+}
+
+export interface RepairBlock {
+  id: string;
+  kind: "repair";
+  reason: string;
+  detail: string;
+  attempt: number;
+  max: number;
+  status: "fixing" | "fixed" | "failed";
+}
+
+export type AgentRole = "worker" | "reviewer" | "clarifier";
+
+export interface DelegationBlock {
+  id: string;
+  kind: "delegation";
+  agent: AgentRole;
+  title: string;
+  brief: string;
+  state: MarkState;
+  status: "running" | "done" | "stopped";
+  startedAt: number;
+  seconds: number;
+  notes: string[];
+  blocks: Block[];
+}
+
+export interface TaskBlock {
+  id: string;
+  kind: "task";
+  taskId: string;
+  title: string;
+  branch: string;
+  phase: number;
+}
+
+export type Block =
+  | TextBlock
+  | ThinkingBlock
+  | PlanBlock
+  | TerminalBlock
+  | DiffBlock
+  | ChoiceBlock
+  | VerdictBlock
+  | McpBlock
+  | RepairBlock
+  | DelegationBlock
+  | TaskBlock;
 
 export interface UserTurn {
   id: string;
@@ -96,7 +157,7 @@ export interface AgentTurn {
 
 export type Turn = UserTurn | AgentTurn;
 
-export type Inspectable = TerminalBlock | DiffBlock;
+export type Inspectable = TerminalBlock | DiffBlock | McpBlock;
 
 export const phases = [
   { id: "clarify", label: "уточнение" },

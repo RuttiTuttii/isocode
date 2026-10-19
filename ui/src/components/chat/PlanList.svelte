@@ -30,10 +30,10 @@
   .plan { padding: var(--space-4) var(--space-5); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-1); }
   .head { display: flex; justify-content: space-between; margin-bottom: var(--space-3); }
   .count { color: var(--text-faint); font-size: var(--fs-xs); }
-  ol { position: relative; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
-  ol::before, ol::after { content: ""; position: absolute; left: 9px; top: 10px; width: 2px; border-radius: 1px; }
+  ol { position: relative; isolation: isolate; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+  ol::before, ol::after { content: ""; position: absolute; z-index: -1; left: 9px; top: 10px; width: 2px; border-radius: 1px; }
   ol::before { bottom: 10px; background: var(--border); }
-  ol::after { height: calc((100% - 20px) * var(--progress)); background: var(--success); transition: height var(--dur-slower) var(--ease-out); }
+  ol::after { height: calc((100% - 20px) * var(--progress)); background: var(--mark-ok); transition: height var(--dur-slower) var(--ease-out); }
   .step { position: relative; display: flex; align-items: center; gap: var(--space-3); font-size: var(--fs-sm); color: var(--text-muted); transition: color var(--dur-base) var(--ease-standard); }
   .step.active { color: var(--text); font-weight: 500; }
   .step.done { color: var(--text-muted); }

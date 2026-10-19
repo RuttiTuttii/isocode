@@ -12,13 +12,15 @@
     state?: MarkState;
     size?: number;
     label?: string;
+    // calm static pose for dense lists where nothing should move
+    still?: boolean;
   }
 
-  let { state = "idle", size = 32, label = "" }: Props = $props();
+  let { state = "idle", size = 32, label = "", still = false }: Props = $props();
 </script>
 
 <span class="mark s-{state}" style="width:{size}px;height:{size}px" role="img" aria-label={label || state}>
-  <Slash {state} sm={size <= 20} />
+  <Slash {state} sm={size <= 20} {still} />
 </span>
 
 <style>

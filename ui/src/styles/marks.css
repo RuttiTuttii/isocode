@@ -18,3 +18,6 @@
   .glyph, .glyph * { animation: none !important; transition: none !important; }
 }
 :root[data-motion="off"] .glyph, :root[data-motion="off"] .glyph * { animation: none !important; transition: none !important; }
+
+/* dense lists: freeze every loop, the glyph shows its resting pose */
+.glyph.still, .glyph.still * { animation: none !important; transition: none !important; }

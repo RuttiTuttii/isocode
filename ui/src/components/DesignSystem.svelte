@@ -6,6 +6,7 @@
   import { markStates } from "../lib/marks";
   import StatusPill from "./ui/StatusPill.svelte";
   import Toggle from "./ui/Toggle.svelte";
+  import Segmented from "./ui/Segmented.svelte";
 
   const themes: { id: ThemeMode; label: string }[] = [
     { id: "light", label: "светлая" },
@@ -70,11 +71,7 @@
   <header class="bar">
     <a class="brand" href="#/">isocode<span>/</span> <small>дизайн-система</small></a>
     <div class="controls">
-      <div class="seg" role="group" aria-label="тема">
-        {#each themes as theme (theme.id)}
-          <button class="m-press" class:on={preferences.theme === theme.id} onclick={() => preferences.setTheme(theme.id)}>{theme.label}</button>
-        {/each}
-      </div>
+      <Segmented options={themes} value={preferences.theme} label="тема" onchange={(id) => preferences.setTheme(id)} />
       <Toggle label="без анимаций" checked={preferences.motion === "off"} onchange={(on) => preferences.setMotion(on ? "off" : "full")} />
       <a class="to-app" href="#/">чат →</a>
     </div>
@@ -200,9 +197,6 @@
   .brand span { color: var(--accent); }
   .brand small { margin-left: var(--space-3); color: var(--text-muted); font-weight: 400; letter-spacing: 0; font-size: var(--fs-sm); }
   .controls { display: flex; align-items: center; gap: var(--space-4); }
-  .seg { display: inline-flex; padding: 3px; background: var(--surface-sunken); border-radius: var(--radius-pill); }
-  .seg button { padding: 5px var(--space-3); border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-muted); font-size: var(--fs-xs); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard); }
-  .seg button.on { background: var(--surface-raised); color: var(--text); box-shadow: var(--shadow-1); }
   .to-app { color: var(--accent-text); font-size: var(--fs-xs); text-decoration: none; }
   .pills, .toggles { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); align-items: center; }
 

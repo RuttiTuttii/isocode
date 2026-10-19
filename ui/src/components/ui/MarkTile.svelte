@@ -3,11 +3,11 @@
   import AgentMark from "./AgentMark.svelte";
   import type { MarkState } from "../../lib/marks";
 
-  let { state, size = 40 }: { state: MarkState; size?: number } = $props();
+  let { state, size = 40, still = false }: { state: MarkState; size?: number; still?: boolean } = $props();
 </script>
 
 <span class="tile t-{state}" style="--size:{size}px">
-  <AgentMark {state} size={Math.round(size * 0.68)} />
+  <AgentMark {state} {still} size={Math.round(size * 0.68)} />
 </span>
 
 <style>
@@ -16,5 +16,4 @@
   .t-error { --mk: var(--mark-err); }
   .t-waiting { --mk: var(--mark-warn); }
   .t-reviewing { --mk: var(--mark-info); }
-  .t-done, .t-error, .t-waiting { box-shadow: var(--shadow-1), 0 0 0 3px color-mix(in srgb, var(--mk) 14%, transparent); }
 </style>

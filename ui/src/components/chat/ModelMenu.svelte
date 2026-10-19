@@ -25,8 +25,8 @@
 
 <div class="wrap" bind:this={root}>
   <button class="chip m-press" onclick={() => (open = !open)} aria-haspopup="listbox" aria-expanded={open}>
-    <span class="dot" class:local={current.local}></span>
     <b>{current.name}</b>
+    {#if current.local}<em class="local">локально</em>{/if}
     <svg class="chev" class:open viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
   </button>
   <div class="menu" class:open role="listbox" inert={!open}>
@@ -49,8 +49,7 @@
   .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--space-2) 0 var(--space-3); background: none; border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--text); font-size: var(--fs-xs); cursor: pointer; transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard); }
   .chip:hover { border-color: var(--accent); background: var(--surface-sunken); }
   .chip b { font-weight: 500; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mark-accent); }
-  .dot.local { background: var(--mark-ok); }
+  .local { font-style: normal; font-size: var(--fs-2xs); padding: 0 6px; border-radius: var(--radius-pill); background: var(--success-soft); color: var(--success); }
   .chev { width: 14px; height: 14px; fill: none; stroke: var(--text-muted); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--dur-base) var(--ease-out); }
   .chev.open { transform: rotate(180deg); }
 

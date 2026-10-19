@@ -65,7 +65,6 @@
 <style>
   .composer { position: relative; padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-2); transition: border-color var(--dur-base) var(--ease-standard), box-shadow var(--dur-base) var(--ease-standard); }
   .composer:focus-within { border-color: var(--accent-strong); box-shadow: var(--shadow-2), var(--ring); }
-  .composer.busy::after { content: ""; position: absolute; left: 18px; right: 18px; bottom: -1px; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--mark-accent), transparent) 0 0 / 200% 100%; animation: m-shimmer 1.6s linear infinite; }
   textarea { width: 100%; resize: none; border: 0; outline: none; background: transparent; font: var(--fs-md) / var(--lh-body) var(--font-sans); color: var(--text); max-height: 200px; margin-bottom: var(--space-2); }
   textarea:focus-visible { box-shadow: none; outline: none; }
   textarea::placeholder { color: var(--text-faint); }
@@ -79,5 +78,4 @@
   .square { fill: currentColor; stroke: none; opacity: 0; transform: scale(0.3) rotate(-90deg); }
   .stop .arrow { opacity: 0; transform: scale(0.3) rotate(90deg); }
   .stop .square { opacity: 1; transform: none; }
-  @media (prefers-reduced-motion: reduce) { .composer.busy::after { animation: none; } }
 </style>
