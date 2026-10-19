@@ -330,3 +330,39 @@ def test_stray_files_from_failed_attempt_are_removed(tmp_path: Path):
     assert not (tree / "stray.txt").exists()
     assert (tree / "README.md").read_text(encoding="utf-8") == "hi\n"
     assert bus.status_short(tree) == ""
+
+
+def test_fix_review_rolls_back_failed_attempt(tmp_path: Path):
+    # attempt 1 writes a.txt and fails verification; attempt 2 writes the same path, which is only
+    # legal because the failed attempt was rolled back (otherwise: "refusing to change unread file")
+    import json as _json
+
+    from harness.providers.base import ChatResponse
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    bus = GitBus(repo)
+    bus.create_branch("task/fix-demo", "main")
+    tree = tmp_path / "tree"
+    bus.worktree_add(tree, "task/fix-demo")
+    subprocess.run(["git", "config", "user.email", "t@t.t"], cwd=tree, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=tree, check=True)
+
+    def plan(command: str) -> str:
+        return _json.dumps({"files": [{"path": "a.txt", "content": "x\n"}], "commands": [command], "commit_subject": "fix: a"})
+
+    class Scripted:
+        def __init__(self, replies):
+            self.replies = list(replies)
+
+        def chat(self, provider, request):
+            return ChatResponse(text=self.replies.pop(0), model="m")
+
+    loop = WorkerLoop(
+        sandbox=LocalSandbox(tree), gitbus=bus, worktree=tree,
+        gateway=Scripted([plan("false"), plan("test -f a.txt")]), provider_name="p", model="m", max_attempts=2,
+    )
+    sha = loop.fix_review("tid", "spec", ["add a.txt"], "diff")
+    assert len(sha) == 40
+    assert (tree / "a.txt").is_file()

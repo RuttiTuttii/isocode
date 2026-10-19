@@ -1,0 +1,32 @@
+# Образы песочницы
+
+Команды исполнителя выполняются в контейнере с минимальным Linux: Alpine 3.20, python3, pytest, git, make (≈70 МБ), сеть выключена, `--cap-drop ALL`, `no-new-privileges`, лимиты процессов и памяти, worktree смонтирован в `/workspace`. Описание: `docker/sandbox/Dockerfile`, образ называется `isocode/sandbox:0.1`.
+
+## Как образ попадает к пользователю
+
+```
+сборка (у вас)          хостинг (ваш VPS)                      пользователь
+scripts/build-...sh --> https://fragmentzal.store/isocode/     harness sandbox image pull
+  tar.gz + manifest      sandbox/{manifest.json,*.tar.gz}  -->  скачать, сверить sha256, docker load
+```
+
+1. Собрать (нужен docker или podman): `scripts/build-sandbox-image.sh arm64 amd64` даёт `dist/sandbox/manifest.json` и по одному `isocode-sandbox-0.1-<arch>.tar.gz`.
+2. Выложить: `scripts/publish-sandbox-image.sh` (сухой прогон), `scripts/publish-sandbox-image.sh --yes` (загрузка по ssh на хост `msk`, каталог `/var/www/fragmentzal.store/isocode/sandbox`; переопределяется `SSH_HOST` и `REMOTE_DIR`). Сначала уходят архивы, манифест последним.
+3. Раздать: достаточно статических файлов по https. Минимальный nginx:
+   ```nginx
+   location /isocode/sandbox/ {
+       alias /var/www/fragmentzal.store/isocode/sandbox/;
+       add_header Cache-Control "no-cache";   # манифест всегда свежий
+       types { application/json json; application/gzip gz; }
+   }
+   ```
+4. Пользователь: мастер настройки (шаг «Песочница») или `harness sandbox image pull`. Адрес берётся из `sandbox.image_url` в `config.yaml` (по умолчанию `https://fragmentzal.store/isocode/sandbox/manifest.json`).
+
+## Доверие
+Манифест и архив лежат на одном хосте, поэтому sha256 из манифеста защищает от битой загрузки, но не от компрометации хоста. Для настоящей защиты зафиксируйте дайджест в конфиге: `sandbox.image_sha256` (или `--sha256`), он сильнее манифеста. Архив проверяется до `docker load`, при несовпадении Docker его не видит.
+
+## Про «крошечное ядро Linux»
+Идея разумная, но это следующая ступень, а не замена. Образы OCI работают везде, где есть Docker или Podman, и именно их доставляет текущая схема. Собственное ядро плюс rootfs имеет смысл как микро-ВМ: своё ядро даёт изоляцию сильнее общего ядра контейнеров, старт 100–200 мс. Цена: свой гипервизорный слой на каждую ОС (Virtualization.framework на macOS, KVM/Firecracker на Linux, WSL2/Hyper-V на Windows), контейнеры на macOS и так живут внутри такой ВМ. Интерфейс `SandboxRunner` (`src/harness/sandbox/types.py`) уже изолирует бэкенд: микро-ВМ добавляется как третий бэкенд рядом с `docker` и `local`, формат манифеста (arch, file, sha256) годится и для образов ядра и rootfs, достаточно добавить поле `kind`.
+
+## Проверено и нет
+Проверено: разбор манифеста, выбор по архитектуре, отказ при подмене архива до Docker, загрузка через фальшивый runtime (`tests/test_image.py`), подсказка при отсутствующем образе. Не проверено на этой машине: реальная сборка образа и запуск контейнера, потому что здесь нет Docker или Podman. Команды для проверки: `scripts/build-sandbox-image.sh && harness sandbox image status && harness worker run --backend docker ...`.

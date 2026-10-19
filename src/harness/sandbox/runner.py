@@ -102,6 +102,12 @@ class LocalSandbox:
         )
 
 
+def _image_present(runtime: str, ref: str) -> bool:
+    from harness.sandbox.image import image_present
+
+    return image_present(runtime, ref)
+
+
 class DockerSandbox:
     # real isolation, worktree mounted at /workspace, host stays untouched
     name = "docker"
@@ -109,7 +115,7 @@ class DockerSandbox:
     def __init__(
         self,
         workdir: str | Path,
-        image: str = "python:3.12-slim",
+        image: str = "isocode/sandbox:0.1",
         network: str = "none",
         runtime: str = "docker",
     ):
@@ -124,12 +130,21 @@ class DockerSandbox:
         # detached sleep-infinity keeps the container warm between exec calls
         if not self.workdir.is_dir():
             raise RuntimeError(f"workdir missing: {self.workdir}")
+        if self.image.startswith("isocode/") and not _image_present(self.runtime, self.image):
+            # our own images are not on a public registry, a bare `run` would fail with a confusing pull error
+            raise RuntimeError(f"sandbox image {self.image} not found; run `harness sandbox image pull` or scripts/build-sandbox-image.sh")
         try:
             subprocess.run(
                 [
                     self.runtime, "run", "-d", "--rm",
                     "--name", self.container,
                     "--network", self.network,
+                    # the worktree is the only writable surface that matters; no extra caps, no setuid, bounded
+                    "--cap-drop", "ALL",
+                    "--security-opt", "no-new-privileges",
+                    "--pids-limit", "256",
+                    "--memory", "1g",
+                    "-e", "PYTHONDONTWRITEBYTECODE=1",
                     "-v", f"{self.workdir}:/workspace",
                     "-w", "/workspace",
                     self.image, "sleep", "infinity",
@@ -181,7 +196,7 @@ class DockerSandbox:
 def build_runner(
     backend: str,
     workdir: str | Path,
-    image: str = "python:3.12-slim",
+    image: str = "isocode/sandbox:0.1",
     network: str = "none",
 ) -> SandboxRunner:
     # single factory so cli and worker never branch on backend names

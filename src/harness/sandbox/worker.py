@@ -286,12 +286,14 @@ class WorkerLoop:
                 apply_plan(self.worktree, plan)
             except ValueError as exc:
                 last_error = str(exc)
+                self._rollback()
                 continue
             passed, log = self._verify(plan.commands)
             if passed:
                 unexpected = unexpected_changes(self.gitbus, self.worktree, plan)
                 if unexpected:
                     last_error = f"verification changed undeclared paths: {', '.join(unexpected)}"
+                    self._rollback()
                     continue
                 message = build_commit_message(
                     plan.commit_subject,
@@ -304,6 +306,7 @@ class WorkerLoop:
                     return self.gitbus._run("rev-parse", "HEAD", cwd=self.worktree).strip()
                 return self.gitbus.commit(self.worktree, message)
             last_error = log
+            self._rollback()
         raise WorkerError("fix", f"gave up after {self.max_attempts} attempts: {last_error[:500]}")
 
     def run_node(self, node: TaskNode, task_id: str, spec: str) -> str:

@@ -15,7 +15,7 @@ from harness.clarifier.repository import create_task, finish_task, load_history,
 from harness.clarifier.spec import write_spec_files
 from harness.clarifier.tui import ask_one, confirm_spec
 from harness.clarifier.types import ConversationTurn
-from harness.config import HarnessConfig, default_config_path, load_config
+from harness.config import HarnessConfig, default_config_path, load_config, read_secrets, resolve_model, write_secret
 from harness.db import init_db, table_names
 from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus, GitError
@@ -197,7 +197,7 @@ def _cmd_stream(args: argparse.Namespace) -> int:
     try:
         fetch_task(db_path, args.task)
     except KeyError as exc:
-        return fail(args, str(exc), 2)
+        return fail(args, str(exc.args[0]), 2)
 
     def emit_line(event: dict) -> None:
         if is_json(args):
@@ -220,6 +220,101 @@ def _cmd_stream(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         return 0
     return 0
+
+
+def _config_file(args: argparse.Namespace) -> Path:
+    return Path(args.config) if args.config else default_config_path(args.root)
+
+
+def _read_raw_config(path: Path) -> dict:
+    # raw yaml, placeholders untouched: what we write back must not contain expanded secrets
+    import yaml
+
+    if not path.is_file():
+        return {}
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def _cmd_provider_add(args: argparse.Namespace) -> int:
+    """Save a provider; the key comes from stdin (never argv) into the owner-only secrets file."""
+    import yaml
+
+    root = Path(args.root).resolve()
+    path = _config_file(args)
+    key = ""
+    if args.key_stdin:
+        key = sys.stdin.readline().strip()
+        if not key:
+            return fail(args, "--key-stdin given but stdin was empty", 2)
+    env_name = args.key_env or "".join(c if c.isalnum() else "_" for c in args.name).upper() + "_API_KEY"
+    try:
+        if key:
+            write_secret(root, env_name, key)
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    data = _read_raw_config(path)
+    providers = [p for p in data.get("providers", []) if isinstance(p, dict) and p.get("name") != args.name]
+    entry = {
+        "name": args.name,
+        "base_url": args.base_url,
+        "protocol_type": args.protocol,
+        "api_key": "{env:" + env_name + "}" if (key or args.key_env) else "",
+        "max_concurrency": 3,
+        "is_active": True,
+        "default_model": args.model,
+    }
+    if not args.keep_others:
+        # the desktop wizard configures exactly one provider; extras stay switched off, not deleted
+        for other in providers:
+            other["is_active"] = False
+    providers.append(entry)
+    data["providers"] = providers
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    try:
+        load_config(path)
+    except Exception as exc:  # validation failure: say so, the file is already written but visibly wrong
+        return fail(args, f"provider saved but config is invalid: {exc}", 1)
+    tell(args, f"provider {args.name} saved to {path}" + (f", key in {SECRETS_HINT}" if key else ""))
+    if is_json(args):
+        emit_ok({"provider": args.name, "config": str(path), "key_saved": bool(key), "key_env": env_name})
+    return 0
+
+
+SECRETS_HINT = ".harness/secrets.env"
+
+
+def _cmd_provider_list(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    path = _config_file(args)
+    config = load_config(path) if path.is_file() else HarnessConfig()
+    stored = read_secrets(root)
+    rows = [
+        {
+            "name": p.name,
+            "base_url": p.base_url,
+            "protocol_type": p.protocol_type,
+            "is_active": p.is_active,
+            "default_model": p.default_model,
+            "has_key": bool(p.api_key),
+            "key_in_file": any(name in stored for name in _env_names(path, p.name)),
+        }
+        for p in config.providers
+    ]
+    for row in rows:
+        tell(args, f"{row['name']}: {row['base_url']} ({row['protocol_type']}) model={row['default_model'] or '-'} key={'yes' if row['has_key'] else 'no'}")
+    if is_json(args):
+        emit_ok({"providers": rows})  # keys themselves never leave the core
+    return 0
+
+
+def _env_names(path: Path, provider: str) -> list[str]:
+    import re
+
+    for entry in _read_raw_config(path).get("providers", []):
+        if isinstance(entry, dict) and entry.get("name") == provider:
+            return re.findall(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}", str(entry.get("api_key", "")))
+    return []
 
 
 def _cmd_task_show(args: argparse.Namespace) -> int:
@@ -288,7 +383,7 @@ def _cmd_clarify(args: argparse.Namespace) -> int:
     engine = ClarifierEngine(
         gateway=gateway,  # type: ignore[arg-type]
         provider_name=provider_name,
-        model=args.model,
+        model=resolve_model(config, provider_name, args.model),
         max_steps=max_steps,
         offline=bool(args.offline),
     )
@@ -508,6 +603,53 @@ def _cmd_sandbox_exec(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def _sandbox_image_context(args: argparse.Namespace):
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    return config.sandbox, resolve_backend_or_none(args.backend or config.sandbox.backend)
+
+
+def resolve_backend_or_none(preference: str) -> str | None:
+    # a container runtime name, or None when there is none (local is not a container backend)
+    if preference == "local":
+        return None
+    try:
+        return resolve_backend(preference)
+    except RuntimeError:
+        return None
+
+
+def _cmd_sandbox_image_status(args: argparse.Namespace) -> int:
+    from harness.sandbox.image import host_arch, image_present
+
+    sandbox, runtime = _sandbox_image_context(args)
+    present = image_present(runtime, sandbox.image) if runtime else None
+    tell(args, f"image {sandbox.image}: " + ("present" if present else "missing" if runtime else "no container runtime"))
+    if is_json(args):
+        emit_ok({"image": sandbox.image, "present": present, "runtime": runtime, "arch": host_arch(), "image_url": sandbox.image_url})
+    return 0 if present else 1
+
+
+def _cmd_sandbox_image_pull(args: argparse.Namespace) -> int:
+    from harness.sandbox.image import ImageError, pull_image
+
+    sandbox, runtime = _sandbox_image_context(args)
+    if runtime is None:
+        return fail(args, "no docker/podman runtime to load the image into", 2)
+    url = args.url or sandbox.image_url
+    if not url:
+        return fail(args, "no image url: pass --url or set sandbox.image_url in config.yaml", 2)
+    try:
+        info = pull_image(url, runtime, pinned_sha256=args.sha256 or sandbox.image_sha256)
+    except ImageError as exc:
+        return fail(args, str(exc), 1)
+    tell(args, f"loaded {info['name']}:{info['tag']} ({info['arch']}, {info['bytes'] // 1024} KiB)")
+    if is_json(args):
+        emit_ok(info)
+    return 0
+
+
 def _cmd_worker_run(args: argparse.Namespace) -> int:
     # walk the task graph, verify each node in the sandbox, commit atomically
     root = Path(args.root).resolve()
@@ -551,7 +693,7 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
         worktree=worktree,
         gateway=gateway,  # type: ignore[arg-type]
         provider_name=provider_name,
-        model=args.model,
+        model=resolve_model(config, provider_name, args.model),
         offline=bool(args.offline),
         max_attempts=int(args.max_attempts),
     )
@@ -624,10 +766,10 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
     runner = build_runner(resolved, worktree, image=config.sandbox.image, network=config.sandbox.network)
     loop = WorkerLoop(
         sandbox=runner, gitbus=bus, worktree=worktree, gateway=gateway,  # type: ignore[arg-type]
-        provider_name=provider_name, model=args.model,
+        provider_name=provider_name, model=resolve_model(config, provider_name, args.model),
         offline=False, max_attempts=int(args.max_attempts),
     )
-    engine = ReviewerEngine(hub=default_hub(), gateway=gateway, provider_name=provider_name, model=args.model)
+    engine = ReviewerEngine(hub=default_hub(), gateway=gateway, provider_name=provider_name, model=resolve_model(config, provider_name, args.model))
     shas: list[str] = []
     verdict = "CHANGES_REQUESTED"
     max_rounds = int(args.max_rounds)
@@ -702,6 +844,24 @@ def build_parser() -> argparse.ArgumentParser:
     stream_p.add_argument("--timeout", default=3600, help="follow gives up after this many seconds")
     stream_p.set_defaults(func=_cmd_stream)
 
+    provider_p = sub.add_parser("provider", help="model providers saved in config.yaml")
+    provider_sub = provider_p.add_subparsers(dest="provider_cmd", required=True)
+    padd = provider_sub.add_parser("add", help="save a provider, key via --key-stdin", parents=[jp])
+    padd.add_argument("--root", default=".", help="project root")
+    padd.add_argument("--config", default=None, help="config path override")
+    padd.add_argument("--name", required=True, help="provider id")
+    padd.add_argument("--base-url", required=True, help="endpoint root, e.g. https://host (no /v1)")
+    padd.add_argument("--protocol", default="openai", choices=["openai", "anthropic", "ollama"])
+    padd.add_argument("--model", default="", help="default model id")
+    padd.add_argument("--key-env", default="", help="env var name that holds the key (default NAME_API_KEY)")
+    padd.add_argument("--key-stdin", action="store_true", help="read the key from the first stdin line")
+    padd.add_argument("--keep-others", action="store_true", help="do not switch other providers off")
+    padd.set_defaults(func=_cmd_provider_add)
+    plist = provider_sub.add_parser("list", help="providers without their keys", parents=[jp])
+    plist.add_argument("--root", default=".", help="project root")
+    plist.add_argument("--config", default=None, help="config path override")
+    plist.set_defaults(func=_cmd_provider_list)
+
     task_p = sub.add_parser("task", help="inspect a task snapshot")
     task_sub = task_p.add_subparsers(dest="task_cmd", required=True)
     task_show_p = task_sub.add_parser("show", help="show public task state", parents=[jp])
@@ -764,6 +924,22 @@ def build_parser() -> argparse.ArgumentParser:
     exec_p.add_argument("--timeout", type=float, default=120.0, help="exec timeout seconds")
     exec_p.add_argument("cmd", nargs=argparse.REMAINDER, help="command after --")
     exec_p.set_defaults(func=_cmd_sandbox_exec)
+
+    image_p = sandbox_sub.add_parser("image", help="sandbox image: status and pull")
+    image_sub = image_p.add_subparsers(dest="image_cmd", required=True)
+    for name, handler, helptext in (
+        ("status", _cmd_sandbox_image_status, "is the configured image loaded"),
+        ("pull", _cmd_sandbox_image_pull, "download, verify and load the image"),
+    ):
+        one = image_sub.add_parser(name, help=helptext, parents=[jp])
+        one.add_argument("--root", default=".", help="repo root")
+        one.add_argument("--config", default=None, help="config path override")
+        one.add_argument("--db", default=None, help="unused, kept for flag symmetry")
+        one.add_argument("--backend", default="", help="auto or docker")
+        if name == "pull":
+            one.add_argument("--url", default="", help="manifest url, defaults to sandbox.image_url")
+            one.add_argument("--sha256", default="", help="pin the tarball digest")
+        one.set_defaults(func=handler)
 
     worker_p = sub.add_parser("worker", help="autonomous task graph execution")
     worker_sub = worker_p.add_subparsers(dest="worker_cmd", required=True)

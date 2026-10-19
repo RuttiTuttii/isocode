@@ -4,6 +4,7 @@
 
 import type { DoctorResult, InitResult, EventsResult, TaskResult, FailureEnvelope } from "./types";
 import { isFailure } from "./types";
+import { inTauri } from "./env";
 import doctorFixture from "../mocks/doctor.json";
 import initFixture from "../mocks/init.json";
 
@@ -95,23 +96,38 @@ function guardInit(payload: { ok: boolean; [k: string]: unknown }): InitResult {
   return payload as unknown as InitResult;
 }
 
+function tryEnvelope(stdout: string): { ok: boolean; [k: string]: unknown } | null {
+  try {
+    const parsed = parseStdout(stdout);
+    return parsed.ok === false ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 async function execSidecar(args: string[]): Promise<{ ok: boolean; [k: string]: unknown }> {
   // dynamic import keeps browser `npm run dev` working with zero tauri globals
   const { Command } = await import("@tauri-apps/plugin-shell");
-  const output = await Command.create("harness", args).execute();
+  // the bundled binary (tauri externalBin), not whatever `harness` happens to be on PATH
+  const output = await Command.sidecar("binaries/harness", args).execute();
   // exit 1 still carries a json envelope per the contract, only 2+ is usage noise
   if (output.code !== 0 && output.code !== 1) {
+    // usage errors (exit 2) still print a failure envelope, prefer its message over the bare code
+    const envelope = tryEnvelope(output.stdout);
+    if (envelope) return envelope;
     throw new Error(`harness exited with code ${output.code}: ${(output.stderr || "").trim()}`);
   }
   return parseStdout(output.stdout);
 }
 
 async function withFallback<T>(live: () => Promise<T>, mock: () => T): Promise<T> {
-  // if the binary is missing we degrade to fixtures instead of a dead screen
-  if (mockMode) return mock();
+  // fixtures only exist for browser dev; inside the app a failing sidecar is a real failure the user must see
+  if (mockMode && !inTauri()) return mock();
   try {
     return await live();
   } catch (err) {
+    // in the app a failing sidecar becomes a normal failure envelope every screen already knows how to show
+    if (inTauri()) return failure(err instanceof Error ? err.message : String(err)) as unknown as T;
     console.warn("sidecar call failed, falling back to mock fixture:", err);
     return mock();
   }
@@ -194,4 +210,76 @@ export async function runPrMerge(root: string, taskId: string): Promise<MergeOk 
   } catch (err) {
     return failure(err instanceof Error ? err.message : String(err));
   }
+}
+
+// run the sidecar to completion, optionally feeding one line to stdin (secrets never go through argv)
+async function runWithStdin(args: string[], stdin: string): Promise<{ ok: boolean; [k: string]: unknown }> {
+  const { Command } = await import("@tauri-apps/plugin-shell");
+  const cmd = Command.sidecar("binaries/harness", args);
+  let out = "";
+  let err = "";
+  cmd.stdout.on("data", (chunk) => (out += chunk));
+  cmd.stderr.on("data", (chunk) => (err += chunk));
+  const closed = new Promise<number | null>((resolve) => {
+    cmd.on("close", (data) => resolve(data.code));
+    cmd.on("error", () => resolve(null));
+  });
+  const child = await cmd.spawn();
+  await child.write(stdin + "\n");
+  const code = await closed;
+  if (code !== 0 && code !== 1) {
+    const envelope = tryEnvelope(out);
+    if (envelope) return envelope;
+    throw new Error(`harness exited with code ${code}: ${err.trim()}`);
+  }
+  return parseStdout(out);
+}
+
+export interface ProviderInput {
+  name: string;
+  baseUrl: string;
+  protocol: "openai" | "anthropic" | "ollama";
+  model: string;
+  key: string;
+}
+
+export async function runProviderAdd(root: string, input: ProviderInput): Promise<{ ok: true } | FailureEnvelope> {
+  const args = ["provider", "add", "--root", root, "--name", input.name, "--base-url", input.baseUrl, "--protocol", input.protocol, "--model", input.model, "--json"];
+  if (input.key) args.push("--key-stdin");
+  try {
+    const payload = input.key ? await runWithStdin(args, input.key) : await execSidecar(args);
+    return isFailure(payload) ? payload : { ok: true };
+  } catch (err) {
+    if (!inTauri()) return { ok: true };
+    return failure(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export interface ImageStatus {
+  ok: true;
+  image: string;
+  present: boolean | null;
+  runtime: string | null;
+  arch: string;
+  image_url: string;
+}
+
+export async function runImageStatus(root: string): Promise<ImageStatus | FailureEnvelope> {
+  return withFallback(
+    async () => {
+      const payload = await execSidecar(["sandbox", "image", "status", "--root", root, "--json"]);
+      return isFailure(payload) ? payload : (payload as unknown as ImageStatus);
+    },
+    () => ({ ok: true, image: "isocode/sandbox:0.1", present: false, runtime: "docker", arch: "arm64", image_url: "" }) as ImageStatus
+  );
+}
+
+export async function runImagePull(root: string): Promise<{ ok: true; bytes: number } | FailureEnvelope> {
+  return withFallback(
+    async () => {
+      const payload = await execSidecar(["sandbox", "image", "pull", "--root", root, "--json"]);
+      return isFailure(payload) ? payload : { ok: true as const, bytes: Number(payload.bytes ?? 0) };
+    },
+    () => ({ ok: true as const, bytes: 0 })
+  );
 }

@@ -4,6 +4,8 @@
 //   replay - recorded real `harness stream` output (src/mocks/*.ndjson) for browser dev, where no sidecar exists
 // the source is chosen from the hash query (#/?task=ID&root=PATH, #/?demo, #/?replay=offline) or localStorage
 
+import { inTauri } from "./env";
+import { loadSetup } from "./setup";
 import { lineBuffer, parseStreamLine, type StreamEvent } from "./events";
 import offlineFixture from "../mocks/stream-offline.ndjson?raw";
 import recoveryFixture from "../mocks/stream-recovery.ndjson?raw";
@@ -39,7 +41,7 @@ export function readConfig(): LiveConfig {
   const task = query.get("task") ?? saved.task ?? "";
   return {
     mode: demo ? "demo" : replay ? "replay" : "live",
-    root: query.get("root") ?? saved.root ?? ".",
+    root: query.get("root") ?? saved.root ?? loadSetup().root,
     task,
     offline: (query.get("offline") ?? (saved.offline === false ? "0" : "1")) !== "0",
     replay: replay in replayFixtures ? replay : "offline",
@@ -57,9 +59,7 @@ export interface RunSinks {
   onFailure(message: string): void;
 }
 
-export function inTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
+export { inTauri };
 
 // recorded events come back at a readable pace, the way a live run would
 function replayDelay(event: StreamEvent): number {
@@ -125,7 +125,7 @@ export function startSidecars(config: LiveConfig, sinks: RunSinks): CoreRun {
       if (!stopped) sinks.onEvent(parsed.event);
     });
 
-    const streamCmd = Command.create("harness", ["stream", "--root", config.root, "--task", config.task, "--follow", "--new", "--json"]);
+    const streamCmd = Command.sidecar("binaries/harness", ["stream", "--root", config.root, "--task", config.task, "--follow", "--new", "--json"]);
     const streamClosed = new Promise<void>((resolve) => {
       streamCmd.on("close", () => {
         buffer.flush();
@@ -142,7 +142,7 @@ export function startSidecars(config: LiveConfig, sinks: RunSinks): CoreRun {
 
     const workerArgs = ["worker", "run", "--root", config.root, "--task", config.task, "--json"];
     if (config.offline) workerArgs.push("--offline");
-    const workerCmd = Command.create("harness", workerArgs);
+    const workerCmd = Command.sidecar("binaries/harness", workerArgs);
     let workerOut = "";
     workerCmd.stdout.on("data", (chunk) => (workerOut += chunk));
     const workerClosed = new Promise<number | null>((resolve) => {

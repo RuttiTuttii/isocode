@@ -6,7 +6,7 @@ import argparse
 import time
 from pathlib import Path
 
-from harness.config import HarnessConfig, default_config_path, load_config
+from harness.config import HarnessConfig, default_config_path, load_config, resolve_model
 from harness.db import init_db
 from harness.gitbus.manager import GitBus
 from harness.gitbus.store import fetch_task, record_event
@@ -48,7 +48,7 @@ def cmd_review_run(args: argparse.Namespace) -> int:
             args.offline = True
 
     engine = ReviewerEngine(
-        hub=default_hub(), gateway=gateway, provider_name=provider_name, model=args.model
+        hub=default_hub(), gateway=gateway, provider_name=provider_name, model=resolve_model(config, provider_name, args.model)
     )
     record_event(
         db_path,

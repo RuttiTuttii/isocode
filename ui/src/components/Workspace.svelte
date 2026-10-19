@@ -421,7 +421,8 @@
     <div class="side-foot">
       <Toggle label="тёмная тема" checked={preferences.theme === "dark"} onchange={(on) => preferences.setTheme(on ? "dark" : "light")} />
       <Toggle label="без анимаций" checked={preferences.motion === "off"} onchange={(on) => preferences.setMotion(on ? "off" : "full")} />
-      <a class="ds" href="#/design">дизайн-система</a>
+      <a class="ds" href="#/setup">настройка</a>
+      {#if import.meta.env.DEV}<a class="ds" href="#/design">дизайн-система</a>{/if}
     </div>
   </aside>
 
