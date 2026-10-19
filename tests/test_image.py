@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import json
 import stat
+import sys
 from pathlib import Path
 
 import httpx
@@ -25,6 +26,9 @@ MANIFEST = {
         {"arch": "amd64", "file": "https://cdn.example/sandbox-amd64.tar.gz", "sha256": "0" * 64},
     ],
 }
+
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the fake runtime is a #!/bin/sh script")
 
 
 def _fake_runtime(tmp_path: Path, exit_code: int = 0) -> str:
@@ -67,6 +71,7 @@ def test_pick_entry_by_arch():
         pick_entry({}, "arm64")
 
 
+@posix_only
 def test_pull_verifies_then_loads(tmp_path: Path, monkeypatch):
     base = "https://host.example/isocode/sandbox"
     _serve(monkeypatch, {f"{base}/manifest.json": json.dumps(MANIFEST).encode(), f"{base}/sandbox-arm64.tar.gz": PAYLOAD})
@@ -76,6 +81,7 @@ def test_pull_verifies_then_loads(tmp_path: Path, monkeypatch):
     assert (tmp_path / "calls.log").read_text().startswith("load -i ")
 
 
+@posix_only
 def test_pull_rejects_tampered_tarball_before_docker(tmp_path: Path, monkeypatch):
     base = "https://host.example/x"
     _serve(monkeypatch, {f"{base}/manifest.json": json.dumps(MANIFEST).encode(), f"{base}/sandbox-arm64.tar.gz": PAYLOAD + b"!"})
@@ -97,6 +103,7 @@ def test_manifest_404_is_a_clean_error(tmp_path: Path, monkeypatch):
         image.pull_image("https://host.example/missing.json", _fake_runtime(tmp_path), arch="arm64")
 
 
+@posix_only
 def test_image_present_follows_exit_code(tmp_path: Path):
     assert image.image_present(_fake_runtime(tmp_path, 0), "isocode/sandbox:0.1") is True
     assert image.image_present(_fake_runtime(tmp_path, 1), "isocode/sandbox:0.1") is False
@@ -104,7 +111,7 @@ def test_image_present_follows_exit_code(tmp_path: Path):
 
 
 def test_cli_status_and_pull_without_runtime(tmp_path: Path, capsys, monkeypatch):
-    monkeypatch.setattr(cli, "resolve_backend", lambda pref: (_ for _ in ()).throw(RuntimeError("none")))
+    monkeypatch.setattr(cli, "detect_runtime", lambda: "")
     assert cli.main(["sandbox", "image", "status", "--root", str(tmp_path), "--json"]) == 1
     status = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert status["ok"] is True and status["present"] is None and status["image"] == "isocode/sandbox:0.1"
@@ -112,6 +119,7 @@ def test_cli_status_and_pull_without_runtime(tmp_path: Path, capsys, monkeypatch
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["ok"] is False
 
 
+@posix_only
 def test_docker_sandbox_hints_when_own_image_missing(tmp_path: Path):
     from harness.sandbox.runner import DockerSandbox
 

@@ -13,14 +13,6 @@ class GitError(RuntimeError):
         self.argv = argv or []
 
 
-def _git_hash(path: Path) -> str:
-    # blob hash of a working file, matches rev-parse <branch>:<path> when identical
-    import hashlib
-
-    header = f"blob {path.stat().st_size}\0".encode()
-    return hashlib.sha1(header + path.read_bytes()).hexdigest()
-
-
 class GitBus:
     # thin wrapper over the git cli, one method per bus operation
     def __init__(self, root: str | Path):
@@ -130,7 +122,8 @@ class GitBus:
                 blob = self._run("rev-parse", f"{branch}:{rel}", cwd=path).strip()
             except GitError:
                 continue
-            if _git_hash(root / rel) == blob:
+            # let git hash it: its filters (autocrlf) make a CRLF working copy match the LF blob on Windows
+            if self._run("hash-object", "--", rel, cwd=path).strip() == blob:
                 (root / rel).unlink()
                 removed.append(rel)
         return removed

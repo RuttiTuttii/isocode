@@ -60,7 +60,8 @@ def test_provider_add_keeps_key_out_of_yaml_and_argv(tmp_path, monkeypatch, caps
     yaml_text = (tmp_path / "config.yaml").read_text()
     assert "sk-test" not in yaml_text and "{env:DEMO_API_KEY}" in yaml_text
     secrets = tmp_path / ".harness" / "secrets.env"
-    assert stat.S_IMODE(os.stat(secrets).st_mode) == 0o600
+    if os.name != "nt":  # windows has no posix modes, the file inherits the user profile's ACL
+        assert stat.S_IMODE(os.stat(secrets).st_mode) == 0o600
     config = load_config(tmp_path / "config.yaml")
     assert config.providers[0].api_key == "sk-test-123456"
     assert config.providers[0].default_model == "m-1"

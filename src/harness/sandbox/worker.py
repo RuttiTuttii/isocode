@@ -135,7 +135,7 @@ class WorkerLoop:
             if any(part in skip for part in rel.parts):
                 continue
             if path.is_file():
-                found.append(str(rel))
+                found.append(rel.as_posix())  # forward slashes on every OS: the model writes them that way
         return "\n".join(found) or "(empty worktree)"
 
     def _workspace_snapshot(self, limit: int = 40, max_bytes: int = 12000) -> str:
@@ -155,7 +155,7 @@ class WorkerLoop:
                 data = path.read_bytes()
                 if b"\0" in data or len(data) > 6000:
                     continue
-                rel = str(rel_path)
+                rel = rel_path.as_posix()
                 piece = f"--- {rel} ---\n{data.decode('utf-8', errors='replace')}\n"
                 if total + len(piece) > max_bytes:
                     break
