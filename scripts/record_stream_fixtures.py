@@ -3,6 +3,7 @@
     python scripts/record_stream_fixtures.py
 
 stream-offline.ndjson : `harness worker run --offline` followed by `harness review run --offline`
+stream-model.ndjson   : recorded by hand from a real model run (deepseek-v4.1-flash via an OpenAI-compatible proxy), not regenerated here
 stream-recovery.ndjson: scripted model that breaks the format once, fails a test once, then succeeds
 """
 

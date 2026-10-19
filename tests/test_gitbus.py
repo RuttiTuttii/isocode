@@ -99,3 +99,12 @@ def test_clear_identical_untracked(tmp_path: Path):
     assert removed == ["shared.txt"]
     assert not (repo / "shared.txt").exists()
     assert (repo / "other.txt").is_file()
+
+
+def test_status_short_keeps_leading_space_of_first_line(tmp_path: Path):
+    # " M README.md" must keep its two status columns, callers slice line[3:] for the path
+    _init_repo(tmp_path)
+    (tmp_path / "README.md").write_text("changed\n", encoding="utf-8")
+    out = GitBus(tmp_path).status_short(tmp_path)
+    assert out == " M README.md"
+    assert out.splitlines()[0][3:] == "README.md"

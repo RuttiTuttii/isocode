@@ -68,7 +68,10 @@ class LocalSandbox:
 
     def _scrubbed_env(self) -> dict[str, str]:
         # strip secrets, keep the toolchain working
-        return {k: v for k, v in os.environ.items() if k in _KEPT_VARS and k not in _SCRUBBED_VARS}
+        env = {k: v for k, v in os.environ.items() if k in _KEPT_VARS and k not in _SCRUBBED_VARS}
+        # test runs must not drop __pycache__ into the tree, the worker flags every undeclared path
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        return env
 
     def exec(self, cmd: list[str] | str, timeout_s: float = 120.0) -> ExecResult:
         # run in the worktree with a scrubbed env, no shell=True ever

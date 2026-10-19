@@ -136,8 +136,9 @@ class GitBus:
         return removed
 
     def status_short(self, path: str | Path) -> str:
-        # porcelain v1, empty string means clean tree
-        return self._run("status", "--short", cwd=path).strip()
+        # porcelain v1, empty string means clean tree; only the tail is stripped, the first line
+        # may start with a space (" M file") and callers slice fixed columns
+        return self._run("status", "--short", cwd=path).rstrip()
 
     def reset_worktree(self, path: str | Path, keep: tuple[str, ...] = (".harness",)) -> None:
         # drop uncommitted edits and untracked files back to HEAD, harness state under `keep` is left alone

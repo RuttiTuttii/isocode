@@ -7,6 +7,7 @@
 import { lineBuffer, parseStreamLine, type StreamEvent } from "./events";
 import offlineFixture from "../mocks/stream-offline.ndjson?raw";
 import recoveryFixture from "../mocks/stream-recovery.ndjson?raw";
+import modelFixture from "../mocks/stream-model.ndjson?raw";
 
 export interface LiveConfig {
   mode: "demo" | "live" | "replay";
@@ -17,7 +18,7 @@ export interface LiveConfig {
   replay: string;
 }
 
-export const replayFixtures: Record<string, string> = { offline: offlineFixture, recovery: recoveryFixture };
+export const replayFixtures: Record<string, string> = { offline: offlineFixture, recovery: recoveryFixture, model: modelFixture };
 
 const STORE_KEY = "harness.live";
 

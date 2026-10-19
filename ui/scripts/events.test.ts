@@ -153,3 +153,18 @@ test("mcp fallback and breaker, unknown events and a missing core", () => {
   reducer.fail("no worktree");
   assert.match((turns.at(-1)!.blocks.at(-1) as Extract<Block, { kind: "text" }>).text, /no worktree/);
 });
+
+test("real deepseek run: three nodes, each with a terminal and a diff, usage counted", () => {
+  const { turns, usage, reducer } = setup();
+  for (const event of fixture("stream-model")) reducer.apply(event);
+  assert.equal(turns.length, 1);
+  const blocks = turns[0]!.blocks;
+  assert.deepEqual(kinds(blocks), ["task", "delegation", "delegation", "delegation"]);
+  for (const block of blocks.slice(1) as DelegationBlock[]) {
+    assert.equal(block.status, "done");
+    assert.deepEqual(kinds(block.blocks), ["terminal", "diff"]);
+  }
+  assert.equal(usage.length, 3);
+  assert.equal(turns[0]!.meta?.model, "deepseek-v4.1-flash");
+  assert.ok((turns[0]!.meta?.tokensIn ?? 0) > 0);
+});
