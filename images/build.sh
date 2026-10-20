@@ -25,10 +25,14 @@ mmdebstrap --mode=unshare --variant=minbase --architectures="$DEB_ARCH" \
   --include="$PKGS" bookworm "$WORK/rootfs.tar" http://deb.debian.org/debian
 
 # 2) unpack, add overlay + agent, extract kernel, make ext4 inside one userns so ownership stays root
-unshare --map-root-user --map-auto sh -ec '
+# as real root the namespace is unnecessary (and --map-auto has no subuid range to use)
+if [ "$(id -u)" = 0 ]; then NS=""; else NS="unshare --map-root-user --map-auto"; fi
+$NS sh -ec '
   mkdir "$1/root"
   tar -xpf "$1/rootfs.tar" -C "$1/root"
   cp -a images/overlay/. "$1/root/"
+  echo harness > "$1/root/etc/hostname"
+  chroot "$1/root" systemctl enable systemd-networkd
   mkdir -p "$1/root/usr/local/lib/harness"
   cp src/harness/sandbox/guest_agent.py "$1/root/usr/local/lib/harness/guest_agent.py"
   cp -L "$1/root/vmlinuz" "$2/vmlinuz"

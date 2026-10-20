@@ -40,8 +40,30 @@ images/build.sh x86_64      # нужны mmdebstrap, e2fsprogs, qemu-img, xz, us
 извлечение `vmlinuz`/`initrd.img`, `mke2fs -d` → raw → qcow2 → xz. Выход: `vmlinuz`, `initrd.img`, `rootfs.qcow2.xz`, `manifest.part.json` (sha256 + размер).
 CI: `.github/workflows/image.yml` по тегу `image-v*` собирает обе архитектуры (aarch64 — на ARM-раннере) и публикует релиз с `manifest.json`.
 
-> Статус: скрипт и workflow написаны, но **ни разу не запускались** (на машине разработки нет mmdebstrap/QEMU).
-> Первый реальный прогон — следующий шаг; ожидайте правок (init, ядро, права в user namespace).
+> Статус: собрано и проверено сквозным тестом на Intel Mac (macOS, HVF): образ `x86_64` собран, установлен через `harness sandbox install`,
+> загружается за ~5 с, `exec`, снапшот/восстановление (~5 с каждый), закрытая сеть и воркер с коммитами на хосте работают
+> (`tests/test_vm_e2e.py`, пропускается без QEMU и образа). `aarch64` и Windows/WHPX не проверялись.
+
+### Как собирать на macOS и Windows
+
+`mmdebstrap` работает только на Linux, поэтому на других ОС образ собирается внутри «билдер-VM»:
+берётся официальный Debian genericcloud-образ (проверяется SHA512), загружается в этом же QEMU (cloud-init по `nocloud-net`),
+по SSH (hostfwd) копируются `images/` и `guest_agent.py`, запускается `sudo images/build.sh x86_64`, результаты забираются обратно.
+Сборка занимает ~15 минут (из них ~2 минуты — mmdebstrap).
+
+### Найденное при первом прогоне
+
+- В `minbase` не включён `systemd-networkd` → у гостя не было IP и агент был недоступен (исправлено в `build.sh`).
+- `qemu_fw_cfg` — модуль ядра, его надо подгружать до чтения токена (`ExecStartPre=-/sbin/modprobe`).
+- В Debian 12 Python 3.11.2 без `tarfile` extraction filters → `safe_extract` проверяет архив сам.
+- Хост-файлы синхронизируются в гостя перед каждым `exec`, если дерево изменилось (`VmSandbox.sync_in`); `.git`, `node_modules`, `*.db` и `.harness/` (кроме `.harness/worker`) не уходят.
+
+### QEMU без админа на macOS Intel
+
+`brew install qemu` на Intel не работает (нет bottle, сборка `gmp` падает). Рабочий путь: `brew install pixman libslirp`, затем
+QEMU из исходников (sha256 проверен) с `--prefix=$HOME/.harness/qemu --target-list=x86_64-softmmu --enable-tools --enable-slirp`
+и отключёнными GUI/gnutls/nettle/libssh. Бинарь динамически линкуется с библиотеками из brew, то есть **ещё не переносим** —
+для поставки нужен статический или собранный в CI бандл.
 
 ## Установка и поставка
 

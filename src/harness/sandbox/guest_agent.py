@@ -31,6 +31,22 @@ def _safe_dest(root: str, rel: str) -> str:
     return dest
 
 
+def safe_extract(tar: tarfile.TarFile, root: str) -> None:
+    # validate by hand because debian 12 ships python 3.11.2 without tar extraction filters
+    os.makedirs(root, exist_ok=True)
+    for member in tar.getmembers():
+        _safe_dest(root, member.name)
+        if member.isdev():
+            raise ValueError(f"device node in archive: {member.name}")
+        if member.issym() or member.islnk():
+            target = member.linkname if member.islnk() else os.path.join(os.path.dirname(member.name), member.linkname)
+            _safe_dest(root, target)
+    if hasattr(tarfile, "data_filter"):
+        tar.extractall(root, filter="data")
+    else:
+        tar.extractall(root)  # noqa: S202 - every member validated above
+
+
 def handle(req: dict, workspace: str) -> dict:
     op = req.get("op")
     if op == "ping":
@@ -66,11 +82,7 @@ def handle(req: dict, workspace: str) -> dict:
         data = base64.b64decode(req["data"])
         os.makedirs(workspace, exist_ok=True)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
-            for member in tar.getmembers():
-                _safe_dest(workspace, member.name)
-                if member.issym() or member.islnk():
-                    _safe_dest(workspace, os.path.join(os.path.dirname(member.name), member.linkname))
-            tar.extractall(workspace, filter="data")  # data filter rejects escapes, members also checked above
+            safe_extract(tar, workspace)
         return {"ok": True}
     if op == "get_tar":
         buf = io.BytesIO()

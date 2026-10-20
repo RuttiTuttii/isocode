@@ -17,11 +17,20 @@ import tarfile
 import time
 from pathlib import Path
 
-from harness.sandbox.guest_agent import DEFAULT_PORT
+from harness.sandbox.guest_agent import DEFAULT_PORT, safe_extract
 from harness.sandbox.probe import find_qemu, probe_machine
 from harness.sandbox.types import ExecResult
 
-_IGNORED = {".git", "node_modules", ".venv", "__pycache__", ".harness"}
+_IGNORED = {".git", "node_modules", ".venv", "__pycache__"}
+
+
+def _skip(parts: tuple[str, ...]) -> bool:
+    # harness state (db, config) never enters the guest; only worker artifacts under .harness/worker do
+    if any(part in _IGNORED for part in parts):
+        return True
+    if len(parts) > 1 and parts[0] == ".harness" and parts[1] != "worker":
+        return True
+    return parts[-1].endswith((".db", ".db-wal", ".db-shm")) if parts else False
 
 
 def image_dir(home: Path, arch: str) -> Path:
@@ -85,13 +94,27 @@ def _qemu_img(qemu: str) -> str:
     return str(sibling) if sibling.is_file() else (shutil.which("qemu-img") or "qemu-img")
 
 
+def fingerprint(workdir: Path) -> str:
+    # cheap change detector for the host tree: path + size + mtime of every shipped file
+    import hashlib
+
+    h = hashlib.sha1()
+    for path in sorted(workdir.rglob("*")):
+        rel = path.relative_to(workdir)
+        if _skip(rel.parts) or not path.is_file():
+            continue
+        st = path.stat()
+        h.update(f"{rel}:{st.st_size}:{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()
+
+
 def pack_workspace(workdir: Path) -> bytes:
     # tar of the project without heavy or secret-ish dirs, vm gets a clean tree
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         tar.add(
             workdir, arcname=".",
-            filter=lambda info: None if any(part in _IGNORED for part in Path(info.name).parts) else info,
+            filter=lambda info: None if _skip(Path(info.name).parts) else info,
         )
     return buf.getvalue()
 
@@ -121,6 +144,7 @@ class VmSandbox:
         self.state = self.home / "vms" / self.run_id
         self.proc: subprocess.Popen | None = None
         self.port = 0
+        self._synced = ""
         self._probe = probe_machine(self.home)
 
     # ---- lifecycle -------------------------------------------------------
@@ -173,7 +197,22 @@ class VmSandbox:
         if not self.workdir.is_dir():
             raise RuntimeError(f"workdir missing: {self.workdir}")
         self._boot(fresh_overlay=True)
-        self._call({"op": "put_tar", "data": base64.b64encode(pack_workspace(self.workdir)).decode()}, timeout=300)
+        try:
+            self.sync_in()
+        except RuntimeError:
+            self.destroy()
+            raise
+
+    def sync_in(self) -> None:
+        # host edits (the worker writes patches there) reach the guest before commands run
+        print_fp = fingerprint(self.workdir)
+        if print_fp == self._synced:
+            return
+        data = base64.b64encode(pack_workspace(self.workdir)).decode()
+        resp = self._call({"op": "put_tar", "data": data}, timeout=300)
+        if not resp.get("ok"):
+            raise RuntimeError(f"pushing the workspace failed: {resp.get('error')}")
+        self._synced = print_fp
 
     def _kill(self) -> None:
         if self.proc and self.proc.poll() is None:
@@ -212,6 +251,8 @@ class VmSandbox:
     def exec(self, cmd: list[str] | str, timeout_s: float = 120.0) -> ExecResult:
         import shlex
 
+        if self.proc is not None:
+            self.sync_in()
         inner = shlex.join(cmd) if isinstance(cmd, list) else cmd
         resp = self._call({"op": "exec", "cmd": inner, "timeout": timeout_s}, timeout=timeout_s + 15)
         if not resp.get("ok"):
@@ -228,7 +269,7 @@ class VmSandbox:
         if not resp.get("ok"):
             raise RuntimeError(f"pull failed: {resp.get('error')}")
         with tarfile.open(fileobj=io.BytesIO(base64.b64decode(resp["data"])), mode="r:gz") as tar:
-            tar.extractall(dest, filter="data")
+            safe_extract(tar, str(dest))
 
     def _snapshot_file(self, name: str) -> Path:
         if not name.replace("-", "").replace("_", "").isalnum():
@@ -249,4 +290,5 @@ class VmSandbox:
             raise KeyError(f"unknown snapshot: {name}")
         self.stop()
         shutil.copy2(source, self._paths()[2])
+        self._synced = ""  # guest went back in time, host tree may have moved on
         self._boot(fresh_overlay=False)

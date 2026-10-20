@@ -93,3 +93,36 @@ def test_snapshot_names_are_validated(tmp_path):
         sb._snapshot_file("../evil")
     with pytest.raises(KeyError):
         sb.restore("missing")
+
+
+def test_safe_extract_blocks_escapes_and_symlinks(tmp_path):
+    import io, tarfile
+
+    from harness.sandbox.guest_agent import safe_extract
+
+    def archive(name, linkname=None):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            info = tarfile.TarInfo(name)
+            if linkname:
+                info.type, info.linkname = tarfile.SYMTYPE, linkname
+            tar.addfile(info, None if linkname else io.BytesIO(b""))
+        buf.seek(0)
+        return tarfile.open(fileobj=buf)
+
+    with pytest.raises(ValueError):
+        safe_extract(archive("../evil"), str(tmp_path))
+    with pytest.raises(ValueError):
+        safe_extract(archive("ok", "../../etc/passwd"), str(tmp_path))
+
+
+def test_harness_state_stays_out_but_worker_artifacts_go_in(tmp_path):
+    import io, tarfile
+
+    for rel in (".harness/harness.db", ".harness/worker/n1.md", "src/app.db", "src/app.py"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+    names = tarfile.open(fileobj=io.BytesIO(pack_workspace(tmp_path)), mode="r:gz").getnames()
+    assert "./.harness/worker/n1.md" in names and "./src/app.py" in names
+    assert "./.harness/harness.db" not in names and "./src/app.db" not in names
