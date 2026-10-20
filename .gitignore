@@ -9,3 +9,5 @@ config.yaml
 dist/
 build/
 harness.spec
+.DS_Store
+.claude/
