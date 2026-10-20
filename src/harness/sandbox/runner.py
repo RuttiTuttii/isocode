@@ -43,6 +43,9 @@ def resolve_backend(preference: str) -> str:
         return runtime
     if preference == "local":
         return "local"
+    if preference == "vm":
+        # assets are checked in VmSandbox.start with precise messages
+        return "vm"
     runtime = detect_runtime()
     if not runtime:
         raise RuntimeError("no container runtime found; install Docker/Podman or explicitly choose backend=local")
@@ -185,4 +188,8 @@ def build_runner(
     resolved = resolve_backend(backend)
     if resolved == "local":
         return LocalSandbox(workdir)
+    if resolved == "vm":
+        from harness.sandbox.vm import VmSandbox
+
+        return VmSandbox(workdir, network=network)
     return DockerSandbox(workdir, image=image, network=network, runtime=resolved)

@@ -68,7 +68,7 @@ class DatabaseConfig(BaseModel):
 
 class SandboxConfig(BaseModel):
     # auto requires Docker/Podman; local is an explicit development-only choice
-    backend: Literal["auto", "docker", "local"] = "auto"
+    backend: Literal["auto", "docker", "local", "vm"] = "auto"
     image: str = "python:3.12-slim"
     network: str = "none"
     worktrees_dir: str = ".harness/worktrees"
