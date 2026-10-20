@@ -1,0 +1,36 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>IsoCode typography</title>
+<style>
+:root{--display:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Times New Roman",serif;--sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,"Helvetica Neue",Arial,sans-serif;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;--bg:#f4efe8;--raised:#fffdfa;--text:#25211d;--muted:#6b625a;--faint:#8a8077;--accent:#bd9291;--accent-text:#8a5451;--border:#d9d0c6}
+*{box-sizing:border-box}body{margin:0;padding:48px 56px;width:1200px;background:var(--bg);color:var(--text);font:15px/1.55 var(--sans)}
+.grid{display:grid;grid-template-columns:1.25fr 1fr;gap:48px}
+.label{font:500 11px/1 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 14px}
+.display{font:400 84px/1.02 var(--display);letter-spacing:-.045em;margin:0 0 6px}.display em{font-style:normal;color:var(--accent)}
+.title{font:400 40px/1.05 var(--display);letter-spacing:-.045em;margin:26px 0 10px}
+.heading{font:400 22px/1.25 var(--display);letter-spacing:-.02em;margin:0 0 6px}
+.body{max-width:520px;color:var(--text)}.small{color:var(--muted);font-size:13px}
+.card{background:var(--raised);border:1px solid var(--border);border-radius:16px;padding:24px 26px}
+table{border-collapse:collapse;width:100%;font:13px var(--mono)}td{padding:7px 0;border-bottom:1px solid #ebe5dc}td:first-child{color:var(--muted);width:46%}td:last-child{text-align:right}
+.row{display:flex;align-items:baseline;justify-content:space-between;padding:9px 0;border-bottom:1px solid #ebe5dc}.row span:last-child{font:12px var(--mono);color:var(--faint)}
+.mono{font:13px/1.6 var(--mono);background:#1d1a17;color:#e8e0d6;border-radius:10px;padding:14px 16px;margin-top:18px}.mono b{color:#d9b2b0;font-weight:400}.mono i{color:#7fc596;font-style:normal}
+</style>
+<h1 class="display" style="margin-bottom:30px">isocode<em>/</em></h1>
+<div class="grid">
+<div>
+<p class="label">Display · Iowan Old Style → Palatino → Georgia</p>
+<p class="title">Настроим рабочее место</p>
+<p class="heading">Агент работает в изолированной копии репозитория</p>
+<p class="label" style="margin-top:30px">Рабочий текст · системный sans</p>
+<p class="body">Интерфейс рабочий и спокойный: засечки несут бренд и заголовки, всё остальное набрано системным шрифтом. Шрифты не подключаются из сети, поэтому приложение выглядит так же без интернета.</p>
+<p class="small">Подпись и вторичный текст: 13 px, цвет muted</p>
+<div class="mono"><b>$</b> python -m pytest -q<br><i>1 passed</i> in 0.02s</div>
+</div>
+<div class="card">
+<p class="label">Шкала, коэффициент 1.2</p>
+<div class="row"><span style="font:400 40px/1 var(--display);letter-spacing:-.045em">Aa</span><span>--fs-display 3.25–6.5rem</span></div>
+<div class="row"><span style="font:400 28px/1 var(--display);letter-spacing:-.045em">Aa</span><span>--fs-3xl 2.25–3.5rem</span></div>
+<div class="row"><span style="font:400 22px/1 var(--display)">Aa</span><span>--fs-xl 1.375rem</span></div>
+<div class="row"><span style="font:600 15px/1 var(--sans)">Aa</span><span>--fs-md 0.9375rem</span></div>
+<div class="row"><span style="font:13px/1 var(--sans)">Aa</span><span>--fs-sm 0.8125rem</span></div>
+<div class="row"><span style="font:500 11px/1 var(--sans);letter-spacing:.08em">AA</span><span>--fs-2xs 0.6875rem, метка</span></div>
+<table style="margin-top:18px"><tr><td>--tracking-display</td><td>-0.045em</td></tr><tr><td>--tracking-tight</td><td>-0.02em</td></tr><tr><td>--tracking-label</td><td>0.08em</td></tr><tr><td>--lh-body</td><td>1.55</td></tr></table>
+</div></div></html>

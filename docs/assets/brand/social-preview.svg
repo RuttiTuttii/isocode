@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <title>IsoCode</title>
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f4efe8"/><stop offset="1" stop-color="#ebe0d6"/></linearGradient></defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <g transform="translate(150 70) scale(.62)"><g transform="translate(-44 -6)">
+    <path fill="#bd9291" d="M672 228c40-2 62 26 44 68-62 142-134 304-206 462l-66-14c64-166 144-346 218-496 0 0 4-18 10-20z"/><path fill="#25211d" d="M628 218c42-4 64 24 46 68-66 146-142 316-214 474l-68-14c68-172 150-352 226-504 0 0 4-18 10-24z"/></g></g>
+  <text x="420" y="318" font-family="Iowan Old Style,Palatino Linotype,Palatino,Georgia,serif" font-size="150" letter-spacing="-8" fill="#25211d">isocode<tspan fill="#bd9291">/</tspan></text>
+  <text x="426" y="396" font-family="ui-sans-serif,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="34" fill="#6b625a">платформа оркестрации изолированных мультиагентных систем</text>
+  <text x="426" y="452" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="24" fill="#8a8077">git worktree · sandbox · reviewer · tauri</text>
+</svg>
