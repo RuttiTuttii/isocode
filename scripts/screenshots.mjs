@@ -71,13 +71,18 @@ const waitFor = async (selector, ms = 60000) => {
 const done = { done: true, root: ".", provider: "openai", model: "" };
 const only = process.env.ONLY ?? ""; // ONLY=typography redraws just the type specimen
 for (const theme of only ? [] : ["light", "dark"]) {
-  // first launch: welcome, then the model step with the stacked provider cards
+  // first launch: welcome, the machine check, the stacked provider cards
   await open(`${base}/#/`); await prefs(theme); await reload();
   await shot(`setup-welcome-${theme}`);
-  await click("Начать"); await sleep(600);
-  await click("Далее|Дальше|Создать конфигурацию"); await sleep(400);
-  for (let i = 0; i < 3; i++) { if (await run(`document.querySelector('.card h1, h1')?.textContent`) === "Модель") break; await click("Создать конфигурацию|Дальше"); await sleep(800); }
+  await click("Начать"); await sleep(2500);
+  await shot(`setup-system-${theme}`);
+  await click("Дальше"); await sleep(900);
+  await click("Создать конфигурацию"); await sleep(1200);
   await shot(`setup-model-${theme}`);
+
+  // a machine that cannot work: the full-screen critical error (browser mock: preflight=fail)
+  await open(`${base}/#/?preflight=fail`); await prefs(theme); await reload(); await sleep(1500);
+  await shot(`setup-critical-${theme}`);
 
   // the workspace playing back a recorded real run: delegations, terminals, diff, verdict
   await open(`${base}/#/?replay=offline`); await prefs(theme, done); await reload();
