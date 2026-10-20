@@ -5,11 +5,12 @@
   // the resting geometry is the finished drawing, reduced motion just shows it
   import type { StepId } from "../../lib/setup";
 
-  let { name }: { name: StepId } = $props();
+  let { name }: { name: StepId | "critical" } = $props();
 
-  type Stroke = { d: string; accent?: boolean };
+  // accent strokes take the brand colour, danger ones the error colour (the critical screen only)
+  type Stroke = { d: string; accent?: boolean; danger?: boolean };
 
-  const art: Record<StepId, Stroke[]> = {
+  const art: Record<StepId | "critical", Stroke[]> = {
     // a looping swash that lifts into the brand slash
     welcome: [
       { d: "M10 70 C38 72 58 34 92 34 C120 34 116 72 90 71 C64 70 86 30 134 38 C176 45 196 72 236 62 C258 56 268 46 276 38" },
@@ -42,6 +43,12 @@
       { d: "M14 44 C30 24 48 18 76 18 L242 18 C254 18 262 24 262 34 L262 66 C262 76 254 82 242 82 L78 82 C66 82 60 76 60 66 L60 30" },
       { d: "M150 68 L170 32", accent: true },
     ],
+    // a confident line that is cut short: the slash crosses it and only a loose end goes on
+    critical: [
+      { d: "M10 62 C44 60 66 38 98 40 C128 42 140 64 170 62 C180 61 186 58 190 55" },
+      { d: "M204 86 L240 12", accent: true, danger: true },
+      { d: "M258 58 C270 57 280 62 290 64" },
+    ],
     // a long sweeping check with a curl at the end
     done: [
       { d: "M40 50 C58 54 76 64 96 80 C136 46 196 20 278 14 C294 13 302 20 296 28 C290 36 278 30 284 22" },
@@ -54,7 +61,7 @@
 
 <svg class="ink" viewBox="0 0 320 96" aria-hidden="true" focusable="false">
   {#each art[name] as stroke, i (i)}
-    <g class:accent={stroke.accent} style="--n:{i}">
+    <g class:accent={stroke.accent} class:danger={stroke.danger} style="--n:{i}">
       {#each nib as k (k)}
         <path class="m-ink" d={stroke.d} pathLength="1" transform="translate({k * 0.85} {(stroke.accent ? k : -k) * 0.85})" />
       {/each}
@@ -65,6 +72,7 @@
 <style>
   .ink { display: block; width: 100%; max-width: 320px; height: auto; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: butt; stroke-linejoin: round; color: var(--text); }
   .accent { color: var(--mark-accent); }
+  .accent.danger { color: var(--danger); }
   /* strokes follow each other like a hand lifting and setting down the pen */
   path { animation-delay: calc(var(--n) * var(--dur-ink) * 0.7); }
 </style>
