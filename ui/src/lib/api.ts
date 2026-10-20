@@ -291,8 +291,11 @@ function asReport(payload: { ok: boolean; [k: string]: unknown }): PreflightRepo
   return isFailure(payload) ? payload : failure("preflight payload failed contract validation");
 }
 
-// browser preview of the screens that need a broken machine: #/?preflight=fail | integrity | offline | warn
+// browser preview of the screens that need a broken machine: #/?preflight=fail | integrity | offline | warn | cloud | recover
+// cloud: the IsoCode service answers (guest card unlocked); recover: git fails on the first call of a page load, then is fine
+let mockCalls = 0;
 function mockPreflight(scope: string): PreflightReport {
+  mockCalls += 1;
   const mode = new URLSearchParams(location.hash.split("?")[1] ?? "").get("preflight") ?? "";
   const ok = (id: string, title: string, detail: string) => ({ id, title, status: "ok" as const, detail, hint: "", blocking: false, ms: 5 });
   const checks: PreflightReport["checks"] = [
@@ -316,6 +319,8 @@ function mockPreflight(scope: string): PreflightReport {
     set("internet", { status: "warn", detail: "нет связи: ConnectError", hint: "Проверьте подключение, а в сети колледжа возможно нужен прокси (HTTPS_PROXY). Локальные модели работают и без сети." });
     set("clock", { status: "info", detail: "не проверялось без сети" });
   }
+  if (mode === "recover" && mockCalls === 1) set("git", { status: "fail", detail: "git не найден в PATH", hint: "Установите Git (git-scm.com) и нажмите «Проверить ещё раз».", blocking: true });
+  if (mode === "cloud") set("cloud", { status: "ok", detail: "доступен (120 мс)", hint: "", data: { url: "https://cloud.isocode.example/v1" } });
   if (mode === "warn") set("clock", { status: "warn", detail: "часы расходятся с сетевыми на 47 мин", hint: "Включите автоматическую установку времени: иначе возможны ошибки TLS и ключей." });
   const blocking = checks.filter((c) => c.status === "fail" && c.blocking).map((c) => c.id);
   return { ok: blocking.length === 0, blocking, failures: checks.filter((c) => c.status === "fail").length, warnings: checks.filter((c) => c.status === "warn").length, checks };

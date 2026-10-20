@@ -1,14 +1,38 @@
 <script lang="ts">
   // the app opens on setup until it has been completed once, then on the workspace. no landing page.
-  // #/setup re-runs the setup, #/design is the design-system reference and exists in dev builds only
+  // #/setup re-runs the setup, #/design is the design-system reference and exists in dev builds only.
+  // before any of that, the app checks the machine (offline, fast): if something blocks, nothing else opens.
+  // in a plain browser tab the guard only runs when the address asks for it (#/?preflight=fail and friends)
+  import CriticalError, { envelopeReport, isReport } from "./components/CriticalError.svelte";
   import DesignSystem from "./components/DesignSystem.svelte";
   import Onboarding from "./components/Onboarding.svelte";
   import Workspace from "./components/Workspace.svelte";
-  import { loadSetup } from "./lib/setup";
+  import AgentMark from "./components/ui/AgentMark.svelte";
+  import { runPreflight } from "./lib/api";
+  import { inTauri } from "./lib/env";
+  import { blockingChecks, loadSetup, type PreflightReport } from "./lib/setup";
   import "./lib/theme.svelte";
 
-  let route = $state(location.hash);
+  let hash = $state(location.hash);
+  // the query part only feeds browser previews, the route is what comes before it
+  const route = $derived(hash.split("?")[0]);
   let finished = $state(loadSetup().done);
+
+  const guarded = inTauri() || location.hash.includes("preflight=") || location.search.includes("preflight=");
+  let gate = $state<"checking" | "blocked" | "open">(guarded ? "checking" : "open");
+  let blocked = $state<PreflightReport | null>(null);
+
+  const startCheck = () => runPreflight(".", "system", true);
+
+  async function guard() {
+    const result = await startCheck();
+    const report = isReport(result) ? result : envelopeReport(result.error);
+    if (blockingChecks(report).length) {
+      blocked = report;
+      gate = "blocked";
+    } else gate = "open";
+  }
+  if (guarded) void guard();
 
   function finish() {
     finished = true;
@@ -18,12 +42,26 @@
   }
 </script>
 
-<svelte:window onhashchange={() => (route = location.hash)} />
+<svelte:window onhashchange={() => (hash = location.hash)} />
 
-{#if import.meta.env.DEV && route === "#/design"}
+{#if gate === "checking"}
+  <div class="boot" role="status">
+    <span class="sr-only">Проверяю систему…</span>
+    <span class="seal" aria-hidden="true"><AgentMark state="reading" size={40} /></span>
+  </div>
+{:else if gate === "blocked" && blocked}
+  <CriticalError fullscreen report={blocked} retry={startCheck} onresolved={() => (gate = "open")} />
+{:else if import.meta.env.DEV && route === "#/design"}
   <DesignSystem />
 {:else if route === "#/setup" || !finished}
   <Onboarding onfinish={finish} />
 {:else}
   <Workspace />
 {/if}
+
+<style>
+  /* the offline check takes a blink; the mark only shows up if it takes longer than that */
+  .boot { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; background: var(--bg); }
+  .seal { display: grid; animation: m-fade var(--dur-slow) var(--ease-out) both; animation-delay: var(--dur-slow); }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
