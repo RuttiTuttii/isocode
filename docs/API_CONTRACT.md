@@ -15,7 +15,7 @@
 
 `harness init --root R --json [--force]`
 
-- **ok:** `{"ok": true, "config": "<path>", "db": "<path>", "tables": 9}`
+- **ok:** `{"ok": true, "config": "<path>", "db": "<path>", "tables": 13}`
 
 ---
 
@@ -24,7 +24,8 @@
 `harness doctor --root R --json`
 
 - **ok:** `{"ok": true, "config": "<path>", "db": "<path>",
-  "providers": [{"name": "local-ollama", "alive": false}], "runtime": "docker|null"}`
+  "providers": [{"name": "local-ollama", "alive": false}], "runtime": "docker|null", "sandbox": {"active": "docker|wasi|null", "docker": "docker|null", "wasi": false},
+  "vm": {"os": "macos", "arch": "x86_64", "accelerators": ["hvf", "tcg"], "best": "hvf", "speed": "fast", "qemu": null, "hints": []}}`
 - **`ok` mirrors process exit:** any down provider or no isolation at all flips `ok` to false,
   details stay in the payload.
 - **additive:** `"sandbox": {"active": "docker|podman|wasi|null", "docker": "docker|null", "wasi": true}`.
@@ -138,3 +139,10 @@
 2. new fields are additive. renames bump `contract_version`.
 3. UI mocks payloads from this file until the backend lands `--json`; mocks live in
    `ui/src/mocks/` and must match these schemas exactly.
+
+### `harness memory search <query> [--task ID] [--limit N] --json`
+- ok: `{"ok": true, "hits": [{"id": 1, "task_id": "...", "role": "assistant", "agent_role": "WORKER", "snippet": "...[match]...", "created_at": "..."}]}`
+
+### `harness sandbox probe [--home DIR] --json`
+- ok: `{"ok": true, ...}` with the same object as `vm` in `doctor` (`os`, `arch`, `guest_arch`, `accelerators`, `best`, `speed`, `qemu`, `ram_bytes`, `disk_free_bytes`, `can_exec_from_home`, `hints`).
+- Needs no admin; only writes and deletes a temp file under `~/.harness` to test that binaries can run there.

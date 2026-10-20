@@ -64,7 +64,7 @@ def test_init_json(tmp_path: Path, capsys):
     code, payload, _ = _run_json(capsys, ["init", "--root", str(repo), "--json"])
     assert code == 0
     assert payload == {"ok": True, "config": payload["config"], "db": payload["db"], "tables": payload["tables"]}
-    assert payload["tables"] == 11
+    assert payload["tables"] == 13
     assert Path(payload["config"]).is_file()
     assert Path(payload["db"]).is_file()
 
@@ -73,11 +73,12 @@ def test_doctor_json(tmp_path: Path, capsys):
     # payload mirrors the contract keys, ok mirrors the process exit
     repo = _harness_repo(tmp_path, capsys)
     code, payload, _ = _run_json(capsys, ["doctor", "--root", str(repo), "--json"])
-    assert {"ok", "config", "db", "providers", "runtime"} <= set(payload)  # new fields are additive
+    assert {"ok", "config", "db", "providers", "runtime", "vm"} <= set(payload)  # new fields are additive
     assert set(payload["sandbox"]) == {"active", "docker", "wasi"}
     assert payload["providers"][0]["name"] == "local-ollama"
     assert isinstance(payload["providers"][0]["alive"], bool)
     assert payload["runtime"] is None or isinstance(payload["runtime"], str)
+    assert payload["vm"]["best"] in {"kvm", "hvf", "whpx", "tcg"}
     assert code == (0 if payload["ok"] else 1)
 
 

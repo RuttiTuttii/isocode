@@ -6,7 +6,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-BackendName = Literal["auto", "docker", "wasi", "local"]
+BackendName = Literal["auto", "docker", "wasi", "local", "vm"]
 
 
 class SandboxSpec(BaseModel):
@@ -46,4 +46,17 @@ class SandboxRunner(Protocol):
 
     def exec(self, cmd: list[str] | str, timeout_s: float = 120.0) -> ExecResult:
         # run one command inside the sandbox, never on the bare host shell
+        ...
+
+
+class SnapshotCapable(SandboxRunner, Protocol):
+    # optional extension: backends that can freeze and roll back guest state (vm today)
+    supports_snapshots: bool
+
+    def snapshot(self, name: str) -> str:
+        # returns an opaque handle, name is the stable key for restore
+        ...
+
+    def restore(self, name: str) -> None:
+        # roll the guest back, raises KeyError for an unknown name
         ...

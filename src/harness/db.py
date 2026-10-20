@@ -56,4 +56,9 @@ def table_names(db_path: str | Path) -> list[str]:
         rows = conn.execute(
             "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name"
         ).fetchall()
-    return [row["name"] for row in rows]
+    # fts5 shadow tables and sqlite_sequence are implementation noise, hide them from callers
+    return [
+        row["name"]
+        for row in rows
+        if not row["name"].startswith("messages_fts_") and row["name"] != "sqlite_sequence"
+    ]

@@ -1,0 +1,58 @@
+name: guest-image
+on:
+  push:
+    tags: ["image-v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: install build tools
+        run: sudo apt-get update && sudo apt-get install -y mmdebstrap e2fsprogs qemu-utils xz-utils uidmap
+      - name: allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: build image
+        run: images/build.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: dist/images/${{ matrix.arch }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: flatten assets and merge manifest
+        run: |
+          python3 - <<'PY'
+          import json, shutil
+          from pathlib import Path
+          out = Path("dist/release")
+          out.mkdir(parents=True)
+          images = []
+          for part in sorted(Path("dist").glob("image-*/manifest.part.json")):
+              data = json.loads(part.read_text())
+              for f in data["files"]:
+                  f["asset"] = f"{data['arch']}-{f['name']}"
+                  shutil.copy(part.parent / f["name"], out / f["asset"])
+              images.append(data)
+          (out / "manifest.json").write_text(json.dumps({"version": "${{ github.ref_name }}", "images": images}, indent=2))
+          PY
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/release/*

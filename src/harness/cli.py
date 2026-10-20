@@ -20,6 +20,7 @@ from harness.db import init_db, table_names
 from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus, GitError
 from harness.gitbus.store import fetch_task, list_events, mark_in_sandbox, mark_ready
+from harness.memory import backfill_clarifications, search_messages
 from harness.jsonout import ProviderStatus, WorkerCommit, emit, emit_fail, emit_ok, fail, is_json, json_parser, tell
 from harness.pr.cli import register_pr_commands
 from harness.pr.manifest import build_manifest, write_manifest
@@ -27,6 +28,8 @@ from harness.pr.store import create_or_update_pr, fetch_pr, set_verdict
 from harness.providers.gateway import build_gateway
 from harness.reviewer.cli import register_review_commands
 from harness.reviewer.engine import ReviewerEngine, default_hub
+from harness.sandbox.install import InstallError, install_image
+from harness.sandbox.probe import probe_machine
 from harness.sandbox.runner import build_runner, detect_runtime, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
 
@@ -156,6 +159,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     active = runtime or ("wasi" if wasi else None)
     if wasi:
         tell(args, "runtime ok: built-in wasm sandbox (python only)")
+    vm = probe_machine()
+    tell(args, f"vm: best accelerator {vm.best} ({vm.speed})")
+    for hint in vm.hints:
+        tell(args, f"vm hint: {hint}")
     ok = not failed and active is not None
     if is_json(args):
         emit(
@@ -166,6 +173,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "providers": [entry.model_dump() for entry in providers],
                 "runtime": runtime,
                 "sandbox": {"active": active, "docker": runtime, "wasi": wasi},
+                "vm": probe_machine().model_dump(),
             }
         )
     return 0 if ok else 1
@@ -189,6 +197,53 @@ def _cmd_events(args: argparse.Namespace) -> int:
     for event in events:
         node = f" [{event['node_id']}]" if event.get("node_id") else ""
         tell(args, f"{event['created_at']} {event['event_type']}{node} {event['payload']}")
+    return 0
+
+
+def _cmd_sandbox_probe(args: argparse.Namespace) -> int:
+    """Report which VM accelerators this machine offers, no admin and no side effects."""
+    result = probe_machine(Path(args.home).expanduser() if args.home else None)
+    if is_json(args):
+        emit_ok(result.model_dump())
+        return 0
+    tell(args, f"{result.os}/{result.arch}: best accelerator {result.best} ({result.speed})")
+    tell(args, f"available: {', '.join(result.accelerators)}")
+    tell(args, f"qemu: {result.qemu or 'not found (will be downloaded on first use)'}")
+    for hint in result.hints:
+        tell(args, f"hint: {hint}")
+    return 0
+
+
+def _cmd_sandbox_install(args: argparse.Namespace) -> int:
+    """Download or unpack the guest image into the user dir; accepts a manifest url or an offline bundle."""
+    try:
+        target = install_image(
+            args.source, Path(args.home).expanduser() if args.home else None, args.arch or None,
+            progress=None if is_json(args) else lambda name, done, total: tell(args, f"{name}: {done}/{total or '?'}"),
+        )
+    except (InstallError, OSError, ValueError) as exc:
+        return fail(args, f"install failed: {exc}", 1)
+    if is_json(args):
+        emit_ok({"image_dir": str(target)})
+    else:
+        tell(args, f"image installed: {target}")
+    return 0
+
+
+def _cmd_memory_search(args: argparse.Namespace) -> int:
+    """Full-text search over stored dialog turns, imports old interviews first."""
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    db_path = Path(args.db) if args.db else root / config.database.path
+    init_db(db_path)
+    backfill_clarifications(db_path)
+    hits = [hit.model_dump() for hit in search_messages(db_path, args.query, task_id=args.task, limit=args.limit)]
+    if is_json(args):
+        emit_ok({"hits": hits})
+        return 0
+    for hit in hits:
+        tell(args, f"#{hit['id']} {hit['created_at']} {hit['agent_role']}/{hit['role']}: {hit['snippet']}")
     return 0
 
 
@@ -889,6 +944,17 @@ def build_parser() -> argparse.ArgumentParser:
     events_p.add_argument("--limit", type=int, default=100, help="maximum events")
     events_p.set_defaults(func=_cmd_events)
 
+    memory_p = sub.add_parser("memory", help="dialog index")
+    memory_sub = memory_p.add_subparsers(dest="memory_cmd", required=True)
+    search_p = memory_sub.add_parser("search", help="full-text search over past dialog turns", parents=[jp])
+    search_p.add_argument("query")
+    search_p.add_argument("--task", default=None, help="limit to one task id")
+    search_p.add_argument("--limit", type=int, default=20)
+    search_p.add_argument("--root", default=".", help="project root")
+    search_p.add_argument("--config", default=None, help="config path override")
+    search_p.add_argument("--db", default=None, help="db path override")
+    search_p.set_defaults(func=_cmd_memory_search)
+
     pre_p = sub.add_parser("preflight", help="check this machine before the first task", parents=[jp])
     pre_p.add_argument("--root", default=".", help="project root")
     pre_p.add_argument("--config", default=None, help="config path override")
@@ -985,10 +1051,20 @@ def build_parser() -> argparse.ArgumentParser:
     exec_p.add_argument("--db", default=None, help="db path override")
     exec_p.add_argument("--task", default="", help="task id (uses its worktree)")
     exec_p.add_argument("--path", default="", help="direct workdir when no task given")
-    exec_p.add_argument("--backend", default="", help="auto, docker, wasi or local")
+    exec_p.add_argument("--backend", default="", help="auto, docker, wasi, local or vm")
     exec_p.add_argument("--timeout", type=float, default=120.0, help="exec timeout seconds")
     exec_p.add_argument("cmd", nargs=argparse.REMAINDER, help="command after --")
     exec_p.set_defaults(func=_cmd_sandbox_exec)
+
+    probe_p = sandbox_sub.add_parser("probe", help="detect VM accelerators and limits", parents=[jp])
+    probe_p.add_argument("--home", default="", help="harness home, default ~/.harness")
+    probe_p.set_defaults(func=_cmd_sandbox_probe)
+
+    install_p = sandbox_sub.add_parser("install", help="install the vm guest image from a manifest url or bundle", parents=[jp])
+    install_p.add_argument("--source", required=True, help="manifest.json url, file or bundle directory")
+    install_p.add_argument("--arch", default="", help="x86_64 or aarch64, default: this machine")
+    install_p.add_argument("--home", default="", help="harness home, default ~/.harness")
+    install_p.set_defaults(func=_cmd_sandbox_install)
 
     sstat = sandbox_sub.add_parser("status", help="which isolation runs commands", parents=[jp])
     sstat.add_argument("--root", default=".", help="repo root")
@@ -1022,7 +1098,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--task", required=True, help="task id")
     run_p.add_argument("--provider", default="", help="provider name from config")
     run_p.add_argument("--model", default="default", help="model id for patches")
-    run_p.add_argument("--backend", default="", help="auto, docker, wasi or local")
+    run_p.add_argument("--backend", default="", help="auto, docker, wasi, local or vm")
     run_p.add_argument("--offline", action="store_true", help="template stubs, no llm")
     run_p.add_argument("--max-attempts", default=3, help="self-heal retries per node")
     run_p.set_defaults(func=_cmd_worker_run)
@@ -1034,7 +1110,7 @@ def build_parser() -> argparse.ArgumentParser:
     fix_p.add_argument("--task", required=True, help="task id")
     fix_p.add_argument("--provider", default="", help="provider name from config")
     fix_p.add_argument("--model", default="default", help="model id for patches")
-    fix_p.add_argument("--backend", default="", help="auto, docker, wasi or local")
+    fix_p.add_argument("--backend", default="", help="auto, docker, wasi, local or vm")
     fix_p.add_argument("--offline", action="store_true", help="refuse, fix needs an llm")
     fix_p.add_argument("--offline-llm", action="store_true", help="rules-only re-review, no llm audit")
     fix_p.add_argument("--max-attempts", default=3, help="self-heal retries per round")

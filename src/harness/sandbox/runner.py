@@ -50,6 +50,9 @@ def resolve_backend(preference: str) -> str:
         return "wasi"
     if preference == "local":
         return "local"
+    if preference == "vm":
+        # assets are checked in VmSandbox.start with precise messages
+        return "vm"
     runtime = detect_runtime()
     if runtime:
         return runtime
@@ -212,6 +215,10 @@ def build_runner(
     resolved = resolve_backend(backend)
     if resolved == "local":
         return LocalSandbox(workdir)
+    if resolved == "vm":
+        from harness.sandbox.vm import VmSandbox
+
+        return VmSandbox(workdir, network=network)
     if resolved == "wasi":
         from harness.sandbox.wasi import WasiSandbox
 
