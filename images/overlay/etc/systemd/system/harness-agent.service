@@ -1,0 +1,12 @@
+[Unit]
+Description=harness guest exec agent
+After=network.target
+
+[Service]
+Environment=HARNESS_WORKSPACE=/workspace
+ExecStartPre=/bin/mkdir -p /workspace
+ExecStart=/usr/bin/python3 /usr/local/lib/harness/guest_agent.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

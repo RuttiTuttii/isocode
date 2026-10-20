@@ -27,6 +27,7 @@ from harness.pr.store import create_or_update_pr, fetch_pr, set_verdict
 from harness.providers.gateway import build_gateway
 from harness.reviewer.cli import register_review_commands
 from harness.reviewer.engine import ReviewerEngine, default_hub
+from harness.sandbox.install import InstallError, install_image
 from harness.sandbox.probe import probe_machine
 from harness.sandbox.runner import build_runner, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
@@ -202,6 +203,22 @@ def _cmd_sandbox_probe(args: argparse.Namespace) -> int:
     tell(args, f"qemu: {result.qemu or 'not found (will be downloaded on first use)'}")
     for hint in result.hints:
         tell(args, f"hint: {hint}")
+    return 0
+
+
+def _cmd_sandbox_install(args: argparse.Namespace) -> int:
+    """Download or unpack the guest image into the user dir; accepts a manifest url or an offline bundle."""
+    try:
+        target = install_image(
+            args.source, Path(args.home).expanduser() if args.home else None, args.arch or None,
+            progress=None if is_json(args) else lambda name, done, total: tell(args, f"{name}: {done}/{total or '?'}"),
+        )
+    except (InstallError, OSError, ValueError) as exc:
+        return fail(args, f"install failed: {exc}", 1)
+    if is_json(args):
+        emit_ok({"image_dir": str(target)})
+    else:
+        tell(args, f"image installed: {target}")
     return 0
 
 
@@ -769,6 +786,12 @@ def build_parser() -> argparse.ArgumentParser:
     probe_p = sandbox_sub.add_parser("probe", help="detect VM accelerators and limits", parents=[jp])
     probe_p.add_argument("--home", default="", help="harness home, default ~/.harness")
     probe_p.set_defaults(func=_cmd_sandbox_probe)
+
+    install_p = sandbox_sub.add_parser("install", help="install the vm guest image from a manifest url or bundle", parents=[jp])
+    install_p.add_argument("--source", required=True, help="manifest.json url, file or bundle directory")
+    install_p.add_argument("--arch", default="", help="x86_64 or aarch64, default: this machine")
+    install_p.add_argument("--home", default="", help="harness home, default ~/.harness")
+    install_p.set_defaults(func=_cmd_sandbox_install)
 
     worker_p = sub.add_parser("worker", help="autonomous task graph execution")
     worker_sub = worker_p.add_subparsers(dest="worker_cmd", required=True)
