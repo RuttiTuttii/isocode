@@ -13,7 +13,7 @@
 
 `harness init --root R --json [--force]`
 
-- ok: `{"ok": true, "config": "<path>", "db": "<path>", "tables": 9}`
+- ok: `{"ok": true, "config": "<path>", "db": "<path>", "tables": 13}`
 
 ## doctor
 
@@ -93,3 +93,6 @@
 2. New fields are additive. Renames bump `contract_version`.
 3. UI mocks payloads from this file until the backend lands `--json`; mocks live in
    `ui/src/mocks/` and must match these schemas exactly.
+
+### `harness memory search <query> [--task ID] [--limit N] --json`
+- ok: `{"ok": true, "hits": [{"id": 1, "task_id": "...", "role": "assistant", "agent_role": "WORKER", "snippet": "...[match]...", "created_at": "..."}]}`

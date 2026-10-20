@@ -64,7 +64,7 @@ def test_init_json(tmp_path: Path, capsys):
     code, payload, _ = _run_json(capsys, ["init", "--root", str(repo), "--json"])
     assert code == 0
     assert payload == {"ok": True, "config": payload["config"], "db": payload["db"], "tables": payload["tables"]}
-    assert payload["tables"] == 11
+    assert payload["tables"] == 13
     assert Path(payload["config"]).is_file()
     assert Path(payload["db"]).is_file()
 

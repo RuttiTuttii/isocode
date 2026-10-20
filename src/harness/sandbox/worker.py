@@ -60,6 +60,8 @@ class WorkerLoop:
     model: str = "default"
     offline: bool = False
     max_attempts: int = 3
+    memory_db: str | Path | None = None  # set by run_all, dialog turns land here
+    memory_task: str | None = None
     _snapshot_paths: set[str] = None  # type: ignore[assignment]
     _snapshot_hashes: dict[str, str] = None  # type: ignore[assignment]
 
@@ -111,6 +113,17 @@ class WorkerLoop:
                 continue
         return "\n".join(chunks) or "(no readable project files)"
 
+    def _remember(self, role: str, content: str) -> None:
+        # best effort: losing a memory row must never fail a worker node
+        if not self.memory_db:
+            return
+        try:
+            from harness.memory import record_message
+
+            record_message(self.memory_db, role, content, task_id=self.memory_task, agent_role="WORKER")
+        except Exception:  # noqa: BLE001
+            pass
+
     def _offline_plan(self, node: TaskNode) -> WorkerPlan:
         # deterministic stub under .harness, never touches user source files
         rel = f".harness/worker/{node.id}.md"
@@ -142,6 +155,8 @@ class WorkerLoop:
             self.provider_name,
             ChatRequest(messages=messages, model=self.model, max_tokens=2048, temperature=0.2),
         )
+        self._remember("user", prompt)
+        self._remember("assistant", resp.text)
         return parse_plan_json(resp.text, node)
 
     def _plan(self, node: TaskNode, spec: str, last_error: str) -> WorkerPlan:
@@ -275,6 +290,7 @@ class WorkerLoop:
         # sequential over the graph, DONE nodes skipped so reruns resume cleanly
         from harness.gitbus.store import done_nodes, mark_node_done, record_event, record_run
 
+        self.memory_db, self.memory_task = db_path, task_id
         done = done_nodes(db_path, task_id)
         nodes = self._ordered_nodes(nodes)
         outcomes: list[WorkerOutcome] = []

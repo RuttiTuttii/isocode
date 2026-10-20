@@ -19,6 +19,7 @@ from harness.db import init_db, table_names
 from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus, GitError
 from harness.gitbus.store import fetch_task, list_events, mark_in_sandbox, mark_ready
+from harness.memory import backfill_clarifications, search_messages
 from harness.jsonout import ProviderStatus, WorkerCommit, emit, emit_fail, emit_ok, fail, is_json, json_parser, tell
 from harness.pr.cli import register_pr_commands
 from harness.pr.manifest import build_manifest, write_manifest
@@ -181,6 +182,23 @@ def _cmd_events(args: argparse.Namespace) -> int:
     for event in events:
         node = f" [{event['node_id']}]" if event.get("node_id") else ""
         tell(args, f"{event['created_at']} {event['event_type']}{node} {event['payload']}")
+    return 0
+
+
+def _cmd_memory_search(args: argparse.Namespace) -> int:
+    """Full-text search over stored dialog turns, imports old interviews first."""
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    db_path = Path(args.db) if args.db else root / config.database.path
+    init_db(db_path)
+    backfill_clarifications(db_path)
+    hits = [hit.model_dump() for hit in search_messages(db_path, args.query, task_id=args.task, limit=args.limit)]
+    if is_json(args):
+        emit_ok({"hits": hits})
+        return 0
+    for hit in hits:
+        tell(args, f"#{hit['id']} {hit['created_at']} {hit['agent_role']}/{hit['role']}: {hit['snippet']}")
     return 0
 
 
@@ -653,6 +671,17 @@ def build_parser() -> argparse.ArgumentParser:
     events_p.add_argument("--task", required=True, help="task id")
     events_p.add_argument("--limit", type=int, default=100, help="maximum events")
     events_p.set_defaults(func=_cmd_events)
+
+    memory_p = sub.add_parser("memory", help="dialog index")
+    memory_sub = memory_p.add_subparsers(dest="memory_cmd", required=True)
+    search_p = memory_sub.add_parser("search", help="full-text search over past dialog turns", parents=[jp])
+    search_p.add_argument("query")
+    search_p.add_argument("--task", default=None, help="limit to one task id")
+    search_p.add_argument("--limit", type=int, default=20)
+    search_p.add_argument("--root", default=".", help="project root")
+    search_p.add_argument("--config", default=None, help="config path override")
+    search_p.add_argument("--db", default=None, help="db path override")
+    search_p.set_defaults(func=_cmd_memory_search)
 
     task_p = sub.add_parser("task", help="inspect a task snapshot")
     task_sub = task_p.add_subparsers(dest="task_cmd", required=True)

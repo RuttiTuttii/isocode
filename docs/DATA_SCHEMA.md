@@ -232,3 +232,11 @@ LEFT JOIN pull_requests pr ON pr.task_id = t.id
 LEFT JOIN agent_runs ar ON ar.task_id = t.id
 GROUP BY p.id, p.name;
 ```
+
+## Память диалогов (`messages`, `messages_fts`)
+
+- `messages` — append-only лог реплик (`system`/`user`/`assistant`/`tool`) с привязкой к `task_id`, `agent_role`, `tool_name`.
+  Перед записью текст проходит `harness.memory.redact` (ключи, токены, `password=`), как и `execution_events`.
+- `messages_fts` — внешний FTS5-индекс по `content` и `tool_name` (триггеры `messages_ai`/`messages_ad`, токенайзер `unicode61`, кириллица работает).
+  Только SQLite; при переходе на Postgres заменить на `tsvector`.
+- Поиск: `harness memory search "<запрос>" [--task ID] --json`. Старые интервью из `clarification_questions` импортируются при первом поиске.
