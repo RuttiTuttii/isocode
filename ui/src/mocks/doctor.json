@@ -2,6 +2,16 @@
   "ok": true,
   "config": "/home/demo/projects/demo/config.yaml",
   "db": "/home/demo/projects/demo/.harness/harness.db",
-  "providers": [{ "name": "local-ollama", "alive": false }],
-  "runtime": null
+  "providers": [
+    {
+      "name": "local-ollama",
+      "alive": false
+    }
+  ],
+  "runtime": null,
+  "sandbox": {
+    "active": "wasi",
+    "docker": null,
+    "wasi": true
+  }
 }

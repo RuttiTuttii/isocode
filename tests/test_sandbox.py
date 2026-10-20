@@ -64,3 +64,8 @@ def test_docker_absent_or_skipped(tmp_path: Path):
     runner = build_runner("docker", tmp_path)
     assert runner.name == "docker"
     _ = os.environ.get("PATH")
+
+
+def test_local_env_never_writes_bytecode(tmp_path: Path):
+    # test runs inside the worktree must not leave __pycache__ behind as "undeclared changes"
+    assert LocalSandbox(tmp_path)._scrubbed_env()["PYTHONDONTWRITEBYTECODE"] == "1"

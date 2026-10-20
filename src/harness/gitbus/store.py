@@ -92,6 +92,27 @@ def list_events(db_path: str | Path, task_id: str, limit: int = 100) -> list[dic
     return events
 
 
+def events_after(db_path: str | Path, task_id: str, after_rowid: int = 0, limit: int = 500) -> list[dict]:
+    """Rows newer than a cursor, oldest first; the stream tails the timeline with this."""
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT rowid AS rowid, id, task_id, node_id, event_type, payload_json, created_at "
+            "FROM execution_events WHERE task_id=? AND rowid>? ORDER BY rowid LIMIT ?",
+            (task_id, int(after_rowid), max(1, int(limit))),
+        ).fetchall()
+    events: list[dict] = []
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+        item = dict(row)
+        item.pop("payload_json", None)
+        item["payload"] = payload if isinstance(payload, dict) else {}
+        events.append(item)
+    return events
+
+
 def done_nodes(db_path: str | Path, task_id: str) -> dict[str, str]:
     # node_id -> sha for finished nodes, drives resume on reruns
     with connect(db_path) as conn:

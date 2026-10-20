@@ -12,6 +12,8 @@ export interface DoctorOk {
   db: string;
   providers: ProviderStatus[];
   runtime: string | null;
+  // which isolation runs commands: a container runtime, or the built-in WebAssembly sandbox (python only)
+  sandbox?: { active: string | null; docker: string | null; wasi: boolean };
 }
 
 export interface InitOk {

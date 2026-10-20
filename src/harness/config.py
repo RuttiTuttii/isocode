@@ -14,22 +14,71 @@ from pydantic import BaseModel, Field, field_validator
 _ENV_PATTERN = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
-def _expand_env(value: str) -> str:
-    # unknown vars become empty string so we fail loudly later, not here
+SECRETS_FILE = ".harness/secrets.env"
+
+
+def secrets_path(root: str | Path) -> Path:
+    # keys the desktop app saved live here, next to the db, gitignored with the rest of .harness/
+    return Path(root) / SECRETS_FILE
+
+
+def read_secrets(root: str | Path) -> dict[str, str]:
+    # plain KEY=value lines, comments and blanks ignored, a missing file is just "no secrets"
+    path = secrets_path(root)
+    found: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return found
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        found[key.strip()] = value.strip()
+    return found
+
+
+def write_secret(root: str | Path, name: str, value: str) -> Path:
+    # owner-only file, replaces an existing entry of the same name
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise ValueError(f"bad secret name: {name!r}")
+    if "\n" in value or "\r" in value:
+        raise ValueError("secret must be a single line")
+    path = secrets_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entries = read_secrets(root)
+    entries[name] = value
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write("# written by harness, owner-only, never commit\n")
+        for key, val in entries.items():
+            handle.write(f"{key}={val}\n")
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+    return path
+
+
+def _expand_env(value: str, extra: dict[str, str] | None = None) -> str:
+    # real environment wins over the secrets file; unknown vars become "" so we fail loudly later, not here
     def _repl(match: re.Match[str]) -> str:
-        return os.environ.get(match.group(1), "")
+        name = match.group(1)
+        if name in os.environ:
+            return os.environ[name]
+        return (extra or {}).get(name, "")
 
     return _ENV_PATTERN.sub(_repl, value)
 
 
-def _expand_env_in_obj(obj: object) -> object:
+def _expand_env_in_obj(obj: object, extra: dict[str, str] | None = None) -> object:
     # walk the whole parsed yaml tree and expand strings only
     if isinstance(obj, str):
-        return _expand_env(obj)
+        return _expand_env(obj, extra)
     if isinstance(obj, list):
-        return [_expand_env_in_obj(item) for item in obj]
+        return [_expand_env_in_obj(item, extra) for item in obj]
     if isinstance(obj, dict):
-        return {key: _expand_env_in_obj(val) for key, val in obj.items()}
+        return {key: _expand_env_in_obj(val, extra) for key, val in obj.items()}
     return obj
 
 
@@ -41,6 +90,8 @@ class ProviderConfig(BaseModel):
     api_key: str = ""
     max_concurrency: int = Field(default=3, gt=0, le=32)
     is_active: bool = True
+    # model used when a command is run with the placeholder --model default
+    default_model: str = ""
 
     @field_validator("base_url")
     @classmethod
@@ -68,10 +119,19 @@ class DatabaseConfig(BaseModel):
 
 class SandboxConfig(BaseModel):
     # auto requires Docker/Podman; local is an explicit development-only choice
-    backend: Literal["auto", "docker", "local", "vm"] = "auto"
-    image: str = "python:3.12-slim"
+    backend: Literal["auto", "docker", "wasi", "local", "vm"] = "auto"
+    image: str = "isocode/sandbox:0.1"
+    # where `harness sandbox image pull` fetches manifest.json from; empty means build or load the image yourself
+    image_url: str = ""
+    # optional trust anchor: pin the tarball digest instead of trusting the manifest host
+    image_sha256: str = ""
     network: str = "none"
     worktrees_dir: str = ".harness/worktrees"
+
+
+class CloudConfig(BaseModel):
+    # the IsoCode service for guest quota and accounts; empty means "not configured", self-hosted needs none of it
+    url: str = ""
 
 
 class McpConfig(BaseModel):
@@ -89,17 +149,29 @@ class HarnessConfig(BaseModel):
     database: DatabaseConfig = DatabaseConfig()
     sandbox: SandboxConfig = SandboxConfig()
     mcp: McpConfig = McpConfig()
+    cloud: CloudConfig = CloudConfig()
 
     def active_providers(self) -> list[ProviderConfig]:
         # only talk to providers the user switched on
         return [p for p in self.providers if p.is_active]
 
 
+def resolve_model(config: HarnessConfig, provider_name: str, requested: str = "default") -> str:
+    # an explicit --model wins; the placeholder falls back to the provider's saved default model
+    if requested and requested != "default":
+        return requested
+    for provider in config.providers:
+        if provider.name == provider_name and provider.default_model:
+            return provider.default_model
+    return requested or "default"
+
+
 def load_config(path: str | Path) -> HarnessConfig:
     # read yaml, expand env placeholders, then validate strictly
     raw = Path(path).read_text(encoding="utf-8")
     data = yaml.safe_load(raw) or {}
-    data = _expand_env_in_obj(data)
+    # config.yaml sits in the project root, the secrets file in its .harness/
+    data = _expand_env_in_obj(data, read_secrets(Path(path).resolve().parent))
     return HarnessConfig.model_validate(data)
 
 

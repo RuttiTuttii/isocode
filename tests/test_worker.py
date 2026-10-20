@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -255,3 +256,113 @@ def test_task_graph_rejects_cycles(tmp_path: Path):
             "spec",
             db,
         )
+
+
+def _worktree_under_harness(tmp_path: Path):
+    # real layout: <root>/.harness/worktrees/<id>, so ".harness" sits in the absolute path of every file
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    bus = GitBus(repo)
+    bus.create_branch("task/abc-demo", "main")
+    tree = bus.worktree_add(repo / ".harness" / "worktrees" / "abc", "task/abc-demo")
+    subprocess.run(["git", "config", "user.email", "t@t.t"], cwd=tree, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=tree, check=True)
+    return bus, tree
+
+
+def test_file_tree_and_snapshot_work_inside_harness_worktree(tmp_path: Path):
+    bus, tree = _worktree_under_harness(tmp_path)
+    (tree / "src").mkdir()
+    (tree / "src" / "app.py").write_text("print(1)\n", encoding="utf-8")
+    (tree / ".harness").mkdir()
+    (tree / ".harness" / "state.txt").write_text("secret\n", encoding="utf-8")
+    loop = WorkerLoop(sandbox=None, gitbus=bus, worktree=tree, offline=True)  # type: ignore[arg-type]
+    listing = loop._file_tree()
+    assert "README.md" in listing and "src/app.py" in listing
+    assert "state.txt" not in listing
+    snapshot = loop._workspace_snapshot()
+    assert "--- README.md ---" in snapshot and "print(1)" in snapshot
+    assert "secret" not in snapshot
+    assert {"README.md", "src/app.py"} <= loop._snapshot_paths
+
+
+class _ScriptedGateway:
+    def __init__(self, plans):
+        self.plans = [json.dumps(p) for p in plans]
+
+    def chat(self, provider, request):
+        from harness.providers.base import ChatResponse
+
+        return ChatResponse(text=self.plans.pop(0), model="m", prompt_tokens=1, completion_tokens=1)
+
+
+def _plan(path, commands, content="x\n", read=()):
+    return {"read_files": list(read), "files": [{"path": path, "content": content}], "commands": commands, "commit_subject": "s"}
+
+
+def test_failed_attempt_is_rolled_back_before_retry(tmp_path: Path):
+    # attempt 1 writes a.txt then fails verification; without rollback attempt 2 would hit
+    # "refusing to change unread file: a.txt", with rollback it starts from a clean HEAD
+    bus, tree = _worktree_under_harness(tmp_path)
+    (tree / ".harness").mkdir(exist_ok=True)
+    (tree / ".harness" / "keep.txt").write_text("state\n", encoding="utf-8")
+    gateway = _ScriptedGateway([_plan("a.txt", ["false"]), _plan("a.txt", ["test -f a.txt"], "fixed\n")])
+    loop = WorkerLoop(sandbox=LocalSandbox(tree), gitbus=bus, worktree=tree, gateway=gateway, provider_name="p", max_attempts=2)
+    sha = loop.run_node(TaskNode(id="t1", title="x"), "abc", "spec")
+    assert len(sha) == 40
+    assert (tree / "a.txt").read_text(encoding="utf-8") == "fixed\n"
+    assert (tree / ".harness" / "keep.txt").read_text(encoding="utf-8") == "state\n"
+
+
+def test_stray_files_from_failed_attempt_are_removed(tmp_path: Path):
+    # attempt 1 leaves stray.txt behind via its verify command and edits a tracked file;
+    # attempt 2 must not be blamed with unexpected_changes for either
+    bus, tree = _worktree_under_harness(tmp_path)
+    gateway = _ScriptedGateway(
+        [
+            _plan("README.md", ["touch stray.txt && false"], "changed\n", read=["README.md"]),
+            _plan("b.txt", ["true"]),
+        ]
+    )
+    loop = WorkerLoop(sandbox=LocalSandbox(tree), gitbus=bus, worktree=tree, gateway=gateway, provider_name="p", max_attempts=2)
+    loop.run_node(TaskNode(id="t1", title="x"), "abc", "spec")
+    assert not (tree / "stray.txt").exists()
+    assert (tree / "README.md").read_text(encoding="utf-8") == "hi\n"
+    assert bus.status_short(tree) == ""
+
+
+def test_fix_review_rolls_back_failed_attempt(tmp_path: Path):
+    # attempt 1 writes a.txt and fails verification; attempt 2 writes the same path, which is only
+    # legal because the failed attempt was rolled back (otherwise: "refusing to change unread file")
+    import json as _json
+
+    from harness.providers.base import ChatResponse
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    bus = GitBus(repo)
+    bus.create_branch("task/fix-demo", "main")
+    tree = tmp_path / "tree"
+    bus.worktree_add(tree, "task/fix-demo")
+    subprocess.run(["git", "config", "user.email", "t@t.t"], cwd=tree, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=tree, check=True)
+
+    def plan(command: str) -> str:
+        return _json.dumps({"files": [{"path": "a.txt", "content": "x\n"}], "commands": [command], "commit_subject": "fix: a"})
+
+    class Scripted:
+        def __init__(self, replies):
+            self.replies = list(replies)
+
+        def chat(self, provider, request):
+            return ChatResponse(text=self.replies.pop(0), model="m")
+
+    loop = WorkerLoop(
+        sandbox=LocalSandbox(tree), gitbus=bus, worktree=tree,
+        gateway=Scripted([plan("false"), plan("test -f a.txt")]), provider_name="p", model="m", max_attempts=2,
+    )
+    sha = loop.fix_review("tid", "spec", ["add a.txt"], "diff")
+    assert len(sha) == 40
+    assert (tree / "a.txt").is_file()

@@ -90,6 +90,8 @@ export interface RepairBlock {
   id: string;
   kind: "repair";
   reason: string;
+  // machine kind from the core (invalid_json, policy, verify, provider, undeclared_changes), titles differ per kind
+  cause?: string;
   detail: string;
   attempt: number;
   max: number;

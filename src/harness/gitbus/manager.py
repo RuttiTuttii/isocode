@@ -13,14 +13,6 @@ class GitError(RuntimeError):
         self.argv = argv or []
 
 
-def _git_hash(path: Path) -> str:
-    # blob hash of a working file, matches rev-parse <branch>:<path> when identical
-    import hashlib
-
-    header = f"blob {path.stat().st_size}\0".encode()
-    return hashlib.sha1(header + path.read_bytes()).hexdigest()
-
-
 class GitBus:
     # thin wrapper over the git cli, one method per bus operation
     def __init__(self, root: str | Path):
@@ -130,14 +122,23 @@ class GitBus:
                 blob = self._run("rev-parse", f"{branch}:{rel}", cwd=path).strip()
             except GitError:
                 continue
-            if _git_hash(root / rel) == blob:
+            # let git hash it: its filters (autocrlf) make a CRLF working copy match the LF blob on Windows
+            if self._run("hash-object", "--", rel, cwd=path).strip() == blob:
                 (root / rel).unlink()
                 removed.append(rel)
         return removed
 
     def status_short(self, path: str | Path) -> str:
-        # porcelain v1, empty string means clean tree
-        return self._run("status", "--short", cwd=path).strip()
+        # porcelain v1, empty string means clean tree; only the tail is stripped, the first line
+        # may start with a space (" M file") and callers slice fixed columns
+        return self._run("status", "--short", cwd=path).rstrip()
+
+    def reset_worktree(self, path: str | Path, keep: tuple[str, ...] = (".harness",)) -> None:
+        # drop uncommitted edits and untracked files back to HEAD, harness state under `keep` is left alone
+        excludes = [f":(exclude){k}" for k in keep]
+        self._run("reset", "-q", "HEAD", "--", ".", *excludes, cwd=path)
+        self._run("checkout", "HEAD", "--", ".", *excludes, cwd=path)
+        self._run("clean", "-fdq", *[a for k in keep for a in ("-e", k)], cwd=path)
 
     def add_all(self, path: str | Path) -> None:
         # stage everything including deletions, worker owns the whole tree

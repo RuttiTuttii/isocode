@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 150" width="520" height="150">
+  <title>isocode/</title>
+  <style>
+    .w { font: 400 120px "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif; letter-spacing: -6px; fill: #25211d; }
+    .s { fill: #bd9291; }
+    @media (prefers-color-scheme: dark) { .w { fill: #ece5dc; } }
+  </style>
+  <text class="w" x="6" y="112">isocode<tspan class="s">/</tspan></text>
+</svg>

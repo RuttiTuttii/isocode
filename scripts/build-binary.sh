@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
-# reproducible sidecar binary for the tauri shell, run from repo root.
-# needs: .venv with pyinstaller (pip install pyinstaller)
+# kept for muscle memory: the real build is scripts/build_sidecar.py (works on Windows too)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-.venv/bin/pyinstaller --noconfirm --onefile --name harness \
-  --paths src \
-  --add-data sql/schema.sql:sql \
-  --add-data config.example.yaml:. \
-  src/harness/__main__.py
-ls -la dist/harness
+exec "${PYTHON:-.venv/bin/python}" scripts/build_sidecar.py "$@"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sqlite3
 import subprocess
@@ -14,7 +15,7 @@ from harness.clarifier.repository import create_task, finish_task, load_history,
 from harness.clarifier.spec import write_spec_files
 from harness.clarifier.tui import ask_one, confirm_spec
 from harness.clarifier.types import ConversationTurn
-from harness.config import HarnessConfig, default_config_path, load_config
+from harness.config import HarnessConfig, default_config_path, load_config, read_secrets, resolve_model, write_secret
 from harness.db import init_db, table_names
 from harness.gitbus.commits import build_commit_message
 from harness.gitbus.manager import GitBus, GitError
@@ -29,7 +30,7 @@ from harness.reviewer.cli import register_review_commands
 from harness.reviewer.engine import ReviewerEngine, default_hub
 from harness.sandbox.install import InstallError, install_image
 from harness.sandbox.probe import probe_machine
-from harness.sandbox.runner import build_runner, resolve_backend
+from harness.sandbox.runner import build_runner, detect_runtime, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
 
 
@@ -133,7 +134,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     except sqlite3.Error as exc:
         return fail(args, f"db broken: {exc}", 1)
 
-    gateway = build_gateway(config)
+    gateway = build_gateway(config, args.root)
     results = gateway.ping_all()
     providers = [ProviderStatus(name=name, alive=bool(alive)) for name, alive in results.items()]
     failed = any(not entry.alive for entry in providers)
@@ -152,11 +153,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             tell(args, f"runtime broken: {exc}")
     else:
         tell(args, "runtime missing: install docker or podman for sandbox week")
+    from harness.sandbox.wasi import wasi_available
+
+    wasi = wasi_available()
+    active = runtime or ("wasi" if wasi else None)
+    if wasi:
+        tell(args, "runtime ok: built-in wasm sandbox (python only)")
     vm = probe_machine()
     tell(args, f"vm: best accelerator {vm.best} ({vm.speed})")
     for hint in vm.hints:
         tell(args, f"vm hint: {hint}")
-    ok = not failed and runtime is not None
+    ok = not failed and active is not None
     if is_json(args):
         emit(
             {
@@ -165,6 +172,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "db": str(db_path),
                 "providers": [entry.model_dump() for entry in providers],
                 "runtime": runtime,
+                "sandbox": {"active": active, "docker": runtime, "wasi": wasi},
                 "vm": probe_machine().model_dump(),
             }
         )
@@ -239,6 +247,159 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_stream(args: argparse.Namespace) -> int:
+    """Print the task timeline as ui events (docs/UI_EVENTS.md), NDJSON under --json."""
+    from harness import stream
+
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    db_path = Path(args.db) if args.db else root / config.database.path
+    init_db(db_path)
+    try:
+        fetch_task(db_path, args.task)
+    except KeyError as exc:
+        return fail(args, str(exc.args[0]), 2)
+
+    def emit_line(event: dict) -> None:
+        if is_json(args):
+            # one object per line, flushed so the desktop sees it while the worker runs
+            print(json.dumps(event, ensure_ascii=False), flush=True)
+        else:
+            print(f"{event['seq']:>3} {event['type']} " + " ".join(
+                f"{k}={v}" for k, v in event.items() if k not in {"v", "seq", "ts", "type"} and v not in (None, "", [])
+            )[:160], flush=True)
+
+    try:
+        stream.follow(
+            db_path,
+            args.task,
+            emit_line,
+            only_new=bool(args.new),
+            tail=bool(args.follow),
+            timeout_s=float(args.timeout),
+        )
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+def _config_file(args: argparse.Namespace) -> Path:
+    return Path(args.config) if args.config else default_config_path(args.root)
+
+
+def _read_raw_config(path: Path) -> dict:
+    # raw yaml, placeholders untouched: what we write back must not contain expanded secrets
+    import yaml
+
+    if not path.is_file():
+        return {}
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def _cmd_provider_add(args: argparse.Namespace) -> int:
+    """Save a provider; the key comes from stdin (never argv) into the owner-only secrets file."""
+    import yaml
+
+    root = Path(args.root).resolve()
+    path = _config_file(args)
+    key = ""
+    if args.key_stdin:
+        key = sys.stdin.readline().strip()
+        if not key:
+            return fail(args, "--key-stdin given but stdin was empty", 2)
+    env_name = args.key_env or "".join(c if c.isalnum() else "_" for c in args.name).upper() + "_API_KEY"
+    try:
+        if key:
+            write_secret(root, env_name, key)
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    data = _read_raw_config(path)
+    providers = [p for p in data.get("providers", []) if isinstance(p, dict) and p.get("name") != args.name]
+    entry = {
+        "name": args.name,
+        "base_url": args.base_url,
+        "protocol_type": args.protocol,
+        "api_key": "{env:" + env_name + "}" if (key or args.key_env) else "",
+        "max_concurrency": int(args.max_concurrency),
+        "is_active": True,
+        "default_model": args.model,
+    }
+    if not args.keep_others:
+        # the desktop wizard configures exactly one provider; extras stay switched off, not deleted
+        for other in providers:
+            other["is_active"] = False
+    providers.append(entry)
+    data["providers"] = providers
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    try:
+        load_config(path)
+    except Exception as exc:  # validation failure: say so, the file is already written but visibly wrong
+        return fail(args, f"provider saved but config is invalid: {exc}", 1)
+    tell(args, f"provider {args.name} saved to {path}" + (f", key in {SECRETS_HINT}" if key else ""))
+    if is_json(args):
+        emit_ok({"provider": args.name, "config": str(path), "key_saved": bool(key), "key_env": env_name})
+    return 0
+
+
+SECRETS_HINT = ".harness/secrets.env"
+
+
+def _cmd_provider_list(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    path = _config_file(args)
+    config = load_config(path) if path.is_file() else HarnessConfig()
+    stored = read_secrets(root)
+    rows = [
+        {
+            "name": p.name,
+            "base_url": p.base_url,
+            "protocol_type": p.protocol_type,
+            "is_active": p.is_active,
+            "default_model": p.default_model,
+            "max_concurrency": p.max_concurrency,
+            "has_key": bool(p.api_key),
+            "key_in_file": any(name in stored for name in _env_names(path, p.name)),
+        }
+        for p in config.providers
+    ]
+    for row in rows:
+        tell(args, f"{row['name']}: {row['base_url']} ({row['protocol_type']}) model={row['default_model'] or '-'} key={'yes' if row['has_key'] else 'no'}")
+    if is_json(args):
+        emit_ok({"providers": rows})  # keys themselves never leave the core
+    return 0
+
+
+def _env_names(path: Path, provider: str) -> list[str]:
+    import re
+
+    for entry in _read_raw_config(path).get("providers", []):
+        if isinstance(entry, dict) and entry.get("name") == provider:
+            return re.findall(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}", str(entry.get("api_key", "")))
+    return []
+
+
+def _cmd_preflight(args: argparse.Namespace) -> int:
+    """Check the machine before the first task: platform, git, disk, files, sandbox, network, clock."""
+    from harness.preflight import run_preflight, summarize
+
+    rows = run_preflight(
+        Path(args.root).resolve(),
+        Path(args.config) if args.config else None,
+        offline=bool(args.offline),
+        timeout_s=float(args.timeout),
+        scope=args.scope,
+    )
+    report = summarize(rows)
+    marks = {"ok": "ok  ", "info": "info", "warn": "warn", "fail": "FAIL"}
+    for row in rows:
+        tell(args, f"{marks.get(row.status, row.status)} {row.title}: {row.detail}" + (f"  -> {row.hint}" if row.hint and row.status in ("warn", "fail") else ""))
+    if is_json(args):
+        emit({k: v for k, v in report.items()})
+    return 0 if report["ok"] else 1
+
+
 def _cmd_task_show(args: argparse.Namespace) -> int:
     """Return the small public task snapshot used by the desktop board."""
     root = Path(args.root).resolve()
@@ -300,12 +461,12 @@ def _cmd_clarify(args: argparse.Namespace) -> int:
             args.offline = True
         else:
             provider_name = provider_name or active[0].name
-            gateway = build_gateway(config)
+            gateway = build_gateway(config, args.root)
 
     engine = ClarifierEngine(
         gateway=gateway,  # type: ignore[arg-type]
         provider_name=provider_name,
-        model=args.model,
+        model=resolve_model(config, provider_name, args.model),
         max_steps=max_steps,
         offline=bool(args.offline),
     )
@@ -480,7 +641,9 @@ def _cmd_gitbus_remove(args: argparse.Namespace) -> int:
 def _cmd_sandbox_exec(args: argparse.Namespace) -> int:
     # one-shot command inside the sandbox, backend from config unless overridden
     root = Path(args.root).resolve()
-    config = load_config(Path(args.config) if args.config else default_config_path(args.root))
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    # a one-off command needs no initialized project, defaults are enough
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
     db_path = _db_for(root, args, config)
     if args.task:
         try:
@@ -525,6 +688,78 @@ def _cmd_sandbox_exec(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def _sandbox_image_context(args: argparse.Namespace):
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    # images are only for container runtimes; the built-in sandbox needs none
+    return config.sandbox, detect_runtime() or None
+
+
+def _cmd_sandbox_status(args: argparse.Namespace) -> int:
+    """Which isolation will run commands, and why (docker, built-in wasm, or none)."""
+    from harness.sandbox.wasi import SUPPORTED, find_assets, wasi_available
+
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    docker = detect_runtime() or None
+    wasi = wasi_available()
+    try:
+        active: str | None = resolve_backend(args.backend or config.sandbox.backend)
+    except RuntimeError:
+        active = None
+    note = {
+        "docker": f"container runtime {active}",
+        "podman": f"container runtime {active}",
+        "wasi": "built-in WebAssembly sandbox: python and pytest, no network",
+        "local": "no isolation (explicitly chosen)",
+    }.get(active or "", "nothing available: install Docker/Podman or add the built-in sandbox files")
+    tell(args, f"sandbox: {active or 'none'}: {note}")
+    if is_json(args):
+        emit_ok(
+            {
+                "active": active,
+                "configured": config.sandbox.backend,
+                "docker": docker,
+                "wasi": wasi,
+                "wasi_assets": str(find_assets()) if wasi else None,
+                "wasi_commands": list(SUPPORTED),
+                "note": note,
+            }
+        )
+    return 0 if active else 1
+
+
+def _cmd_sandbox_image_status(args: argparse.Namespace) -> int:
+    from harness.sandbox.image import host_arch, image_present
+
+    sandbox, runtime = _sandbox_image_context(args)
+    present = image_present(runtime, sandbox.image) if runtime else None
+    tell(args, f"image {sandbox.image}: " + ("present" if present else "missing" if runtime else "no container runtime"))
+    if is_json(args):
+        emit_ok({"image": sandbox.image, "present": present, "runtime": runtime, "arch": host_arch(), "image_url": sandbox.image_url})
+    return 0 if present else 1
+
+
+def _cmd_sandbox_image_pull(args: argparse.Namespace) -> int:
+    from harness.sandbox.image import ImageError, pull_image
+
+    sandbox, runtime = _sandbox_image_context(args)
+    if runtime is None:
+        return fail(args, "no docker/podman runtime to load the image into", 2)
+    url = args.url or sandbox.image_url
+    if not url:
+        return fail(args, "no image url: pass --url or set sandbox.image_url in config.yaml", 2)
+    try:
+        info = pull_image(url, runtime, pinned_sha256=args.sha256 or sandbox.image_sha256)
+    except ImageError as exc:
+        return fail(args, str(exc), 1)
+    tell(args, f"loaded {info['name']}:{info['tag']} ({info['arch']}, {info['bytes'] // 1024} KiB)")
+    if is_json(args):
+        emit_ok(info)
+    return 0
+
+
 def _cmd_worker_run(args: argparse.Namespace) -> int:
     # walk the task graph, verify each node in the sandbox, commit atomically
     root = Path(args.root).resolve()
@@ -557,7 +792,7 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
         active = config.active_providers()
         if active:
             provider_name = provider_name or active[0].name
-            gateway = build_gateway(config)
+            gateway = build_gateway(config, root)
         else:
             tell(args, "no active providers, worker falls back to offline stubs")
             args.offline = True
@@ -568,7 +803,7 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
         worktree=worktree,
         gateway=gateway,  # type: ignore[arg-type]
         provider_name=provider_name,
-        model=args.model,
+        model=resolve_model(config, provider_name, args.model),
         offline=bool(args.offline),
         max_attempts=int(args.max_attempts),
     )
@@ -632,7 +867,7 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
     if not active:
         return fail(args, "no active providers for the fix loop", 1)
     provider_name = provider_name or active[0].name
-    gateway = build_gateway(config)
+    gateway = build_gateway(config, root)
     backend = args.backend or config.sandbox.backend
     try:
         resolved = resolve_backend(backend)
@@ -641,10 +876,10 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
     runner = build_runner(resolved, worktree, image=config.sandbox.image, network=config.sandbox.network)
     loop = WorkerLoop(
         sandbox=runner, gitbus=bus, worktree=worktree, gateway=gateway,  # type: ignore[arg-type]
-        provider_name=provider_name, model=args.model,
+        provider_name=provider_name, model=resolve_model(config, provider_name, args.model),
         offline=False, max_attempts=int(args.max_attempts),
     )
-    engine = ReviewerEngine(hub=default_hub(), gateway=gateway, provider_name=provider_name, model=args.model)
+    engine = ReviewerEngine(hub=default_hub(), gateway=gateway, provider_name=provider_name, model=resolve_model(config, provider_name, args.model))
     shas: list[str] = []
     verdict = "CHANGES_REQUESTED"
     max_rounds = int(args.max_rounds)
@@ -720,6 +955,44 @@ def build_parser() -> argparse.ArgumentParser:
     search_p.add_argument("--db", default=None, help="db path override")
     search_p.set_defaults(func=_cmd_memory_search)
 
+    pre_p = sub.add_parser("preflight", help="check this machine before the first task", parents=[jp])
+    pre_p.add_argument("--root", default=".", help="project root")
+    pre_p.add_argument("--config", default=None, help="config path override")
+    pre_p.add_argument("--scope", default="all", choices=["all", "system", "project"], help="system: the machine only, before a project exists")
+    pre_p.add_argument("--offline", action="store_true", help="skip every network probe")
+    pre_p.add_argument("--timeout", default=4.0, help="seconds per network probe")
+    pre_p.set_defaults(func=_cmd_preflight)
+
+    stream_p = sub.add_parser("stream", help="task timeline as ui events (ndjson under --json)", parents=[jp])
+    stream_p.add_argument("--root", default=".", help="project root")
+    stream_p.add_argument("--config", default=None, help="config path override")
+    stream_p.add_argument("--db", default=None, help="db path override")
+    stream_p.add_argument("--task", required=True, help="task id")
+    stream_p.add_argument("--follow", action="store_true", help="keep tailing until the next turn_finished")
+    stream_p.add_argument("--new", action="store_true", help="skip history, only events recorded from now on")
+    stream_p.add_argument("--timeout", default=3600, help="follow gives up after this many seconds")
+    stream_p.set_defaults(func=_cmd_stream)
+
+    provider_p = sub.add_parser("provider", help="model providers saved in config.yaml")
+    provider_sub = provider_p.add_subparsers(dest="provider_cmd", required=True)
+    padd = provider_sub.add_parser("add", help="save a provider, key via --key-stdin", parents=[jp])
+    padd.add_argument("--root", default=".", help="project root")
+    padd.add_argument("--config", default=None, help="config path override")
+    padd.add_argument("--name", required=True, help="provider id")
+    padd.add_argument("--base-url", required=True, help="endpoint root, e.g. https://host (no /v1)")
+    padd.add_argument("--protocol", default="openai", choices=["openai", "anthropic", "ollama"])
+    padd.add_argument("--model", default="", help="default model id")
+    padd.add_argument("--key-env", default="", help="env var name that holds the key (default NAME_API_KEY)")
+    padd.add_argument("--key-stdin", action="store_true", help="read the key from the first stdin line")
+    padd.add_argument("--max-concurrency", type=int, default=3, choices=range(1, 33), metavar="1-32",
+                      help="parallel requests this provider tolerates, shared by all harness processes")
+    padd.add_argument("--keep-others", action="store_true", help="do not switch other providers off")
+    padd.set_defaults(func=_cmd_provider_add)
+    plist = provider_sub.add_parser("list", help="providers without their keys", parents=[jp])
+    plist.add_argument("--root", default=".", help="project root")
+    plist.add_argument("--config", default=None, help="config path override")
+    plist.set_defaults(func=_cmd_provider_list)
+
     task_p = sub.add_parser("task", help="inspect a task snapshot")
     task_sub = task_p.add_subparsers(dest="task_cmd", required=True)
     task_show_p = task_sub.add_parser("show", help="show public task state", parents=[jp])
@@ -778,7 +1051,7 @@ def build_parser() -> argparse.ArgumentParser:
     exec_p.add_argument("--db", default=None, help="db path override")
     exec_p.add_argument("--task", default="", help="task id (uses its worktree)")
     exec_p.add_argument("--path", default="", help="direct workdir when no task given")
-    exec_p.add_argument("--backend", default="", help="auto, docker, local or vm")
+    exec_p.add_argument("--backend", default="", help="auto, docker, wasi, local or vm")
     exec_p.add_argument("--timeout", type=float, default=120.0, help="exec timeout seconds")
     exec_p.add_argument("cmd", nargs=argparse.REMAINDER, help="command after --")
     exec_p.set_defaults(func=_cmd_sandbox_exec)
@@ -793,6 +1066,29 @@ def build_parser() -> argparse.ArgumentParser:
     install_p.add_argument("--home", default="", help="harness home, default ~/.harness")
     install_p.set_defaults(func=_cmd_sandbox_install)
 
+    sstat = sandbox_sub.add_parser("status", help="which isolation runs commands", parents=[jp])
+    sstat.add_argument("--root", default=".", help="repo root")
+    sstat.add_argument("--config", default=None, help="config path override")
+    sstat.add_argument("--db", default=None, help="unused, flag symmetry")
+    sstat.add_argument("--backend", default="", help="auto, docker, wasi or local")
+    sstat.set_defaults(func=_cmd_sandbox_status)
+
+    image_p = sandbox_sub.add_parser("image", help="sandbox image: status and pull")
+    image_sub = image_p.add_subparsers(dest="image_cmd", required=True)
+    for name, handler, helptext in (
+        ("status", _cmd_sandbox_image_status, "is the configured image loaded"),
+        ("pull", _cmd_sandbox_image_pull, "download, verify and load the image"),
+    ):
+        one = image_sub.add_parser(name, help=helptext, parents=[jp])
+        one.add_argument("--root", default=".", help="repo root")
+        one.add_argument("--config", default=None, help="config path override")
+        one.add_argument("--db", default=None, help="unused, kept for flag symmetry")
+        one.add_argument("--backend", default="", help="auto or docker")
+        if name == "pull":
+            one.add_argument("--url", default="", help="manifest url, defaults to sandbox.image_url")
+            one.add_argument("--sha256", default="", help="pin the tarball digest")
+        one.set_defaults(func=handler)
+
     worker_p = sub.add_parser("worker", help="autonomous task graph execution")
     worker_sub = worker_p.add_subparsers(dest="worker_cmd", required=True)
     run_p = worker_sub.add_parser("run", help="execute all nodes with verify + commit", parents=[jp])
@@ -802,7 +1098,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--task", required=True, help="task id")
     run_p.add_argument("--provider", default="", help="provider name from config")
     run_p.add_argument("--model", default="default", help="model id for patches")
-    run_p.add_argument("--backend", default="", help="auto, docker, local or vm")
+    run_p.add_argument("--backend", default="", help="auto, docker, wasi, local or vm")
     run_p.add_argument("--offline", action="store_true", help="template stubs, no llm")
     run_p.add_argument("--max-attempts", default=3, help="self-heal retries per node")
     run_p.set_defaults(func=_cmd_worker_run)
@@ -814,7 +1110,7 @@ def build_parser() -> argparse.ArgumentParser:
     fix_p.add_argument("--task", required=True, help="task id")
     fix_p.add_argument("--provider", default="", help="provider name from config")
     fix_p.add_argument("--model", default="default", help="model id for patches")
-    fix_p.add_argument("--backend", default="", help="auto, docker, local or vm")
+    fix_p.add_argument("--backend", default="", help="auto, docker, wasi, local or vm")
     fix_p.add_argument("--offline", action="store_true", help="refuse, fix needs an llm")
     fix_p.add_argument("--offline-llm", action="store_true", help="rules-only re-review, no llm audit")
     fix_p.add_argument("--max-attempts", default=3, help="self-heal retries per round")
@@ -828,6 +1124,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     # single exit point so tests can call me without subprocess
+    for stream in (sys.stdout, sys.stderr, sys.stdin):
+        # json carries cyrillic; a Windows pipe would otherwise use the ANSI code page and fail on it
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8")
+            except (OSError, ValueError):
+                pass
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))

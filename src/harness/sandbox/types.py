@@ -6,13 +6,13 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-BackendName = Literal["auto", "docker", "local", "vm"]
+BackendName = Literal["auto", "docker", "wasi", "local", "vm"]
 
 
 class SandboxSpec(BaseModel):
     # how to run untrusted commands, image only matters for docker
     backend: BackendName = "auto"
-    image: str = "python:3.12-slim"
+    image: str = "isocode/sandbox:0.1"
     network: str = "none"
     timeout_s: float = Field(default=120.0, gt=0, le=3600)
 

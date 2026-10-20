@@ -34,7 +34,10 @@ database:
 # isolated execution; auto requires docker/podman, local is development-only
 sandbox:
   backend: "auto"
-  image: "python:3.12-slim"
+  image: "isocode/sandbox:0.1"
+  # fetch the image: `harness sandbox image pull` (manifest + tarball over https, sha256 checked)
+  image_url: "https://fragmentzal.store/isocode/sandbox/manifest.json"
+  image_sha256: ""
   network: "none"
   worktrees_dir: ".harness/worktrees"
 

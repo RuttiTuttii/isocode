@@ -12,6 +12,8 @@
   --dur-slow: 420ms;
   --dur-slower: 700ms;
   --stagger: 45ms;
+  /* one pen stroke of calligraphy, drawn with stroke-dashoffset (see .m-ink) */
+  --dur-ink: 1100ms;
 
   /* easings */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -39,6 +41,7 @@
     --dur-base: 1ms;
     --dur-slow: 1ms;
     --dur-slower: 1ms;
+    --dur-ink: 1ms;
     --stagger: 0ms;
     --rise: 0px;
     --slide: 0px;
@@ -50,6 +53,7 @@
   --dur-base: 1ms;
   --dur-slow: 1ms;
   --dur-slower: 1ms;
+  --dur-ink: 1ms;
   --stagger: 0ms;
   --rise: 0px;
   --slide: 0px;
@@ -70,6 +74,8 @@
 /* demo only: slides a 16px marker across a container-type:inline-size track */
 @keyframes m-travel { from { transform: translateX(0); } to { transform: translateX(calc(100cqw - 22px)); } }
 @keyframes m-draw { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+/* svg pen stroke: the path needs pathLength="1", the resting pose is the finished stroke */
+@keyframes m-ink { from { stroke-dashoffset: 1; } }
 
 /* entrance utilities. add one class, optionally --i for stagger position */
 .m-fade { animation: m-fade var(--dur-base) var(--ease-standard) both; }
@@ -106,6 +112,7 @@
 .m-caret::after { content: ""; display: inline-block; width: 0.5ch; height: 1.05em; margin-left: 2px; vertical-align: text-bottom; background: var(--accent-strong); animation: m-blink 1s steps(1) infinite; }
 .m-spin { animation: m-spin 0.9s linear infinite; }
 .m-draw { transform-origin: left center; animation: m-draw var(--dur-slower) var(--ease-out) both; }
+.m-ink { stroke-dasharray: 1 1; animation: m-ink var(--dur-ink) var(--ease-in-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
 
 /* streaming tokens: each new chunk fades in rather than snapping */
 .m-token { animation: m-fade var(--dur-base) var(--ease-standard) both; }
