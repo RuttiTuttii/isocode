@@ -20,7 +20,7 @@
 `harness doctor --root R --json`
 
 - ok: `{"ok": true, "config": "<path>", "db": "<path>",
-  "providers": [{"name": "local-ollama", "alive": false}], "runtime": "docker|null"}`
+  "providers": [{"name": "local-ollama", "alive": false}], "runtime": "docker|null", "vm": {"os": "macos", "arch": "x86_64", "accelerators": ["hvf", "tcg"], "best": "hvf", "speed": "fast", "qemu": null, "hints": []}}`
 - `ok` mirrors process exit: any down provider or missing runtime flips `ok` to false,
   details stay in the payload.
 
@@ -96,3 +96,7 @@
 
 ### `harness memory search <query> [--task ID] [--limit N] --json`
 - ok: `{"ok": true, "hits": [{"id": 1, "task_id": "...", "role": "assistant", "agent_role": "WORKER", "snippet": "...[match]...", "created_at": "..."}]}`
+
+### `harness sandbox probe [--home DIR] --json`
+- ok: `{"ok": true, ...}` with the same object as `vm` in `doctor` (`os`, `arch`, `guest_arch`, `accelerators`, `best`, `speed`, `qemu`, `ram_bytes`, `disk_free_bytes`, `can_exec_from_home`, `hints`).
+- Needs no admin; only writes and deletes a temp file under `~/.harness` to test that binaries can run there.
