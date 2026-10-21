@@ -136,8 +136,8 @@ export function dayFraction(q: GuestQuota): number {
 }
 
 const nf = new Intl.NumberFormat("ru-RU");
-// the grouping space of ru-RU is a narrow no-break space already; normalise the odd variants so it stays one glyph
-export const formatTokens = (n: number): string => nf.format(Math.max(0, Math.round(n))).replace(/[   ]/g, " ");
+// ru-RU groups with a no-break space (U+00A0); other ICU builds use a narrow one, normalise so the number never wraps or shifts
+export const formatTokens = (n: number): string => nf.format(Math.max(0, Math.round(n))).replace(/[\u00a0\u202f ]/g, "\u00a0");
 
 export interface ResetIn {
   // local wall clock of the next portion, "03:00"

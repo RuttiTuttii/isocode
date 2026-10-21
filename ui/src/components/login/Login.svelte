@@ -169,10 +169,10 @@
   .enter { animation: m-rise var(--dur-slow) var(--ease-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
 
   /* shared with the cards below: buttons, links, pills, icons (same language as the setup screens) */
-  .login :global(p), .login :global(h2) { margin: 0; }
-  .login :global(.ico) { width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  .login :global(.spin) { width: 1rem; height: 1rem; flex: none; }
-  .login :global(.spin circle) { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 22 60; }
+  :global(.login :where(p, h2)) { margin: 0; }
+  :global(.login :where(.ico)) { width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  :global(.login :where(.spin)) { width: 1rem; height: 1rem; flex: none; }
+  :global(.login :where(.spin) circle) { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 22 60; }
   .login :global(.kbd) { display: inline-flex; align-items: center; justify-content: center; min-width: 1.5em; height: 1.5em; padding: 0 var(--space-1); font: 500 var(--fs-2xs) / 1 var(--font-sans); color: var(--text-muted); background: var(--surface); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: var(--radius-xs); }
   .login :global(.btn) { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text); font: 500 var(--fs-sm) / 1 var(--font-sans); white-space: nowrap; cursor: pointer; }
   .login :global(.btn:hover:not(:disabled)) { border-color: var(--text-faint); }

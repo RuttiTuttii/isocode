@@ -83,8 +83,8 @@ test("the day bar is drawn against the daily norm, or against the remainder if t
   assert.equal(dayFraction(quota({ day_remaining: null })), 0);
 });
 
-test("numbers use a narrow no-break space between thousands", () => {
-  assert.equal(formatTokens(250000), "250\u202f000");
+test("numbers use a no-break space between thousands", () => {
+  assert.equal(formatTokens(250000), "250\u00a0000");
   assert.equal(formatTokens(-5), "0");
 });
 
