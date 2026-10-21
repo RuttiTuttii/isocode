@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from harness.clarifier.engine import ClarifierEngine
@@ -466,6 +467,98 @@ def _cmd_preflight(args: argparse.Namespace) -> int:
     if is_json(args):
         emit({k: v for k, v in report.items()})
     return 0 if report["ok"] else 1
+
+
+def _git_service_url(args: argparse.Namespace) -> str:
+    from harness import gitprovision
+
+    if getattr(args, "url", None):
+        return args.url
+    config_path = Path(args.config) if getattr(args, "config", None) else default_config_path(getattr(args, "root", "."))
+    try:
+        config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    except Exception:  # a broken config must not stop the download of the tool that fixes the machine
+        config = HarnessConfig()
+    return config.cloud.url or gitprovision.DEFAULT_SERVICE_URL
+
+
+def _cmd_git_status(args: argparse.Namespace) -> int:
+    """Where git comes from, its version and the identity commits would use."""
+    from harness import gitident, gitprovision
+
+    found = gitprovision.find_git()
+    data: dict = {"found": found is not None, "source": found.source if found else "none", "path": found.path if found else "",
+                  "version": "", "supported": gitprovision.is_supported(), "identity": {"name": "", "email": "", "set": False}}
+    if found:
+        data["version"] = gitprovision.git_version(found.path)
+        try:
+            ident = gitident.show(None)
+            data["identity"] = {"name": ident["name"], "email": ident["email"], "set": ident["set"]}
+        except gitident.IdentityError:
+            pass
+    if is_json(args):
+        emit_ok(data)
+    else:
+        print(f"git: {data['path'] or 'не найден'} ({data['source']}) {data['version']}")
+    return 0
+
+
+def _cmd_git_install(args: argparse.Namespace) -> int:
+    """Fetch portable git from the gateway. Under --json: ndjson progress lines, then the usual envelope."""
+    from harness import gitprovision
+
+    last = {"t": 0.0, "stage": ""}
+
+    def progress(done: int, total: int, stage: str) -> None:
+        # throttled: a fast link would otherwise print thousands of lines; stage changes and the end always pass
+        now = time.monotonic()
+        if now - last["t"] < 0.1 and stage == last["stage"] and done < total:
+            return
+        last["t"], last["stage"] = now, stage
+        if is_json(args):
+            print(json.dumps({"event": "progress", "stage": stage, "done": done, "total": total}), flush=True)
+        else:
+            print(f"\r{stage}: {done // 1024} / {total // 1024} КБ", end="", flush=True, file=sys.stderr)
+
+    try:
+        exe = gitprovision.install(_git_service_url(args), progress)
+    except gitprovision.GitProvisionError as exc:
+        return fail(args, str(exc), 1)
+    gitprovision.activate_portable()
+    version = gitprovision.git_version(str(exe))
+    if is_json(args):
+        emit_ok({"path": str(exe), "version": version})
+    else:
+        print(f"\nустановлено: {exe} {version}")
+    return 0
+
+
+def _cmd_git_identity_set(args: argparse.Namespace) -> int:
+    from harness import gitident
+
+    try:
+        result = gitident.set_identity(args.name, args.email, args.scope, args.root if args.scope == "repo" else None)
+    except gitident.IdentityError as exc:
+        return fail(args, str(exc), 1)
+    if is_json(args):
+        emit_ok(result)
+    else:
+        print(f"сохранено: {result['name']} <{result['email']}>")
+    return 0
+
+
+def _cmd_git_identity_show(args: argparse.Namespace) -> int:
+    from harness import gitident
+
+    try:
+        result = gitident.show(args.root)
+    except gitident.IdentityError as exc:
+        return fail(args, str(exc), 1)
+    if is_json(args):
+        emit_ok(result)
+    else:
+        print(f"{result['name'] or '-'} <{result['email'] or '-'}>")
+    return 0
 
 
 def _cmd_task_show(args: argparse.Namespace) -> int:
@@ -1077,6 +1170,27 @@ def build_parser() -> argparse.ArgumentParser:
     gstatus.add_argument("--url", default="", help="service address override")
     gstatus.set_defaults(func=_cmd_guest_status)
 
+    git_p = sub.add_parser("git", help="git on this machine: status, portable install, commit identity")
+    git_sub = git_p.add_subparsers(dest="git_cmd", required=True)
+    gst = git_sub.add_parser("status", help="where git comes from, version, identity", parents=[jp])
+    gst.set_defaults(func=_cmd_git_status)
+    gin = git_sub.add_parser("install", help="download portable git into ~/.harness/git (no admin rights)", parents=[jp])
+    gin.add_argument("--url", default=None, help="gateway root override (default: cloud.url, then the built-in address)")
+    gin.add_argument("--root", default=".", help="project root, only to find config.yaml")
+    gin.add_argument("--config", default=None, help="config path override")
+    gin.set_defaults(func=_cmd_git_install)
+    gid = git_sub.add_parser("identity", help="user.name and user.email for commits")
+    gid_sub = gid.add_subparsers(dest="identity_cmd", required=True)
+    gset = gid_sub.add_parser("set", help="save name and e-mail", parents=[jp])
+    gset.add_argument("--name", required=True)
+    gset.add_argument("--email", required=True)
+    gset.add_argument("--scope", default="global", choices=["global", "repo"])
+    gset.add_argument("--root", default=None, help="repository folder, required for --scope repo")
+    gset.set_defaults(func=_cmd_git_identity_set)
+    gshow = gid_sub.add_parser("show", help="current identity", parents=[jp])
+    gshow.add_argument("--root", default=None, help="repository folder for the repo view")
+    gshow.set_defaults(func=_cmd_git_identity_show)
+
     task_p = sub.add_parser("task", help="inspect a task snapshot")
     task_sub = task_p.add_subparsers(dest="task_cmd", required=True)
     task_show_p = task_sub.add_parser("show", help="show public task state", parents=[jp])
@@ -1216,6 +1330,10 @@ def main(argv: list[str] | None = None) -> int:
                 reconfigure(encoding="utf-8")
             except (OSError, ValueError):
                 pass
+    # no system git: the portable one (if installed) joins PATH, so every subprocess call below finds it
+    from harness import gitprovision
+
+    gitprovision.activate_portable()
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))

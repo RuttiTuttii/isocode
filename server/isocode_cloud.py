@@ -296,6 +296,8 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "isocode-cloud"
+        # a client that goes silent (a dropped relay hop) must not hold a thread and a half-written upload forever
+        timeout = 120
 
         def log_message(self, *_args: object) -> None:  # replaced by structured log()
             pass

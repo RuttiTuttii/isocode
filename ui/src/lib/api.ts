@@ -8,6 +8,7 @@ import { inTauri } from "./env";
 import { sidecarCommand } from "./sidecar";
 import type { PreflightReport } from "./setup";
 import { parseGuestEnvelope, type GuestQuota, type GuestResult } from "./guest";
+import { LineSplitter, parseGitLine, type GitProgress } from "./gitfix";
 import doctorFixture from "../mocks/doctor.json";
 import initFixture from "../mocks/init.json";
 
@@ -295,6 +296,9 @@ function asReport(payload: { ok: boolean; [k: string]: unknown }): PreflightRepo
 // browser preview of the screens that need a broken machine: #/?preflight=fail | integrity | offline | warn | cloud | recover
 // cloud: the IsoCode service answers (guest card unlocked); recover: git fails on the first call of a page load, then is fine
 let mockCalls = 0;
+// what the browser preview remembers about git between preflight calls: installed, and the saved name
+let mockGitInstalled = false;
+let mockIdentity = { name: "", email: "" };
 function mockPreflight(scope: string): PreflightReport {
   mockCalls += 1;
   const mode = new URLSearchParams(location.hash.split("?")[1] ?? "").get("preflight") ?? "";
@@ -315,6 +319,13 @@ function mockPreflight(scope: string): PreflightReport {
     if (row) Object.assign(row, patch);
   };
   if (mode === "fail") set("git", { status: "fail", detail: "git не найден в PATH", hint: "Установите Git (git-scm.com) и перезапустите приложение.", blocking: true });
+  if (mode === "git" && !mockGitInstalled) {
+    set("git", { status: "fail", detail: "git не найден в PATH", hint: "Нажмите «Скачать Git»: портативная копия ставится в вашу папку без прав администратора. Или установите Git с git-scm.com.", blocking: true, data: { installable: true } });
+  }
+  if (mode === "git" && mockGitInstalled) set("git", { detail: "git version 2.45.1.windows.1", data: { version: "git version 2.45.1.windows.1", source: "portable" } });
+  if ((mode === "identity" || mode === "git") && !(mockIdentity.name && mockIdentity.email) && !(mode === "git" && !mockGitInstalled)) {
+    checks.splice(1 + 1, 0, { id: "git_identity", title: "Имя в Git", status: "warn", detail: "не заданы user.name или user.email", hint: 'Впишите имя и почту в приложении или выполните: git config --global user.name "Имя" и git config --global user.email "почта".', blocking: false, ms: 4, data: { name: "", email: "" } });
+  }
   if (mode === "integrity") set("integrity", { status: "fail", detail: "python.wasm: контрольная сумма не совпала с ожидаемой", hint: "Файлы повреждены или изменены. Переустановите приложение.", blocking: true });
   if (mode === "offline") {
     set("internet", { status: "warn", detail: "нет связи: ConnectError", hint: "Проверьте подключение, а в сети колледжа возможно нужен прокси (HTTPS_PROXY). Локальные модели работают и без сети." });
@@ -408,4 +419,101 @@ export async function runGuestLogin(root: string, options: GuestLoginOptions = {
 
 export async function guestStatus(root: string): Promise<GuestResult> {
   return guestCall(["guest", "status", "--root", root, "--json"], "status");
+}
+
+// ---- git on this machine: portable install and the name for commits --------------------------------------
+// browser preview: #/?preflight=git (missing, can be downloaded), #/?preflight=git&gitfix=fail (first attempt fails
+// on the checksum, the retry succeeds) or gitfix=hold (stalls at 45%), #/?preflight=identity (no name or e-mail)
+
+export interface GitInstalled {
+  ok: true;
+  path: string;
+  version: string;
+}
+
+export interface GitIdentity {
+  ok: true;
+  name: string;
+  email: string;
+  set: boolean;
+}
+
+let mockGitAttempts = 0;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function mockGitInstall(onProgress: (p: GitProgress) => void): Promise<GitInstalled | FailureEnvelope> {
+  const flavor = new URLSearchParams(location.hash.split("?")[1] ?? "").get("gitfix") ?? "";
+  mockGitAttempts += 1;
+  const total = 38 * 1024 * 1024;
+  const steps = flavor === "hold" ? 18 : 40;
+  for (let i = 1; i <= steps; i++) {
+    await sleep(55);
+    onProgress({ stage: "download", done: Math.round((total * i) / 40), total });
+  }
+  if (flavor === "hold") await sleep(600_000);
+  onProgress({ stage: "verify", done: total, total });
+  await sleep(700);
+  if (flavor === "fail" && mockGitAttempts === 1) return failure("Контрольная сумма скачанного Git не совпала с заявленной. Файл отброшен.");
+  for (let i = 1; i <= 10; i++) {
+    await sleep(70);
+    onProgress({ stage: "unpack", done: i * 30_000_000, total: 300_000_000 });
+  }
+  mockGitInstalled = true;
+  return { ok: true, path: "C:\\Users\\student\\.harness\\git\\cmd\\git.exe", version: "git version 2.45.1.windows.1" };
+}
+
+// downloads portable git through the core; progress arrives as ndjson lines before the closing envelope
+export async function runGitInstall(onProgress: (p: GitProgress) => void): Promise<GitInstalled | FailureEnvelope> {
+  if (mockMode && !inTauri()) return mockGitInstall(onProgress);
+  try {
+    const cmd = await sidecarCommand(["git", "install", "--json"]);
+    const splitter = new LineSplitter();
+    let result: { ok: boolean; [k: string]: unknown } | null = null;
+    let err = "";
+    const take = (line: string) => {
+      const parsed = parseGitLine(line);
+      if (parsed?.kind === "progress") onProgress(parsed.progress);
+      else if (parsed?.kind === "result") result = parsed.payload;
+    };
+    cmd.stdout.on("data", (chunk) => splitter.push(String(chunk)).forEach(take));
+    cmd.stderr.on("data", (chunk) => (err += chunk));
+    const closed = new Promise<number | null>((resolve) => {
+      cmd.on("close", (data) => resolve(data.code));
+      cmd.on("error", () => resolve(null));
+    });
+    await cmd.spawn();
+    const code = await closed;
+    splitter.flush().forEach(take);
+    const final = result as { ok: boolean; [k: string]: unknown } | null;
+    if (!final) return failure(`ядро завершилось (код ${code}) без ответа${err.trim() ? `: ${err.trim()}` : ""}`);
+    if (isFailure(final)) return final;
+    return { ok: true, path: String(final.path ?? ""), version: String(final.version ?? "") };
+  } catch (err) {
+    if (inTauri()) return failure(err instanceof Error ? err.message : String(err));
+    console.warn("git install failed, falling back to the mock:", err);
+    return mockGitInstall(onProgress);
+  }
+}
+
+function asIdentity(payload: { ok: boolean; [k: string]: unknown }): GitIdentity | FailureEnvelope {
+  if (isFailure(payload)) return payload;
+  return { ok: true, name: String(payload.name ?? ""), email: String(payload.email ?? ""), set: Boolean(payload.set) };
+}
+
+export async function runGitIdentityShow(): Promise<GitIdentity | FailureEnvelope> {
+  return withFallback(
+    async () => asIdentity(await execSidecar(["git", "identity", "show", "--json"])),
+    () => ({ ok: true as const, ...mockIdentity, set: Boolean(mockIdentity.name && mockIdentity.email) })
+  );
+}
+
+export async function runGitIdentitySet(name: string, email: string): Promise<GitIdentity | FailureEnvelope> {
+  // "--name=value" keeps a value that starts with a dash from being read as an option; no shell is involved
+  return withFallback(
+    async () => asIdentity(await execSidecar(["git", "identity", "set", `--name=${name}`, `--email=${email}`, "--scope", "global", "--json"])),
+    () => {
+      mockIdentity = { name: name.trim(), email: email.trim() };
+      return { ok: true as const, ...mockIdentity, set: true };
+    }
+  );
 }
