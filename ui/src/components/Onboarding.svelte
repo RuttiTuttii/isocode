@@ -4,7 +4,7 @@
   // in the rail as the status of the whole setup. motion never gates input: content is usable the moment it mounts.
   // a blocking preflight check (step "system" or "environment") hands the stage to CriticalError until it passes
   import { tick } from "svelte";
-  import { runImagePull, runImageStatus, runInit, runPreflight, runProviderAdd, type ImageStatus } from "../lib/api";
+  import { runGuestLogin, runImagePull, runImageStatus, runInit, runPreflight, runProviderAdd, type ImageStatus } from "../lib/api";
   import { isFailure, type FailureEnvelope } from "../lib/types";
   import {
     activeSandbox, attentionChecks, blockingChecks, checkById, formatBytes, guestAvailable, guestReason, loadSetup,
@@ -26,9 +26,14 @@
   const saved = loadSetup();
   // #/setup after a finished setup: same steps, a way back to the workspace
   const reentry = saved.done;
-  let step = $state<StepId>("welcome");
+  // #/setup?step=provider[&preset=selfhosted]: the sign-in screen sends people straight to their own key or local model
+  const wanted = new URLSearchParams(location.hash.split("?")[1] ?? "");
+  const direct = wanted.get("step") === "provider";
+  let step = $state<StepId>(direct ? "provider" : "welcome");
   let root = $state(saved.root);
-  const first = providerPresets.find((p) => p.id === saved.provider) ?? providerPresets[0]!;
+  const first = direct
+    ? (providerPresets.find((p) => p.id === wanted.get("preset") && p.kind !== "guest") ?? providerPresets.find((p) => p.kind !== "guest")!)
+    : (providerPresets.find((p) => p.id === saved.provider) ?? providerPresets[0]!);
   let presetId = $state(first.id);
   const preset = $derived(providerPresets.find((p) => p.id === presetId) ?? first);
   let baseUrl = $state(first.baseUrl);
@@ -144,10 +149,11 @@
       }
       busy = true;
       error = "";
-      // the guest door has no key and no address to type: the service address comes from the system check
-      const result = await runProviderAdd(rootPath, { name: "isocode", baseUrl: guestUrl, protocol: preset.protocol, model: "", key: "", maxConcurrency: preset.concurrency });
+      // the guest door has no key and no address to type: the core registers the device and keeps the token itself,
+      // the service address comes from the system check. a spent quota still counts as connected, #/login shows it
+      const result = await runGuestLogin(rootPath, { url: guestUrl });
       busy = false;
-      if (isFailure(result)) error = `не удалось подключить гостевой режим: ${result.error}`;
+      if (!result.ok) error = `не удалось подключить гостевой режим: ${result.error}`;
       else go("environment");
       return;
     }

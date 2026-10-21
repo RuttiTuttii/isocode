@@ -7,6 +7,7 @@ import { isFailure } from "./types";
 import { inTauri } from "./env";
 import { sidecarCommand } from "./sidecar";
 import type { PreflightReport } from "./setup";
+import { parseGuestEnvelope, type GuestQuota, type GuestResult } from "./guest";
 import doctorFixture from "../mocks/doctor.json";
 import initFixture from "../mocks/init.json";
 
@@ -333,4 +334,78 @@ export async function runPreflight(root: string, scope: "all" | "system" | "proj
     async () => asReport(await execSidecar(args)),
     () => mockPreflight(scope)
   );
+}
+
+// ---- guest sign-in: `harness guest login|status --json`, the token stays in the core ------------------------
+
+export interface GuestLoginOptions {
+  // service address, the core reads cloud.url from the config when this is empty
+  url?: string;
+  model?: string;
+  // provider to fall back to once the guest quota runs out
+  fallback?: string;
+  keepOthers?: boolean;
+}
+
+// browser preview of every state of the sign-in screen: #/login?guest=ok | connected | daily | total | offline | nosvc | ip
+// ok: no guest yet, the login works (then status says "connected"); daily/total: the guest exists and is out of quota;
+// offline, nosvc, ip: no guest yet, the login fails with the matching reason
+let mockGuestIssued = false;
+function mockGuest(call: "login" | "status"): GuestResult {
+  const mode = new URLSearchParams(location.hash.split("?")[1] ?? "").get("guest") ?? "ok";
+  const resets = Math.floor(Date.now() / 1000) + 5 * 3600 + 12 * 60;
+  const quota = (remaining: number, day: number): GuestQuota => ({
+    state: remaining === 0 ? "exhausted" : day === 0 ? "day_exhausted" : "ok",
+    remaining,
+    total: 250000,
+    used: 250000 - remaining,
+    day_remaining: day,
+    resets_at: resets,
+    kind: "guest",
+  });
+  const fail = (error: string, reason: string): GuestResult => ({ ok: false, error, reason });
+  const login = (q: GuestQuota): GuestResult => ({ ok: true, provider: "isocode", model: "isocode-auto", quota: q });
+  switch (mode) {
+    case "connected":
+      return call === "status" ? { ok: true, quota: quota(184300, 41800) } : login(quota(184300, 41800));
+    case "daily":
+      return call === "status" ? { ok: true, quota: quota(131500, 0) } : login(quota(131500, 0));
+    case "total":
+      return call === "status" ? { ok: true, quota: quota(0, 0) } : login(quota(0, 0));
+    case "offline":
+      return fail("сервис IsoCode недоступен", "unreachable");
+    case "nosvc":
+      return fail("адрес сервиса IsoCode не задан", "no_service");
+    case "ip":
+      return call === "status" ? fail("гость ещё не подключён", "no_guest") : fail("лимит гостевых квот для этого IP на сегодня исчерпан", "signup_limit");
+    default:
+      if (call === "status") return mockGuestIssued ? { ok: true, quota: quota(250000, 50000) } : fail("гость ещё не подключён", "no_guest");
+      mockGuestIssued = true;
+      return login(quota(250000, 50000));
+  }
+}
+
+async function guestCall(args: string[], call: "login" | "status"): Promise<GuestResult> {
+  const result = await withFallback<unknown>(
+    async () => parseGuestEnvelope(await execSidecar(args)),
+    () => mockGuest(call)
+  );
+  // a sidecar that crashed inside the app arrives as a bare failure envelope, the parser gives it a reason
+  return parseGuestEnvelope(result);
+}
+
+export async function runGuestLogin(root: string, options: GuestLoginOptions = {}): Promise<GuestResult> {
+  const args = ["guest", "login", "--root", root];
+  if (options.url) args.push("--url", options.url);
+  if (options.model) args.push("--model", options.model);
+  if (options.fallback) args.push("--fallback", options.fallback);
+  if (options.keepOthers) args.push("--keep-others");
+  args.push("--json");
+  // the mock is slower than a local call on purpose, so the busy state can be looked at
+  if (!inTauri()) await new Promise((resolve) => setTimeout(resolve, 900));
+  return guestCall(args, "login");
+}
+
+export async function guestStatus(root: string): Promise<GuestResult> {
+  return guestCall(["guest", "status", "--root", root, "--json"], "status");
 }

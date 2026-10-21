@@ -1,11 +1,12 @@
 <script lang="ts">
   // the app opens on setup until it has been completed once, then on the workspace. no landing page.
-  // #/setup re-runs the setup, #/design is the design-system reference and exists in dev builds only.
+  // #/setup re-runs the setup (#/setup?step=provider opens on the model step), #/login is the guest sign-in and quota, #/design is the design-system reference and exists in dev builds only.
   // before any of that, the app checks the machine (offline, fast): if something blocks, nothing else opens.
   // in a plain browser tab the guard only runs when the address asks for it (#/?preflight=fail and friends)
   import CriticalError, { envelopeReport, isReport } from "./components/CriticalError.svelte";
   import DesignSystem from "./components/DesignSystem.svelte";
   import Onboarding from "./components/Onboarding.svelte";
+  import Login from "./components/login/Login.svelte";
   import Workspace from "./components/Workspace.svelte";
   import AgentMark from "./components/ui/AgentMark.svelte";
   import { runPreflight } from "./lib/api";
@@ -53,6 +54,8 @@
   <CriticalError fullscreen report={blocked} retry={startCheck} onresolved={() => (gate = "open")} />
 {:else if import.meta.env.DEV && route === "#/design"}
   <DesignSystem />
+{:else if route === "#/login"}
+  <Login />
 {:else if route === "#/setup" || !finished}
   <Onboarding onfinish={finish} />
 {:else}

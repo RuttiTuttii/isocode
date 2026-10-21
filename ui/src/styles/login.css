@@ -1,0 +1,7 @@
+/* geometry of the guest sign-in screen. theme-independent: no colors, only sizes.
+   kept out of tokens.css on purpose, the screen owns them */
+:root {
+  --login-w: 980px;          /* the whole composition, two cards side by side */
+  --quota-ring: 104px;       /* guest quota ring diameter */
+  --quota-ring-stroke: 3.2;  /* ring track and fill width, in svg viewBox units (viewBox is 36) */
+}
