@@ -495,6 +495,11 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 size = -1
             if size <= 0 or size > gw.settings.max_update_mb * 1_048_576:
+                try:
+                    if 0 < size <= 8 * 1_048_576:
+                        self.rfile.read(size)
+                except Exception:
+                    pass
                 return self._error(413, "too_large", f"Content-Length must be 1..{gw.settings.max_update_mb} MB")
             folder = os.path.join(base or gw.updates, "files")
             os.makedirs(folder, exist_ok=True)
