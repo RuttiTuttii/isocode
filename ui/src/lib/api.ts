@@ -267,13 +267,17 @@ export interface ImageStatus {
   image_url: string;
 }
 
+// browser preview of the first-run findings: &machine=docker (image missing), docker-ready, disk, slow (the check takes 6 s)
+const mockMachine = () => (new URLSearchParams(location.hash.split("?")[1] ?? "").get("machine") ?? "").split(",");
+let mockImagePulled = false;
+
 export async function runImageStatus(root: string): Promise<ImageStatus | FailureEnvelope> {
   return withFallback(
     async () => {
       const payload = await execSidecar(["sandbox", "image", "status", "--root", root, "--json"]);
       return isFailure(payload) ? payload : (payload as unknown as ImageStatus);
     },
-    () => ({ ok: true, image: "isocode/sandbox:0.1", present: false, runtime: "docker", arch: "arm64", image_url: "" }) as ImageStatus
+    () => ({ ok: true, image: "isocode/sandbox:0.1", present: mockImagePulled || mockMachine().includes("docker-ready"), runtime: "docker", arch: "arm64", image_url: "https://cloud.isocode.example/sandbox/manifest.json" }) as ImageStatus
   );
 }
 
@@ -283,7 +287,10 @@ export async function runImagePull(root: string): Promise<{ ok: true; bytes: num
       const payload = await execSidecar(["sandbox", "image", "pull", "--root", root, "--json"]);
       return isFailure(payload) ? payload : { ok: true as const, bytes: Number(payload.bytes ?? 0) };
     },
-    () => ({ ok: true as const, bytes: 0 })
+    () => {
+      mockImagePulled = true;
+      return { ok: true as const, bytes: 1_200_000_000 };
+    }
   );
 }
 
@@ -334,6 +341,10 @@ function mockPreflight(scope: string): PreflightReport {
   if (mode === "recover" && mockCalls === 1) set("git", { status: "fail", detail: "git не найден в PATH", hint: "Установите Git (git-scm.com) и нажмите «Проверить ещё раз».", blocking: true });
   if (mode === "cloud") set("cloud", { status: "ok", detail: "доступен (120 мс)", hint: "", data: { url: "https://cloud.isocode.example/v1" } });
   if (mode === "warn") set("clock", { status: "warn", detail: "часы расходятся с сетевыми на 47 мин", hint: "Включите автоматическую установку времени: иначе возможны ошибки TLS и ключей." });
+  // &machine=docker,disk adds findings to the first-run preview: docker (Docker answers, the image is missing), disk (6 GB free)
+  const machine = (new URLSearchParams(location.hash.split("?")[1] ?? "").get("machine") ?? "").split(",");
+  if (machine.includes("docker") || machine.includes("docker-ready")) set("sandbox", { detail: "контейнеры: docker", data: { active: "docker" } });
+  if (machine.includes("disk")) set("disk", { status: "warn", detail: "свободно 6 ГБ", hint: "Мало места: рабочие копии задач занимают объём проекта." });
   const blocking = checks.filter((c) => c.status === "fail" && c.blocking).map((c) => c.id);
   return { ok: blocking.length === 0, blocking, failures: checks.filter((c) => c.status === "fail").length, warnings: checks.filter((c) => c.status === "warn").length, checks };
 }
@@ -341,6 +352,7 @@ function mockPreflight(scope: string): PreflightReport {
 export async function runPreflight(root: string, scope: "all" | "system" | "project" = "all", offline = false): Promise<PreflightReport | FailureEnvelope> {
   const args = ["preflight", "--root", root, "--scope", scope, "--json"];
   if (offline) args.push("--offline");
+  if (!inTauri() && mockMachine().includes("slow")) await sleep(6000);
   return withFallback(
     async () => asReport(await execSidecar(args)),
     () => mockPreflight(scope)

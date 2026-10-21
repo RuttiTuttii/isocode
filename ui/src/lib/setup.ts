@@ -1,17 +1,19 @@
 // first-run setup: what the steps are, what gets remembered, which providers are offered.
 // no ui here, Onboarding.svelte (and whatever it grows into) only renders this state.
 
-export type StepId = "welcome" | "system" | "project" | "provider" | "environment" | "sandbox" | "done";
+// two steps only: the computer is checked (and fixed on the spot), then the model is connected. the project is made
+// later, inside the workspace (lib/projects.ts), see docs/design/settings-projects/SPEC.md, screen A
+export type StepId = "computer" | "model";
 
 export const steps: { id: StepId; title: string; hint: string }[] = [
-  { id: "welcome", title: "Добро пожаловать", hint: "что здесь произойдёт" },
-  { id: "system", title: "Система", hint: "проверка этого компьютера" },
-  { id: "project", title: "Проект", hint: "папка и локальное хранилище" },
-  { id: "provider", title: "Модель", hint: "провайдер, модель и ключ" },
-  { id: "environment", title: "Среда", hint: "связь с провайдером и проект" },
-  { id: "sandbox", title: "Песочница", hint: "изоляция команд агента" },
-  { id: "done", title: "Готово", hint: "можно работать" },
+  { id: "computer", title: "Компьютер", hint: "проверка этого компьютера" },
+  { id: "model", title: "Модель", hint: "откуда брать ответы" },
 ];
+
+// #/setup?step=...: the sign-in screen links to the model step as "provider" (its name before the two steps), both work
+export function stepFromQuery(value: string | null): StepId {
+  return value === "model" || value === "provider" ? "model" : "computer";
+}
 
 // ---- preflight: what `harness preflight --json` returns -------------------------------------------------
 
@@ -46,6 +48,99 @@ export function rowState(check: PreflightCheck): RowState {
 
 export function blockingChecks(report: PreflightReport): PreflightCheck[] {
   return report.checks.filter((c) => c.status === "fail" && c.blocking);
+}
+
+// what stops the whole app at start: a blocking failure other than the missing tool for commits. a machine without it
+// is not a dead end, it is fixed in place (the wizard card, the "new project" dialog) and nothing needs it before a project is made
+export function stopsApp(report: PreflightReport): PreflightCheck[] {
+  return blockingChecks(report).filter((c) => c.id !== "git");
+}
+
+// ---- the "Компьютер" step: what the findings are and where they go -------------------------------------------
+
+export type FindingAction = "git_download" | "git_identity" | "sandbox_image" | null;
+
+export interface Finding {
+  id: string;
+  // "blocks": the card with a stripe and the word "мешает"; "improve": quieter, optional
+  group: "blocks" | "improve";
+  title: string;
+  text: string;
+  action: FindingAction;
+  check?: PreflightCheck;
+}
+
+export interface ImageFacts {
+  runtime: string | null;
+  present: boolean | null;
+  image: string;
+  imageUrl: string;
+}
+
+export interface Findings {
+  blocks: Finding[];
+  improve: Finding[];
+  passed: PreflightCheck[];
+}
+
+const FREE_DISK_TITLE = (detail: string) => `${detail.charAt(0).toUpperCase()}${detail.slice(1)} на диске`;
+
+// sorts the rows of the system check into: what gets in the way, what could be better, and what is simply fine.
+// only the first two are drawn as cards; the third is folded away
+export function classifyChecks(report: PreflightReport, image?: ImageFacts | null): Findings {
+  const blocks: Finding[] = [];
+  const improve: Finding[] = [];
+  const passed: PreflightCheck[] = [];
+  for (const c of report.checks) {
+    const bad = c.status === "fail" || c.status === "warn";
+    if (c.id === "git" && c.status === "fail") {
+      const installable = c.data?.installable === true;
+      const missing = c.data?.version === undefined && c.data?.path === undefined;
+      blocks.push({
+        id: c.id,
+        group: "blocks",
+        title: missing ? "Git не найден" : c.title,
+        text: installable ? "Без git не создать проект и не сохранить работу агента. Портативный Git ставится в папку приложения, права администратора не нужны." : [c.detail, c.hint].filter(Boolean).join(". "),
+        action: installable ? "git_download" : null,
+        check: c,
+      });
+    } else if (c.id === "git_identity" && c.status === "warn") {
+      blocks.push({ id: c.id, group: "blocks", title: "Нет имени и e-mail для коммитов", text: "Этим именем подписываются коммиты агента.", action: "git_identity", check: c });
+    } else if (c.id === "disk" && c.status === "warn") {
+      improve.push({ id: c.id, group: "improve", title: FREE_DISK_TITLE(c.detail), text: "Хватит на работу. Каждая задача держит копию проекта, большим репозиториям может стать тесно.", action: null, check: c });
+    } else if (c.id === "sandbox" && !bad && c.data?.active === "wasi") {
+      improve.push({ id: c.id, group: "improve", title: "Docker или Podman не найдены", text: "Команды агента пойдут во встроенную песочницу (WebAssembly, Python). С Docker или Podman доступен полный Linux.", action: null, check: c });
+    } else if (bad) {
+      blocks.push({ id: c.id, group: "blocks", title: c.title, text: [c.detail, c.hint].filter(Boolean).join(". "), action: null, check: c });
+    } else {
+      passed.push(c);
+    }
+  }
+  if (image && image.runtime && image.present === false) {
+    improve.push({
+      id: "image",
+      group: "improve",
+      title: "Образ песочницы не загружен",
+      text: `${image.runtime === "podman" ? "Podman" : "Docker"} есть. Пока образа нет, команды агента идут во встроенную песочницу (WebAssembly, Python). С образом доступен полный Linux.`,
+      action: image.imageUrl ? "sandbox_image" : null,
+    });
+  }
+  return { blocks, improve, passed };
+}
+
+// "Windows 10 x64 · git 2.45.1 · встроенная песочница · свободно 48 ГБ": the one line of the all-clear card
+export function summaryLine(report: PreflightReport): string {
+  const parts: string[] = [];
+  const platform = checkById(report, "platform");
+  if (platform) parts.push(platform.detail.split(",")[0] ?? platform.detail);
+  const git = checkById(report, "git");
+  const version = /\d+\.\d+(?:\.\d+)?/.exec(git?.detail ?? "")?.[0];
+  if (git?.status === "ok" && version) parts.push(`git ${version}`);
+  const active = activeSandbox(report);
+  if (active) parts.push(active === "wasi" ? "встроенная песочница" : active === "docker" ? "Docker" : active === "podman" ? "Podman" : active);
+  const disk = checkById(report, "disk");
+  if (disk && disk.status === "ok") parts.push(disk.detail);
+  return parts.join(" · ");
 }
 
 // rows that need the user's attention, blocking ones first

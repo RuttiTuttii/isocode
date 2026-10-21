@@ -25,6 +25,10 @@
   import { corpusFromTurns, findBlock } from "../lib/searchCorpus";
   import { localSource, withDebug } from "../lib/searchSource";
   import UpdateBar from "./UpdateBar.svelte";
+  import ProjectState from "./projects/ProjectState.svelte";
+  import ProjectSwitcher from "./projects/ProjectSwitcher.svelte";
+  import ProjectsLayer from "./projects/ProjectsLayer.svelte";
+  import { projects, projectUi } from "../lib/projectStore.svelte";
 
   let turns = $state<Turn[]>([]);
   let mark = $state<MarkState>("idle");
@@ -49,6 +53,10 @@
 
   const config = readConfig();
   const demo = config.mode === "demo";
+  // chat needs a project whose folder exists; the scripted demo does not
+  const usable = $derived(demo || (!!projects.current && projects.current.available));
+  const projectName = $derived(projects.current?.name ?? "isocode");
+  const projectBranch = $derived(projects.current?.branch || "main");
   // a browser tab has no sidecar: without ?replay the live source has nothing to talk to
   const unavailable = !demo && config.mode === "live" && (!inTauri() || !config.task);
   let core: CoreRun | null = null;
@@ -498,10 +506,11 @@
 
 <svelte:window onkeydown={onwindowkey} />
 
-<div class="app" class:with-panel={detailsOpen} inert={paletteOpen}>
+<div class="app" class:with-panel={detailsOpen} inert={paletteOpen || projectUi.dialog}>
   <aside class="side">
     <a class="brand" href="#/">isocode<span>/</span></a>
-    <button class="new m-press" onclick={() => void start()}>
+    <ProjectSwitcher />
+    <button class="new m-press" disabled={!usable} onclick={() => void start()}>
       <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg> Новая задача
     </button>
     <button class="find m-press" type="button" onclick={openPalette} aria-keyshortcuts="Meta+K Control+K">
@@ -509,11 +518,14 @@
       <span class="kbds" aria-hidden="true"><span class="sx-kbd">{mac ? "⌘" : "Ctrl"}</span><span class="sx-kbd">K</span></span>
     </button>
 
-    <div class="scroll-side">
+    {#if !usable}
+      <p class="side-empty">{projects.current ? "Задачи этого проекта сохранены, но запускать их нельзя, пока папка не найдена." : "Задачи появятся, когда будет проект."}</p>
+    {/if}
+    <div class="scroll-side" hidden={!usable}>
       <p class="t-label group">диалог</p>
       <button class="row active">
         <MarkTile state="idle" size={30} still />
-        <span class="rcopy"><b>Оркестратор</b><small>проект isocode · main</small></span>
+        <span class="rcopy"><b>Оркестратор</b><small>проект {projectName} · {projectBranch}</small></span>
       </button>
 
       <TaskFilters bind:filters total={taskEntries.length} found={visibleTasks.length} />
@@ -559,10 +571,13 @@
   </aside>
 
   <section class="main">
+    {#if !usable}
+      <ProjectState />
+    {:else}
     <header class="top">
       <div class="title">
         <h1>Оркестратор</h1>
-        <span class="sub">проект <code>isocode</code> · ветка <code>main</code>{#if demo && turns.length} · задача 014{:else if taskBlock} · задача {taskBlock.taskId}{/if}</span>
+        <span class="sub" title="проект {projectName} · ветка {projectBranch}">проект <code>{projectName}</code> · ветка <code>{projectBranch}</code>{#if demo && turns.length} · задача 014{:else if taskBlock} · задача {taskBlock.taskId}{/if}</span>
       </div>
       <div class="head-right">
         <div class="usage" title="Токены в этой сессии">
@@ -608,6 +623,7 @@
     <div class="dock">
       <Composer busy={running} bind:model bind:effort {contextUsed} onsend={(t) => void send(t)} onstop={stop} />
     </div>
+    {/if}
   </section>
 
   {#if selected}
@@ -659,6 +675,8 @@
   {/if}
 </div>
 
+<ProjectsLayer />
+
 {#if paletteOpen}
   <CommandPalette {corpus} {recent} source={searchSource} now={paletteNow} onopen={openResult} onclose={closePalette} />
 {/if}
@@ -676,6 +694,10 @@
   .find { display: flex; align-items: center; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-3); background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--fs-sm); cursor: pointer; }
   .find:hover { border-color: var(--border-strong); color: var(--text); }
   .find .kbds { margin-left: auto; display: inline-flex; gap: 2px; }
+  .side-empty { margin: var(--space-1) 0 0; padding: var(--space-3); font-size: var(--fs-xs); color: var(--text-muted); border: 1px dashed var(--border); border-radius: var(--radius-md); }
+  .scroll-side[hidden] { visibility: hidden; }
+  .new:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
+  .new:disabled:hover { border-color: var(--border-strong); box-shadow: none; }
   .navnote { margin: var(--space-2); color: var(--text-muted); font-size: var(--fs-xs); }
   .user, .agent { border-radius: var(--radius-md); transition: background-color var(--dur-slower) var(--ease-standard); }
   .user.flash, .agent.flash { background: var(--accent-soft); }
@@ -706,6 +728,7 @@
   .title { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   h1 { margin: 0; font: 400 var(--fs-2xl) / 1.1 var(--font-display); letter-spacing: var(--tracking-tight); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { color: var(--text-muted); font-size: var(--fs-xs); }
+  .title .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sub code { font: var(--fs-xs) var(--font-mono); color: var(--text); }
   .head-right { display: flex; align-items: center; gap: var(--space-3); flex: none; }
   .usage { display: flex; align-items: center; gap: var(--space-4); padding: 5px var(--space-4); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-pill); font-size: var(--fs-xs); box-shadow: var(--shadow-1); }

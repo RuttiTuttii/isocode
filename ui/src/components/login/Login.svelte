@@ -5,14 +5,18 @@
   import { tick } from "svelte";
   import { guestStatus, runGuestLogin } from "../../lib/api";
   import { viewFromLogin, viewFromStatus, type GuestAct, type GuestQuota, type GuestResult, type GuestView } from "../../lib/guest";
-  import { loadSetup } from "../../lib/setup";
+  import { projects } from "../../lib/projectStore.svelte";
   import AccountCard from "./AccountCard.svelte";
   import GuestCard from "./GuestCard.svelte";
 
   // accounts are not on the server yet: one flag, the same markup. flip it when they are
   const ACCOUNTS_ENABLED = false;
 
-  const root = loadSetup().root;
+  // the guest belongs to this computer and user, not to a project: the core's own folder holds it (the first-run model lives there too)
+  const userRoot = async () => {
+    await projects.ready;
+    return projects.userRoot || ".";
+  };
 
   let view = $state<GuestView>("busy");
   // the first look at the device, before the person pressed anything
@@ -43,7 +47,7 @@
     lastCall = "status";
     checking = true;
     view = "busy";
-    const result = await guestStatus(root);
+    const result = await guestStatus(await userRoot());
     if (mine === ticket) show(result, viewFromStatus(result), false);
   }
 
@@ -53,7 +57,7 @@
     checking = false;
     panel = "none";
     view = "busy";
-    const result = await runGuestLogin(root);
+    const result = await runGuestLogin(await userRoot());
     if (mine === ticket) show(result, viewFromLogin(result), true);
   }
 

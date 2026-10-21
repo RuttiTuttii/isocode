@@ -6,6 +6,7 @@
 @import "./styles/search.css";
 @import "./styles/titlebar.css";
 @import "./styles/settings.css";
+@import "./styles/projects.css";
 
 *, *::before, *::after { box-sizing: border-box; }
 

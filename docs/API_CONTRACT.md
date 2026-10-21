@@ -19,6 +19,25 @@
 
 ---
 
+## project
+
+The projects the app shows in its switcher. The registry is `<harness home>/projects.json` (`HARNESS_HOME`, default
+`~/.harness`), written atomically; a broken file is set aside as `projects.json.broken`. Nothing here deletes a folder.
+New projects go to `~/IsoCode/<folder name>` (`HARNESS_PROJECTS_DIR` overrides). The folder name is the project name
+lower-cased, whitespace to `-`, OS-forbidden characters removed, at most 64 characters. `.harness/` and `config.yaml`
+are ignored through `.git/info/exclude`, so a new project starts with a clean working copy.
+
+- `harness project list --json` -> `{"ok": true, "projects": [{"id", "name", "path", "available", "branch", "created_at", "last_opened_at"}], "last_id", "projects_dir", "home", "user_root", "git_found"}`, most recently opened first; `user_root` (the core's own folder, `~/.harness`) is where the first-run model choice (`provider add` / `guest login --root <user_root>`) is stored: `create` seeds the new project's `config.yaml` and secrets from it; `warning` when the registry had to be reset.
+- `harness project suggest --name N --json` -> `{"ok": true, "name", "folder", "truncated", "path", "projects_dir", "home"}`.
+- `harness project probe --path P --json` -> `{"ok": true, "path", "state", "exists", "empty", "file_count", "writable", "is_repo", "branch", "commit_count", "clean", "git_found", "registered", "error"?, "code"?}`; `state` is one of `new` (will be created), `empty`, `not_empty`, `repo`, `no_permission`, `unavailable`.
+- `harness project create --name N [--path P] [--no-git] --json`: creates the folder if missing, `git init` with `main` and an empty first commit, `config.yaml` and the database, then registers it. Under `--json` stdout carries ndjson lines `{"event": "step", "step": "mkdir|git_init|first_commit|open", "ok": true}` and then the envelope `{"ok": true, "project": {...}}`. A repository without commits (left by a failed attempt) is resumed.
+- `harness project open (--id ID | --path P) [--name N] --json`: opens a registered project, or adopts a folder: a repository as it is, any other folder gets one and a first commit with the files already there (files are not changed). Same step lines, `project.was_repo` says which.
+- `harness project forget --id ID --json` -> `{"ok": true, "project": {...}}`, the folder and its history stay.
+- `harness project relocate --id ID --path P --json` -> `{"ok": true, "project": {...}}`.
+- **failure:** `{"ok": false, "error": "<russian text for the user>", "code": "...", ...}`. Codes: `name_empty`, `name_long`, `path_empty`, `not_empty` and `is_repo` (both carry `can_open: true` and `probe`), `no_permission`, `unavailable`, `not_a_folder`, `need_git` (carries `need_git: true`, the interface offers the portable Git download), `no_identity` (commit refused for lack of name and e-mail), `git_failed`, `config_conflict`, `missing` (the folder of a registered project is gone), `unknown_project`, `registry_unreadable`, `registry_unwritable`.
+
+---
+
 ## doctor
 
 `harness doctor --root R --json`

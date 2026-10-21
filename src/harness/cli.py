@@ -561,6 +561,80 @@ def _cmd_git_identity_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _project_step_sink(args: argparse.Namespace):
+    # ndjson progress lines before the closing envelope, the same convention as `git install`
+    def sink(step: str, ok: bool) -> None:
+        if is_json(args):
+            print(json.dumps({"event": "step", "step": step, "ok": ok}), flush=True)
+        else:
+            print(f"{step}: {'ok' if ok else 'fail'}", file=sys.stderr)
+
+    return sink
+
+
+def _project_run(args: argparse.Namespace, action) -> int:
+    # one place for the expected failures of every `project` command: message, code and the hints the dialog needs
+    from harness.projects import ProjectError
+
+    try:
+        data = action()
+    except ProjectError as exc:
+        if is_json(args):
+            emit_fail(exc.message, code=exc.code, **exc.extra)
+        else:
+            print(exc.message)
+        return 1
+    if is_json(args):
+        emit_ok(data)
+    else:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_project_list(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, projects.list_projects)
+
+
+def _cmd_project_suggest(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, lambda: projects.suggest(args.name))
+
+
+def _cmd_project_probe(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, lambda: projects.probe(args.path))
+
+
+def _cmd_project_create(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    sink = _project_step_sink(args)
+    return _project_run(args, lambda: {"project": projects.create(args.name, args.path, not args.no_git, sink)})
+
+
+def _cmd_project_open(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    sink = _project_step_sink(args)
+    return _project_run(args, lambda: {"project": projects.open_project(args.path, args.id, args.name, sink)})
+
+
+def _cmd_project_forget(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, lambda: {"project": projects.forget(args.id)})
+
+
+def _cmd_project_relocate(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, lambda: {"project": projects.relocate(args.id, args.path)})
+
+
 def _cmd_task_show(args: argparse.Namespace) -> int:
     """Return the small public task snapshot used by the desktop board."""
     root = Path(args.root).resolve()
@@ -1190,6 +1264,34 @@ def build_parser() -> argparse.ArgumentParser:
     gshow = gid_sub.add_parser("show", help="current identity", parents=[jp])
     gshow.add_argument("--root", default=None, help="repository folder for the repo view")
     gshow.set_defaults(func=_cmd_git_identity_show)
+
+    project_p = sub.add_parser("project", help="projects shown in the app: list, create, open, forget")
+    project_sub = project_p.add_subparsers(dest="project_cmd", required=True)
+    plst = project_sub.add_parser("list", help="registered projects, most recently opened first", parents=[jp])
+    plst.set_defaults(func=_cmd_project_list)
+    psug = project_sub.add_parser("suggest", help="folder name and default path for a project name", parents=[jp])
+    psug.add_argument("--name", required=True)
+    psug.set_defaults(func=_cmd_project_suggest)
+    pprobe = project_sub.add_parser("probe", help="what is at a path: empty, repository, no rights...", parents=[jp])
+    pprobe.add_argument("--path", required=True)
+    pprobe.set_defaults(func=_cmd_project_probe)
+    pcreate = project_sub.add_parser("create", help="new folder (if missing), repository, config, registry entry", parents=[jp])
+    pcreate.add_argument("--name", required=True, help="project name, up to 120 characters")
+    pcreate.add_argument("--path", default=None, help="folder, default ~/IsoCode/<folder name>")
+    pcreate.add_argument("--no-git", action="store_true", help="do not initialise a repository")
+    pcreate.set_defaults(func=_cmd_project_create)
+    popen = project_sub.add_parser("open", help="open a registered project (--id) or adopt a folder (--path)", parents=[jp])
+    popen.add_argument("--id", default=None, help="id from `project list`")
+    popen.add_argument("--path", default=None, help="an existing folder; without a repository one is created first")
+    popen.add_argument("--name", default=None, help="name for the list, default the folder name")
+    popen.set_defaults(func=_cmd_project_open)
+    pforget = project_sub.add_parser("forget", help="remove a project from the list, the folder stays", parents=[jp])
+    pforget.add_argument("--id", required=True)
+    pforget.set_defaults(func=_cmd_project_forget)
+    prel = project_sub.add_parser("relocate", help="point a project at the new place of its folder", parents=[jp])
+    prel.add_argument("--id", required=True)
+    prel.add_argument("--path", required=True)
+    prel.set_defaults(func=_cmd_project_relocate)
 
     task_p = sub.add_parser("task", help="inspect a task snapshot")
     task_sub = task_p.add_subparsers(dest="task_cmd", required=True)

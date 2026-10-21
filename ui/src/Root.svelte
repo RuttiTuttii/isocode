@@ -13,7 +13,9 @@
   import AgentMark from "./components/ui/AgentMark.svelte";
   import { runPreflight } from "./lib/api";
   import { inTauri } from "./lib/env";
-  import { blockingChecks, loadSetup, type PreflightReport } from "./lib/setup";
+  import { applyPreview, previewFinished } from "./lib/preview";
+  import { projects } from "./lib/projectStore.svelte";
+  import { loadSetup, stopsApp, type PreflightReport } from "./lib/setup";
   import { parseSettingsHash } from "./lib/settings";
   import "./lib/theme.svelte";
 
@@ -23,7 +25,8 @@
   // Windows draws no system frame (decorations are off there), so the shell draws its own bar above every screen
   // (the browser preview keeps it once asked for: screens rewrite the hash and drop the query)
   let titlebar = $state(titleBarVisible(location.hash));
-  let finished = $state(loadSetup().done);
+  applyPreview();
+  let finished = $state(loadSetup().done || previewFinished());
 
   // settings (#/settings, #/settings/<section>) open over the workspace, which stays mounted so closing brings back the same place
   const settings = $derived(parseSettingsHash(hash));
@@ -51,18 +54,20 @@
   async function guard() {
     const result = await startCheck();
     const report = isReport(result) ? result : envelopeReport(result.error);
-    if (blockingChecks(report).length) {
+    if (stopsApp(report).length) {
       blocked = report;
       gate = "blocked";
     } else gate = "open";
   }
   if (guarded) void guard();
 
+  // the workspace takes its root from the open project (lib/projectStore), so it waits for the project list
+  let projectsReady = $state(false);
+  void projects.ready.then(() => (projectsReady = true));
+
   function finish() {
     finished = true;
     location.hash = "#/";
-    // the workspace reads its project root at startup, a fresh load is the simplest correct handover
-    location.reload();
   }
 </script>
 
@@ -70,7 +75,7 @@
 
 {#if titlebar}<TitleBar />{/if}
 
-{#if gate === "checking"}
+{#if gate === "checking" || (gate === "open" && !projectsReady && route !== "#/setup" && finished)}
   <div class="boot" role="status">
     <span class="sr-only">Проверяю систему…</span>
     <span class="seal" aria-hidden="true"><AgentMark state="reading" size={40} /></span>
@@ -84,7 +89,8 @@
 {:else if route === "#/setup" || (!finished && !(settings.open && !inTauri()))}
   <Onboarding onfinish={finish} />
 {:else}
-  {#if finished}<div class="keep" hidden={settings.open} inert={settings.open}><Workspace /></div>{/if}
+  <!-- another project is another dialog: the workspace starts over with the new root -->
+  {#if finished}<div class="keep" hidden={settings.open} inert={settings.open}>{#key projects.currentId}<Workspace />{/key}</div>{/if}
   {#if settings.open}<Settings section={settings.section} stub={settings.state} onclose={closeSettings} />{/if}
 {/if}
 
