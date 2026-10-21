@@ -73,5 +73,8 @@ def test_status_reports_quota(service, project, capsys):
 def test_unreachable_service_and_missing_url_fail_cleanly(project, capsys):
     assert main(["guest", "login", "--root", str(project), "--url", "http://127.0.0.1:9", "--json"]) == 1
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["reason"] == "unreachable"
-    assert main(["guest", "login", "--root", str(project), "--json"]) == 2  # no cloud.url in the fresh config
+    # the template ships a default cloud.url; blank it so this case never touches the network
+    config = project / "config.yaml"
+    config.write_text(config.read_text().replace('url: "https://moscow.fragmentzal.store/isocode/api"', 'url: ""'))
+    assert main(["guest", "login", "--root", str(project), "--json"]) == 2
     assert main(["guest", "status", "--root", str(project)]) == 2

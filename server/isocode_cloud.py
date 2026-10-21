@@ -22,6 +22,8 @@ import sqlite3
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -126,10 +128,15 @@ class Store:
             if not c.execute("SELECT 1 FROM meta WHERE k='secret'").fetchone():
                 c.execute("INSERT INTO meta VALUES ('secret', ?)", (secrets.token_hex(32),))
 
-    def _conn(self) -> sqlite3.Connection:
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
+        # sqlite3's own context manager only commits; this one also closes, so no handle outlives the call
         conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+        finally:
+            conn.close()
 
     def issue(self, label: str, quota: int, daily: int = 0) -> str:
         token = "isc_" + secrets.token_urlsafe(24)
