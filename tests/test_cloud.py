@@ -51,7 +51,7 @@ def env(tmp_path):
     upstream = FakeUpstream()
     settings = cloud.Settings(
         db_path=str(tmp_path / "c.db"), port=0, upstream_url=upstream.url, upstream_key="SECRET",
-        models=("model-a", "model-b"), max_tokens_cap=100, open_signup=True, signups_per_ip_day=1,
+        models=("model-a", "model-b"), max_tokens_cap=100, open_signup=True, signups_per_ip_day=2,
     )
     store = cloud.Store(settings.db_path)
     server = ThreadingHTTPServer(("127.0.0.1", 0), cloud.make_handler(cloud.Gateway(settings, store)))
@@ -140,11 +140,57 @@ def test_core_sees_quota_as_provider_error_with_status(env):
     assert err.value.status == 429
 
 
-def test_signup_is_limited_per_ip_and_can_be_closed(env):
-    url, _, _ = env
-    first = httpx.post(f"{url}/v1/guest")
+def guest(url: str, device: str) -> httpx.Response:
+    return httpx.post(f"{url}/v1/guest", json={"device_id": device})
+
+
+def test_guest_registration_is_idempotent_per_device(env):
+    url, store, _ = env
+    first = guest(url, "device-aaaaaaaaaaaa")
+    again = guest(url, "device-aaaaaaaaaaaa")
+    other = guest(url, "device-bbbbbbbbbbbb")
     assert first.status_code == 200 and first.json()["token"].startswith("isc_")
-    assert httpx.post(f"{url}/v1/guest").status_code == 429
+    assert again.json()["token"] == first.json()["token"] != other.json()["token"]
+    assert first.json()["state"] == "ok" and first.json()["remaining"] > 0
+    assert chat(url, first.json()["token"]).status_code == 200  # the issued token really works
+
+
+def test_guest_signups_are_limited_per_ip_but_known_devices_still_get_in(env):
+    url, _, _ = env  # fixture allows 2 new devices per ip per day
+    assert guest(url, "device-aaaaaaaaaaaa").status_code == 200
+    assert guest(url, "device-bbbbbbbbbbbb").status_code == 200
+    blocked = guest(url, "device-cccccccccccc")
+    assert blocked.status_code == 429 and blocked.json()["error"]["type"] == "signup_limit"
+    assert guest(url, "device-aaaaaaaaaaaa").status_code == 200  # same device is not a new signup
+
+
+def test_guest_rejects_bad_device_id_and_closed_signup(env):
+    url, _, _ = env
+    assert guest(url, "short").status_code == 400
+    assert httpx.post(f"{url}/v1/guest").status_code == 400
+
+
+def test_ip_pool_stops_all_guests_of_one_address_but_not_manual_tokens(env, tmp_path):
+    url, store, upstream = env
+    # rebuild the server with a tiny per-ip pool: the fixture server keeps its own settings, so use a second one
+    settings = cloud.Settings(db_path=str(tmp_path / "pool.db"), upstream_url=upstream.url, models=("m",),
+                              open_signup=True, guest_ip_daily=20, signups_per_ip_day=5)
+    pool_store = cloud.Store(settings.db_path)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), cloud.make_handler(cloud.Gateway(settings, pool_store)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    a = guest(base, "device-aaaaaaaaaaaa").json()["token"]
+    b = guest(base, "device-bbbbbbbbbbbb").json()["token"]
+    assert chat(base, a).status_code == 200  # costs 15 of the 20 shared by this ip
+    second = chat(base, b)                   # b is a different device but the same ip
+    assert second.status_code == 200         # 5 left, clamped, still answers
+    blocked = chat(base, b)
+    assert blocked.status_code == 429 and blocked.json()["error"]["type"] == "quota_day_exceeded"
+    manual = pool_store.issue("manual", 1000)
+    assert chat(base, manual).status_code == 200  # hand-issued tokens ignore the guest pool
+    quota = httpx.get(f"{base}/v1/quota", headers={"Authorization": f"Bearer {a}"}).json()
+    assert quota["state"] == "day_exhausted" and quota["resets_at"] > 0
+    server.shutdown()
 
 
 def test_tokens_are_stored_hashed(env):

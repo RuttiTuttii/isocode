@@ -23,6 +23,14 @@ $DOMAIN {
 	respond / "isocode" 200
 }
 CADDY
+# behind caddy every request comes from 127.0.0.1; without this all guests would share one ip pool
+if grep -q '^ISOCODE_TRUST_PROXY=' /etc/isocode-cloud/env; then
+  sed -i 's/^ISOCODE_TRUST_PROXY=.*/ISOCODE_TRUST_PROXY=1/' /etc/isocode-cloud/env
+else
+  echo 'ISOCODE_TRUST_PROXY=1' >> /etc/isocode-cloud/env
+fi
+systemctl restart isocode-cloud
+
 caddy validate --config /etc/caddy/Caddyfile
 systemctl enable --now caddy
 systemctl reload caddy

@@ -346,6 +346,74 @@ def _cmd_provider_add(args: argparse.Namespace) -> int:
 SECRETS_HINT = ".harness/secrets.env"
 
 
+def _cmd_guest_login(args: argparse.Namespace) -> int:
+    """Guest mode: get a token and quota from the service, save it and the provider. Nothing to type."""
+    from harness import guest
+
+    root = Path(args.root).resolve()
+    url = (args.url or "").strip()
+    if not url:
+        try:
+            url = load_config(_config_file(args)).cloud.url
+        except Exception:
+            url = ""
+    if not url:
+        return fail(args, "cloud.url is not set: the IsoCode service address is unknown", 2, reason="no_service")
+    try:
+        granted = guest.register(url, guest.device_id())
+    except guest.GuestError as exc:
+        return fail(args, str(exc), 1, reason=exc.code or "guest_error")
+    write_secret(root, guest.TOKEN_ENV, granted["token"])
+    model = args.model or guest.first_model(url)
+    add = argparse.Namespace(
+        root=args.root, config=args.config, name=guest.PROVIDER_NAME, base_url=url.rstrip("/"), protocol="openai",
+        model=model, key_env=guest.TOKEN_ENV, key_stdin=False, max_concurrency=2,
+        keep_others=bool(args.fallback) or args.keep_others, json=False,
+    )
+    import contextlib
+
+    # provider add chats on stdout; under --json stdout must carry exactly one envelope
+    with contextlib.redirect_stdout(sys.stderr) if is_json(args) else contextlib.nullcontext():
+        code = _cmd_provider_add(add)
+    if code != 0:
+        return code
+    if args.fallback:
+        # the guest provider hands over to this one when the service is down or the quota is gone
+        import yaml
+
+        path = _config_file(args)
+        data = _read_raw_config(path)
+        for entry in data.get("providers", []):
+            if entry.get("name") == guest.PROVIDER_NAME:
+                entry["fallback"] = args.fallback
+        path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    view = {k: v for k, v in granted.items() if k != "token"}
+    tell(args, f"guest connected: {view.get('remaining')} of {view.get('total')} tokens left, model {model or 'default'}")
+    if is_json(args):
+        emit_ok({"provider": guest.PROVIDER_NAME, "model": model, "quota": view})
+    return 0
+
+
+def _cmd_guest_status(args: argparse.Namespace) -> int:
+    from harness import guest
+
+    root = Path(args.root).resolve()
+    token = read_secrets(root).get(guest.TOKEN_ENV, "")
+    if not token:
+        return fail(args, "not signed in as a guest, run: harness guest login", 2, reason="no_guest")
+    try:
+        url = args.url or load_config(_config_file(args)).cloud.url
+        if not url:
+            url = next(p.base_url for p in load_config(_config_file(args)).providers if p.name == guest.PROVIDER_NAME)
+        view = guest.quota(url, token)
+    except (guest.GuestError, StopIteration) as exc:
+        return fail(args, str(exc) or "service address unknown", 1, reason=getattr(exc, "code", "") or "guest_error")
+    tell(args, f"{view['state']}: {view['remaining']} of {view['total']} tokens left")
+    if is_json(args):
+        emit_ok({"quota": view})
+    return 0
+
+
 def _cmd_provider_list(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     path = _config_file(args)
@@ -992,6 +1060,22 @@ def build_parser() -> argparse.ArgumentParser:
     plist.add_argument("--root", default=".", help="project root")
     plist.add_argument("--config", default=None, help="config path override")
     plist.set_defaults(func=_cmd_provider_list)
+
+    guest_p = sub.add_parser("guest", help="guest mode: free quota from the IsoCode service, no key needed")
+    guest_sub = guest_p.add_subparsers(dest="guest_cmd", required=True)
+    glogin = guest_sub.add_parser("login", help="get this machine's guest token and save the provider", parents=[jp])
+    glogin.add_argument("--root", default=".", help="project root")
+    glogin.add_argument("--config", default=None, help="config path override")
+    glogin.add_argument("--url", default="", help="service address, default cloud.url from config")
+    glogin.add_argument("--model", default="", help="default model, default the first one the service offers")
+    glogin.add_argument("--fallback", default="", help="provider to hand over to when the service is down or out of quota")
+    glogin.add_argument("--keep-others", action="store_true", help="do not switch other providers off")
+    glogin.set_defaults(func=_cmd_guest_login)
+    gstatus = guest_sub.add_parser("status", help="remaining guest quota", parents=[jp])
+    gstatus.add_argument("--root", default=".", help="project root")
+    gstatus.add_argument("--config", default=None, help="config path override")
+    gstatus.add_argument("--url", default="", help="service address override")
+    gstatus.set_defaults(func=_cmd_guest_status)
 
     task_p = sub.add_parser("task", help="inspect a task snapshot")
     task_sub = task_p.add_subparsers(dest="task_cmd", required=True)

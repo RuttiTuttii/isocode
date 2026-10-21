@@ -11,9 +11,12 @@ needs no new packages. the desktop app sees it as a normal `openai` provider, no
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -41,7 +44,15 @@ CREATE TABLE IF NOT EXISTS usage_log (
     prompt INTEGER NOT NULL, completion INTEGER NOT NULL, status INTEGER NOT NULL, ms INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS signups (ip TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (ip, day));
+CREATE TABLE IF NOT EXISTS ip_usage (ip TEXT NOT NULL, day TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (ip, day));
+CREATE TABLE IF NOT EXISTS global_usage (day TEXT PRIMARY KEY, used INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
+
+# columns added after the first release; ALTER keeps the live database working
+MIGRATIONS = (
+    "ALTER TABLE tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'issued'",   # 'guest' tokens share the ip and global pools
+)
 
 
 @dataclass(frozen=True)
@@ -57,7 +68,9 @@ class Settings:
     open_signup: bool = False           # POST /v1/guest; off by default, tokens come from the cli
     signup_quota: int = 200_000
     signup_daily: int = 50_000
-    signups_per_ip_day: int = 3
+    guest_ip_daily: int = 1_000_000     # all guests behind one ip (a college nat) share this per day
+    global_daily: int = 3_000_000       # all guests together per day, protects the upstream balance
+    signups_per_ip_day: int = 30        # new devices per ip per day
     trust_proxy: bool = False           # read the client ip from x-forwarded-for (behind nginx only)
 
     @classmethod
@@ -75,8 +88,14 @@ class Settings:
             open_signup=env("ISOCODE_OPEN_SIGNUP", "0") == "1",
             signup_quota=int(env("ISOCODE_SIGNUP_QUOTA", cls.signup_quota)),
             signup_daily=int(env("ISOCODE_SIGNUP_DAILY", cls.signup_daily)),
+            guest_ip_daily=int(env("ISOCODE_GUEST_IP_DAILY", cls.guest_ip_daily)),
+            global_daily=int(env("ISOCODE_GLOBAL_DAILY", cls.global_daily)),
+            signups_per_ip_day=int(env("ISOCODE_SIGNUPS_PER_IP_DAY", cls.signups_per_ip_day)),
             trust_proxy=env("ISOCODE_TRUST_PROXY", "0") == "1",
         )
+
+
+DEVICE_ID = re.compile(r"[A-Za-z0-9-]{16,64}")
 
 
 def _today() -> str:
@@ -87,6 +106,11 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _next_midnight() -> int:
+    now = time.time()
+    return int(now - now % 86400 + 86400)
+
+
 class Store:
     # a connection per operation, wal mode, BEGIN IMMEDIATE around every write so threads cannot race the counters
     def __init__(self, path: str):
@@ -94,6 +118,13 @@ class Store:
         with self._conn() as c:
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
+            have = {r["name"] for r in c.execute("PRAGMA table_info(tokens)")}
+            for stmt in MIGRATIONS:
+                column = stmt.split("ADD COLUMN ")[1].split()[0]
+                if column not in have:
+                    c.execute(stmt)
+            if not c.execute("SELECT 1 FROM meta WHERE k='secret'").fetchone():
+                c.execute("INSERT INTO meta VALUES ('secret', ?)", (secrets.token_hex(32),))
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
@@ -109,20 +140,55 @@ class Store:
             )
         return token
 
+    def guest_token(self, device_id: str) -> str:
+        # derived from the device id and a server secret: registering again returns the same token,
+        # and the database still stores only its hash
+        with self._conn() as c:
+            secret = c.execute("SELECT v FROM meta WHERE k='secret'").fetchone()["v"]
+        mac = hmac.new(secret.encode(), device_id.encode(), hashlib.sha256).digest()
+        return "isc_" + base64.urlsafe_b64encode(mac)[:32].decode()
+
+    def register_guest(self, device_id: str, quota: int, daily: int) -> tuple[str, bool]:
+        # returns (token, created)
+        token = self.guest_token(device_id)
+        with self._conn() as c:
+            created = c.execute(
+                "INSERT OR IGNORE INTO tokens (id, label, quota_total, daily_limit, created_at, kind) VALUES (?,?,?,?,?,'guest')",
+                (_hash(token), "guest:" + device_id[:8], quota, daily, int(time.time())),
+            ).rowcount == 1
+        return token, created
+
+    def pool_left(self, ip: str, per_ip: int, global_cap: int) -> int:
+        # what the ip and the whole service may still spend today on guests
+        with self._conn() as c:
+            mine = c.execute("SELECT used FROM ip_usage WHERE ip=? AND day=?", (ip, _today())).fetchone()
+            total = c.execute("SELECT used FROM global_usage WHERE day=?", (_today(),)).fetchone()
+        return max(min(per_ip - (mine["used"] if mine else 0), global_cap - (total["used"] if total else 0)), 0)
+
     def lookup(self, token: str) -> sqlite3.Row | None:
         with self._conn() as c:
             return c.execute("SELECT * FROM tokens WHERE id=?", (_hash(token),)).fetchone()
 
     @staticmethod
+    def lifetime_left(row: sqlite3.Row) -> int:
+        return max(row["quota_total"] - row["used"], 0)
+
+    @staticmethod
+    def day_left(row: sqlite3.Row) -> int | None:
+        # None means the token has no daily cap
+        if not row["daily_limit"]:
+            return None
+        day_used = row["day_used"] if row["day"] == _today() else 0
+        return max(row["daily_limit"] - day_used, 0)
+
+    @staticmethod
     def remaining(row: sqlite3.Row) -> int:
         # the smaller of lifetime budget and what is left today
-        left = row["quota_total"] - row["used"]
-        if row["daily_limit"]:
-            day_used = row["day_used"] if row["day"] == _today() else 0
-            left = min(left, row["daily_limit"] - day_used)
-        return max(left, 0)
+        day = Store.day_left(row)
+        left = Store.lifetime_left(row)
+        return left if day is None else min(left, day)
 
-    def charge(self, token_id: str, model: str, prompt: int, completion: int, status: int, ms: int) -> None:
+    def charge(self, token_id: str, model: str, prompt: int, completion: int, status: int, ms: int, ip: str = "") -> None:
         total = prompt + completion
         with self._conn() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -132,6 +198,10 @@ class Store:
                 "UPDATE tokens SET used=used+?, day=?, day_used=? WHERE id=?",
                 (total, _today(), day_used + total, token_id),
             )
+            kind = c.execute("SELECT kind FROM tokens WHERE id=?", (token_id,)).fetchone()
+            if kind and kind["kind"] == "guest":
+                c.execute("INSERT INTO ip_usage VALUES (?,?,?) ON CONFLICT(ip, day) DO UPDATE SET used=used+?", (ip, _today(), total, total))
+                c.execute("INSERT INTO global_usage VALUES (?,?) ON CONFLICT(day) DO UPDATE SET used=used+?", (_today(), total, total))
             c.execute(
                 "INSERT INTO usage_log VALUES (?,?,?,?,?,?,?)",
                 (int(time.time()), token_id, model, prompt, completion, status, ms),
@@ -251,7 +321,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             elif self.path == "/v1/quota":
                 row = self._auth()
                 if row:
-                    self._send(200, {"remaining": gw.store.remaining(row), "used": row["used"], "total": row["quota_total"]})
+                    self._send(200, self._quota_view(row))
             else:
                 self._error(404, "not_found", "unknown path")
 
@@ -263,14 +333,49 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             else:
                 self._error(404, "not_found", "unknown path")
 
+        def _pool_left(self, row: sqlite3.Row) -> int | None:
+            # only guest tokens share the per-ip and global daily pools; tokens issued by hand do not
+            if row["kind"] != "guest":
+                return None
+            s = gw.settings
+            return gw.store.pool_left(self._client_ip(), s.guest_ip_daily, s.global_daily)
+
+        def _quota_view(self, row: sqlite3.Row) -> dict:
+            pool = self._pool_left(row)
+            lifetime = gw.store.lifetime_left(row)
+            day = gw.store.day_left(row)
+            left = gw.store.remaining(row)
+            if pool is not None:
+                left = min(left, pool)
+            if lifetime <= 0:
+                state = "exhausted"
+            elif left <= 0:
+                state = "day_exhausted" if (day == 0 or pool == 0) else "exhausted"
+            else:
+                state = "ok"
+            return {
+                "state": state, "remaining": left, "used": row["used"], "total": row["quota_total"],
+                "day_remaining": day, "resets_at": _next_midnight(), "kind": row["kind"],
+            }
+
         def _signup(self) -> None:
             s = gw.settings
             if not s.open_signup:
-                return self._error(403, "signup_closed", "ask the owner for a guest token")
-            if not gw.store.signup_slot(self._client_ip(), s.signups_per_ip_day):
-                return self._error(429, "signup_limit", "too many guest tokens from this address today")
-            token = gw.store.issue("guest", s.signup_quota, s.signup_daily)
-            self._send(200, {"token": token, "quota": s.signup_quota, "daily_limit": s.signup_daily})
+                return self._error(403, "signup_closed", "guest mode is switched off on this service")
+            body = self._body()
+            if body is None:
+                return
+            device_id = body.get("device_id")
+            if not isinstance(device_id, str) or not DEVICE_ID.fullmatch(device_id):
+                return self._error(400, "bad_request", "device_id must be 16-64 chars of [A-Za-z0-9-]")
+            existing = gw.store.lookup(gw.store.guest_token(device_id))
+            if existing is None:
+                if not gw.store.signup_slot(self._client_ip(), s.signups_per_ip_day):
+                    return self._error(429, "signup_limit", "too many new devices from this address today")
+                gw.store.register_guest(device_id, s.signup_quota, s.signup_daily)
+                existing = gw.store.lookup(gw.store.guest_token(device_id))
+            log("guest", device=device_id[:8], ip=self._client_ip(), new=existing["used"] == 0)
+            self._send(200, {"token": gw.store.guest_token(device_id), **self._quota_view(existing)})
 
         def _chat(self) -> None:
             s = gw.settings
@@ -291,9 +396,11 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             model = gw.resolve_model(str(body.get("model", "")))
             if model is None:
                 return self._error(400, "unknown_model", f"allowed models: {list(s.models)}")
-            left = gw.store.remaining(row)
+            view = self._quota_view(row)
+            left = view["remaining"]
             if left <= 0:
-                return self._error(429, "quota_exceeded", "guest quota is used up, add your own provider in settings")
+                code = "quota_day_exceeded" if view["state"] == "day_exhausted" else "quota_exceeded"
+                return self._error(429, code, f"guest quota is used up (state {view['state']}), resets_at {view['resets_at']}")
             if not s.upstream_url:
                 return self._error(503, "no_upstream", "upstream is not configured")
 
@@ -336,7 +443,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             usage = data.get("usage") or {}
             prompt = int(usage.get("prompt_tokens") or sum(len(m["content"]) for m in messages) // 4)
             completion = int(usage.get("completion_tokens") or len(data["choices"][0]["message"]["content"]) // 4)
-            gw.store.charge(row["id"], model, prompt, completion, resp.status_code, ms)
+            gw.store.charge(row["id"], model, prompt, completion, resp.status_code, ms, self._client_ip())
             log("chat", token=row["label"], model=model, prompt=prompt, completion=completion, ms=ms)
             self._send(200, data, {"X-Isocode-Remaining": str(max(left - prompt - completion, 0))})
 
