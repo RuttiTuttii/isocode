@@ -7,6 +7,7 @@
   import DesignSystem from "./components/DesignSystem.svelte";
   import Onboarding from "./components/Onboarding.svelte";
   import Login from "./components/login/Login.svelte";
+  import TitleBar, { titleBarVisible } from "./components/TitleBar.svelte";
   import Workspace from "./components/Workspace.svelte";
   import AgentMark from "./components/ui/AgentMark.svelte";
   import { runPreflight } from "./lib/api";
@@ -17,6 +18,9 @@
   let hash = $state(location.hash);
   // the query part only feeds browser previews, the route is what comes before it
   const route = $derived(hash.split("?")[0]);
+  // Windows draws no system frame (decorations are off there), so the shell draws its own bar above every screen
+  // (the browser preview keeps it once asked for: screens rewrite the hash and drop the query)
+  let titlebar = $state(titleBarVisible(location.hash));
   let finished = $state(loadSetup().done);
 
   const guarded = inTauri() || location.hash.includes("preflight=") || location.search.includes("preflight=");
@@ -43,7 +47,9 @@
   }
 </script>
 
-<svelte:window onhashchange={() => (hash = location.hash)} />
+<svelte:window onhashchange={() => { hash = location.hash; if (!titlebar && titleBarVisible(hash)) titlebar = true; }} />
+
+{#if titlebar}<TitleBar />{/if}
 
 {#if gate === "checking"}
   <div class="boot" role="status">
@@ -64,7 +70,7 @@
 
 <style>
   /* the offline check takes a blink; the mark only shows up if it takes longer than that */
-  .boot { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; background: var(--bg); }
+  .boot { display: grid; place-items: center; min-height: calc(100vh - var(--titlebar-h)); min-height: calc(100dvh - var(--titlebar-h)); background: var(--bg); }
   .seal { display: grid; animation: m-fade var(--dur-slow) var(--ease-out) both; animation-delay: var(--dur-slow); }
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>

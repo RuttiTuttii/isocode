@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "IsoCode",
+        "width": 1100,
+        "height": 760,
+        "decorations": false,
+        "shadow": true,
+        "transparent": false,
+        "resizable": true
+      }
+    ]
+  }
+}
