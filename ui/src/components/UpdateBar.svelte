@@ -1,6 +1,6 @@
 <script lang="ts">
   // app update: a quiet version line with «Проверить обновления» in the sidebar footer and, when a new version
-  // exists, a non-modal card in the corner («Обновить» / «Позже», progress, retry). nothing for portable copies.
+  // exists, a non-modal card in the sidebar footer («Обновить» / «Позже», progress, retry). nothing for portable copies.
   import { onMount } from "svelte";
   import AgentMark from "./ui/AgentMark.svelte";
   import { inTauri } from "../lib/env";
@@ -39,7 +39,7 @@
     if (s.phase === "error") return s.error;
     return "";
   });
-  const notes = $derived(shortNotes(s.update?.notes));
+  const notes = $derived(shortNotes(s.update?.notes, 140));
   const verdict = $derived(
     s.phase === "checking" ? "Проверяю…"
       : s.verdict === "current" ? `У вас последняя версия ${s.version}`
@@ -50,20 +50,13 @@
 </script>
 
 {#if s.portable === false}
-  <div class="line">
-    <span class="ver">версия <code>{s.version || "—"}</code></span>
-    <button type="button" class="link" disabled={s.phase === "checking" || busy} onclick={() => updater?.checkNow(true)}>Проверить обновления</button>
-    <span class="verdict" role="status" aria-live="polite">{verdict}</span>
-  </div>
-
   {#if bannerVisible(s) && s.update}
     <section class="card m-rise t-{s.phase === 'error' ? 'danger' : 'info'}" aria-label="Обновление приложения">
-      <span class="icon"><AgentMark state={s.phase === "error" ? "error" : busy ? "reading" : "idle"} size={20} still={!busy} label={s.phase === "error" ? "ошибка" : "обновление"} /></span>
       <div class="body">
-        <b>{s.phase === "error" ? "Обновление не установлено" : `Доступна версия ${s.update.version}`}</b>
+        <b class="head"><AgentMark state={s.phase === "error" ? "error" : "idle"} size={20} still={s.phase !== "error"} label={s.phase === "error" ? "ошибка" : "обновление"} /><span>{s.phase === "error" ? "Обновление не установлено" : `Доступна версия ${s.update.version}`}</span></b>
 
         {#if s.phase === "available"}
-          {#if notes}<p class="notes">{notes}</p>{/if}
+          {#if notes}<p class="notes clamp" title={notes}>{notes}</p>{/if}
           <div class="actions">
             <button type="button" class="btn primary" onclick={() => updater?.install()}>Обновить</button>
             <button type="button" class="btn" onclick={() => updater?.later()}>Позже</button>
@@ -84,6 +77,12 @@
     </section>
   {/if}
 
+  <div class="line">
+    <span class="ver">версия <code>{s.version || "—"}</code></span>
+    <button type="button" class="link" disabled={s.phase === "checking" || busy} onclick={() => updater?.checkNow(true)}>Проверить обновления</button>
+    <span class="verdict" role="status" aria-live="polite">{verdict}</span>
+  </div>
+
   <p class="sr-only" role="status" aria-live="polite">{announce}</p>
 {/if}
 
@@ -96,16 +95,17 @@
   .verdict { flex-basis: 100%; min-height: 1.2em; color: var(--text-muted); }
   .verdict:empty { display: none; }
 
-  .card { --tone: var(--info); --tone-soft: var(--info-soft); position: fixed; right: var(--space-5); bottom: var(--space-5); z-index: var(--z-toast); width: min(23rem, calc(100vw - 2 * var(--space-4))); display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: var(--space-3); padding: var(--space-3) var(--space-4); background: color-mix(in srgb, var(--tone-soft) 70%, var(--surface-raised)); border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--border)); border-left: 3px solid var(--tone); border-radius: var(--radius-md); box-shadow: var(--shadow-2); }
+  .card { --tone: var(--info); --tone-soft: var(--info-soft); display: block; padding: var(--space-3); background: color-mix(in srgb, var(--tone-soft) 70%, var(--surface-raised)); border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--border)); border-left: 3px solid var(--tone); border-radius: var(--radius-md); }
   .t-danger { --tone: var(--danger); --tone-soft: var(--danger-soft); }
-  .icon { display: grid; place-items: start center; padding-top: 1px; }
+  .head { display: flex; align-items: center; gap: var(--space-2); }
   .body { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; font-size: var(--fs-sm); line-height: var(--lh-body); color: var(--text-muted); }
   b { color: var(--tone); font-weight: 600; }
   p { margin: 0; }
   .notes { overflow-wrap: anywhere; }
+  .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 
-  .actions { display: flex; gap: var(--space-2); margin-top: var(--space-1); }
-  .btn { min-height: 30px; padding: 0 var(--space-4); background: var(--surface-raised); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: 500; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard); }
+  .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-1); }
+  .btn { min-height: 30px; padding: 0 var(--space-3); background: var(--surface-raised); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: 500; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard); }
   .btn:hover { background: var(--surface-sunken); }
   .btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-inverse); }
   .btn.primary:hover { background: var(--accent-text); border-color: var(--accent-text); }
