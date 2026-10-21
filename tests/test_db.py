@@ -49,3 +49,33 @@ def test_task_show_cli_returns_public_snapshot(tmp_path, capsys):
     assert task_id in output
     assert branch in output
     assert "CLARIFYING" in output
+
+
+def test_init_db_and_table_names_close_their_handles(tmp_path, monkeypatch):
+    # an open handle keeps the folder locked on windows (no rename, no delete) until the garbage collector runs
+    import gc
+    import sqlite3
+
+    import pytest
+
+    from harness import db
+
+    made: list[sqlite3.Connection] = []
+    real = db.connect
+
+    def spy(path):
+        conn = real(path)
+        made.append(conn)
+        return conn
+
+    monkeypatch.setattr(db, "connect", spy)
+    gc.disable()
+    try:
+        path = db.init_db(tmp_path / ".harness" / "h.db")
+        db.table_names(path)
+        assert len(made) == 2
+        for conn in made:
+            with pytest.raises(sqlite3.ProgrammingError):
+                conn.execute("select 1")
+    finally:
+        gc.enable()

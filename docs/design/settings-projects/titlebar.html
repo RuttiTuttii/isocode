@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>заголовок окна windows</title>
+<link rel="stylesheet" href="../../../ui/src/styles/tokens.css">
+<link rel="stylesheet" href="../../../ui/src/styles/motion.css">
+<link rel="stylesheet" href="../../../ui/src/styles/type.css">
+<link rel="stylesheet" href="proposed-tokens.css">
+<link rel="stylesheet" href="kit.css">
+<style>
+  body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  /* the "desktop" behind the window, mock only */
+  .desk { flex: 1; min-height: 0; position: relative; display: grid; grid-template-columns: 1fr 22rem; gap: var(--space-6); padding: var(--space-6); background: var(--surface-sunken); }
+  html[data-state="maximized"] .desk { padding: 0; grid-template-columns: 1fr; }
+
+  /* ---------------- the window ---------------- */
+  .win {
+    min-width: 0; min-height: 0; align-self: start;
+    height: 100%;
+    display: flex; flex-direction: column;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--window-radius);
+    box-shadow: var(--shadow-3);
+    overflow: hidden;
+  }
+  html[data-state="maximized"] .win { border: 0; border-radius: 0; box-shadow: none; }
+  html[data-state="inactive"] .win { box-shadow: var(--shadow-2); border-color: var(--border); }
+
+  /* ---------------- title bar ---------------- */
+  .tb {
+    flex: none; height: var(--titlebar-h);
+    display: flex; align-items: stretch;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    user-select: none;
+    font: 400 var(--fs-xs) / 1 var(--font-sans);
+    color: var(--text);
+    transition: color var(--dur-fast) var(--ease-standard);
+  }
+  .tb-drag { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); padding-left: var(--space-3); }
+  .tb-mark { width: 16px; height: 16px; flex: none; }
+  .tb-mark .a { fill: var(--accent); }
+  .tb-mark .b { fill: currentColor; }
+  .tb-name { font-weight: 500; white-space: nowrap; }
+  .tb-ctx { color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .tb-ctx::before { content: "·"; margin: 0 var(--space-2) 0 0; color: var(--text-faint); }
+
+  .caps { display: flex; flex: none; }
+  .cap {
+    width: var(--caption-w); height: 100%;
+    display: grid; place-items: center;
+    padding: 0; border: 0; border-radius: 0;
+    background: transparent; color: var(--text);
+    cursor: default;
+    transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+  }
+  .cap svg { width: var(--caption-glyph); height: var(--caption-glyph); fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: crispEdges; overflow: visible; }
+  .cap .x { shape-rendering: geometricPrecision; }
+  .cap:hover, .cap.is-hover { background: color-mix(in oklab, var(--text) 9%, transparent); }
+  .cap:active, .cap.is-press { background: color-mix(in oklab, var(--text) 5%, transparent); color: var(--text-muted); }
+  .cap.close:hover, .cap.close.is-hover { background: var(--caption-close-bg); color: var(--caption-close-fg); }
+  .cap.close:active, .cap.close.is-press { background: var(--caption-close-bg-press); color: var(--caption-close-fg); }
+  .cap:focus-visible, .cap.is-focus { box-shadow: inset 0 0 0 2px var(--focus); }
+  /* windowed: the close button follows the window's top-right radius */
+  html:not([data-state="maximized"]) #win .cap.close { border-top-right-radius: calc(var(--window-radius) - 1px); }
+
+  /* inactive window: everything quieter, the mark loses its rose */
+  html[data-state="inactive"] .tb { color: var(--text-faint); }
+  html[data-state="inactive"] .tb-ctx { color: var(--text-faint); }
+  html[data-state="inactive"] .tb-mark .a { fill: var(--text-faint); }
+  html[data-state="inactive"] .cap { color: var(--text-faint); }
+
+  /* ---------------- app content under the bar, simplified ---------------- */
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--sidebar-w) 1fr; }
+  .side { padding: var(--space-4); }
+  .sk { display: block; height: 0.65rem; border-radius: var(--radius-xs); background: var(--surface-sunken); }
+  .ph { padding: var(--space-5) var(--space-6); display: grid; gap: var(--space-3); align-content: start; }
+  .ph h1 { font: 400 var(--fs-2xl) / 1.1 var(--font-display); letter-spacing: var(--tracking-tight); }
+  .ph .blk { height: 7rem; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-1); }
+
+  /* ---------------- zoom panel: caption at x3, mock only ---------------- */
+  .zoom { align-self: start; display: grid; gap: var(--space-4); padding: var(--space-4); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-2); }
+  html[data-state="maximized"] .zoom { position: absolute; right: var(--space-6); bottom: var(--space-6); width: 22rem; }
+  .zoom .big { display: flex; justify-content: flex-end; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface); }
+  .zoom .big .caps { transform: scale(2); transform-origin: right top; margin: 0 0 var(--titlebar-h) calc(var(--caption-w) * -3); height: var(--titlebar-h); }
+  .zoom dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); font-size: var(--fs-xs); }
+  .zoom dt { color: var(--text-muted); }
+  .zoom dd { margin: 0; font-family: var(--font-mono); }
+</style>
+</head>
+<body>
+<div class="desk">
+  <div class="win" id="win">
+    <header class="tb" data-tauri-drag-region>
+      <div class="tb-drag" data-tauri-drag-region>
+        <svg class="tb-mark" viewBox="260 190 500 640" aria-hidden="true"><g transform="translate(-44 -6)"><path class="a" d="M672 228c40-2 62 26 44 68-62 142-134 304-206 462l-66-14c64-166 144-346 218-496 0 0 4-18 10-20z"/><path class="b" d="M628 218c42-4 64 24 46 68-66 146-142 316-214 474l-68-14c68-172 150-352 226-504 0 0 4-18 10-24z"/></g></svg>
+        <span class="tb-name">IsoCode</span>
+        <span class="tb-ctx">isocode · Оркестратор</span>
+      </div>
+      <div class="caps" role="group" aria-label="управление окном">
+        <button class="cap min" type="button" aria-label="Свернуть" title="Свернуть"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
+        <button class="cap max" type="button" aria-label="Развернуть" title="Развернуть" data-hide="maximized"><svg viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" rx="1"/></svg></button>
+        <button class="cap max" type="button" aria-label="Восстановить" title="Восстановить" data-show="maximized"><svg viewBox="0 0 10 10"><rect x="0.5" y="2.5" width="7" height="7" rx="1"/><path d="M2.5 2.5V1.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1"/></svg></button>
+        <button class="cap close" type="button" aria-label="Закрыть" title="Закрыть"><svg class="x" viewBox="0 0 10 10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg></button>
+      </div>
+    </header>
+    <div class="body">
+      <aside class="side">
+        <div class="logo">isocode<span>/</span></div>
+        <div style="display:grid;gap:var(--space-3);margin-top:var(--space-5)"><span class="sk" style="width:80%"></span><span class="sk" style="width:60%"></span><span class="sk" style="width:70%"></span></div>
+      </aside>
+      <main class="ph">
+        <h1>Оркестратор</h1>
+        <span class="sk" style="width:30%"></span>
+        <div class="blk"></div>
+        <div class="blk"></div>
+      </main>
+    </div>
+  </div>
+
+  <aside class="zoom" aria-label="кнопки окна крупно">
+    <span class="t-label">кнопки окна, ×2</span>
+    <div class="big" id="big"></div>
+    <dl>
+      <dt>состояние</dt><dd id="z-state">в окне</dd>
+      <dt>высота</dt><dd>32 px</dd>
+      <dt>кнопка</dt><dd>46 × 32, значок 10 px</dd>
+      <dt>hover</dt><dd>--text 9% поверх</dd>
+      <dt>закрыть</dt><dd>--caption-close-bg</dd>
+      <dt>фокус</dt><dd>inset 2px --focus</dd>
+    </dl>
+  </aside>
+</div>
+
+<script>
+  window.MOCK_STATES = [
+    { id: 'windowed', label: 'в окне' },
+    { id: 'maximized', label: 'развёрнуто' },
+    { id: 'inactive', label: 'неактивное окно' },
+    { id: 'hover-min', label: 'hover: свернуть' },
+    { id: 'hover-max', label: 'hover: развернуть' },
+    { id: 'hover-close', label: 'hover: закрыть' },
+    { id: 'press-close', label: 'нажато: закрыть' },
+    { id: 'focus', label: 'фокус с клавиатуры' },
+  ];
+  const LABEL = { windowed: 'в окне', maximized: 'развёрнуто', inactive: 'окно не в фокусе', 'hover-min': 'наведение', 'hover-max': 'наведение', 'hover-close': 'наведение', 'press-close': 'нажатие', focus: 'фокус (Tab)' };
+  window.onMockState = (id) => {
+    document.querySelectorAll('[data-hide]').forEach((el) => { el.hidden = el.dataset.hide.split(' ').includes(id); });
+    document.querySelectorAll('.cap').forEach((c) => c.classList.remove('is-hover', 'is-press', 'is-focus'));
+    const pick = (sel) => document.querySelector('#win ' + sel + ':not([hidden])');
+    if (id === 'hover-min') pick('.cap.min').classList.add('is-hover');
+    if (id === 'hover-max') pick('.cap.max').classList.add('is-hover');
+    if (id === 'hover-close') pick('.cap.close').classList.add('is-hover');
+    if (id === 'press-close') pick('.cap.close').classList.add('is-press');
+    if (id === 'focus') pick('.cap.max').classList.add('is-focus');
+    const big = document.getElementById('big');
+    const caps = document.querySelector('#win .caps').cloneNode(true);
+    caps.setAttribute('aria-hidden', 'true'); caps.removeAttribute('role');
+    caps.querySelectorAll('button').forEach((b) => b.tabIndex = -1);
+    big.replaceChildren(caps);
+    document.getElementById('z-state').textContent = LABEL[id];
+  };
+</script>
+<script src="kit.js"></script>
+</body>
+</html>

@@ -8,11 +8,13 @@
     "build": "svelte-check --tsconfig ./tsconfig.json && vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test:events": "node --test scripts/events.test.ts scripts/setup.test.ts"
+    "test:events": "node --test scripts/events.test.ts scripts/setup.test.ts scripts/projects.test.ts scripts/guest.test.ts scripts/search.test.ts scripts/update.test.ts scripts/gitfix.test.ts scripts/settings.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-shell": "^2.3.6",
+    "@tauri-apps/plugin-updater": "^2.14.0",
     "svelte": "^5.57.1"
   },
   "devDependencies": {

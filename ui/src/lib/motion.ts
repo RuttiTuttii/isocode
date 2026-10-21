@@ -2,9 +2,13 @@
 
 import type { Action } from "svelte/action";
 
-const reducedMotion = () =>
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
-  document.documentElement.dataset.motion === "off";
+// data-motion wins over the system: "full" plays everything even when the system asks for less
+const reducedMotion = () => {
+  const level = document.documentElement.dataset.motion;
+  if (level === "off" || level === "reduced") return true;
+  if (level === "full") return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+};
 
 // reveal once when the element scrolls into view: <section use:reveal>
 export const reveal: Action<HTMLElement, { threshold?: number } | undefined> = (node, options) => {

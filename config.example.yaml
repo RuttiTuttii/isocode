@@ -23,6 +23,15 @@ providers:
     max_concurrency: 3
     is_active: false
 
+# guest service with a fallback chain: if it is down or the quota is gone, requests move to the next provider
+# (each provider answers with its own default_model, so set one on every link of the chain)
+#  - name: "isocode-guest"
+#    base_url: "https://<your-domain>/isocode/api"
+#    protocol_type: "openai"
+#    api_key: "{env:ISOCODE_GUEST_TOKEN}"
+#    default_model: "deepseek-v4.1-flash"
+#    fallback: "local-ollama"
+
 # global safety rails for parallel subagents
 concurrency:
   default_limit: 3
@@ -40,6 +49,10 @@ sandbox:
   image_sha256: ""
   network: "none"
   worktrees_dir: ".harness/worktrees"
+
+# the IsoCode service: guest mode (free quota, no key) and later accounts. empty = guest mode is off
+cloud:
+  url: "https://moscow.fragmentzal.store/isocode/api"
 
 # sidecar analyzers, empty command means builtin only (graceful fallback)
 mcp:

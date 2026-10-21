@@ -1,0 +1,49 @@
+/* proposed tokens for first run, projects, settings and the windows title bar.
+   when integrating, move geometry into ui/src/styles/tokens.css (workspace geometry block),
+   the motion block into motion.css. two colors are new, both for the windows close button,
+   see SPEC.md "токены" for why --danger does not fit. */
+:root {
+  /* first run: one centered column */
+  --setup-w: 720px;
+
+  /* modal dialog (new project) */
+  --dialog-w: 560px;
+  --dialog-top: 12vh;
+
+  /* project switcher popover in the sidebar */
+  --switcher-w: 340px;
+  --switcher-max-h: min(440px, 64vh);
+
+  /* settings: one readable column of rows, the section nav reuses --sidebar-w */
+  --settings-w: 680px;
+  --settings-label-w: 200px;   /* left column of a setting row: name + hint */
+
+  /* switches and segmented controls, shared */
+  --switch-w: 2.25rem;
+  --switch-h: 1.25rem;
+
+  /* windows 11 caption: 32px bar, 46px wide buttons, 10px glyphs */
+  --titlebar-h: 32px;
+  --caption-w: 46px;
+  --caption-glyph: 10px;
+  --window-radius: 8px;          /* windows 11 rounds unmaximized windows */
+
+  /* the close button is the one place the os dictates a color: windows 11 uses
+     this exact red in both themes, users read it as "close" before reading the glyph.
+     --danger is the brand's muted red and turns pink in dark, white on it fails 3:1 there. */
+  --caption-close-bg: #c42b1c;
+  --caption-close-bg-press: #c84031;
+  --caption-close-fg: #ffffff;
+}
+
+/* motion level "reduced": keep fades and color changes, drop travel and long ink strokes.
+   "off" and prefers-reduced-motion stay as in motion.css. the setting writes
+   data-motion="full|reduced|off" on <html>; "как в системе" removes the attribute. */
+:root[data-motion="reduced"] {
+  --dur-slow: 240ms;
+  --dur-slower: 320ms;
+  --dur-ink: 1ms;
+  --stagger: 0ms;
+  --rise: 0px;
+  --slide: 0px;
+}

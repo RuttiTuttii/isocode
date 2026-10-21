@@ -1,0 +1,40 @@
+name: assets
+# puts downloadable tools for the app on the gateway (portable git for windows machines that have none, no admin needed).
+# push a tag like assets-v1, or bump scripts/mingit.json and tag again. the app fetches them from our host, not from github.
+on:
+  push:
+    tags: ["assets-v*"]
+
+jobs:
+  git:
+    runs-on: ubuntu-latest
+    env:
+      API: https://moscow.fragmentzal.store/isocode/api
+      ADMIN: ${{ secrets.ISOCODE_ADMIN_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: the gateway fetches the pinned MinGit from git-for-windows itself and verifies sha256 and size
+        run: |
+          set -euo pipefail
+          # (pushing 38 MB from a runner through the relay chain stalls; the gateway reaches github directly)
+          tag=$(jq -r .tag scripts/mingit.json)
+          jq --arg url "https://github.com/git-for-windows/git/releases/download/$tag/$(jq -r .file scripts/mingit.json)" \
+             '{url: $url, file, sha256, size}' scripts/mingit.json > fetch.json
+          curl -fsS --retry 3 --retry-delay 5 --max-time 300 -X POST -H "Authorization: Bearer $ADMIN" \
+            -H 'Content-Type: application/json' --data-binary @fetch.json "$API/v1/admin/assets/fetch"; echo
+      - name: publish the manifest entry
+        run: |
+          set -euo pipefail
+          jq '{(.tool): {(.platform): {version, file, sha256, size}}}' scripts/mingit.json > manifest.json
+          curl -fsS -X PUT -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+            --data-binary @manifest.json "$API/v1/admin/assets/manifest"; echo
+      - name: verify what the app will find
+        run: |
+          set -euo pipefail
+          info=$(curl -fsS "$API/v1/assets/git/windows-x86_64")
+          echo "$info"
+          want=$(jq -r .size scripts/mingit.json)
+          got=$(curl -fsSI "$(echo "$info" | jq -r .url)" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2}')
+          [ "$got" = "$want" ] || { echo "served size $got, pinned $want"; exit 1; }
+          [ "$(echo "$info" | jq -r .sha256)" = "$(jq -r .sha256 scripts/mingit.json)" ] || { echo "manifest sha256 differs from the pin"; exit 1; }
+          echo "git is live on the gateway (size and checksum match the pin)"

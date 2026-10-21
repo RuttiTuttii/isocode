@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  activeSandbox, attentionChecks, blockingChecks, guestAvailable, guestReason, providerIdFor, providerPresets, reportText, rowState,
+  activeSandbox, attentionChecks, blockingChecks, classifyChecks, guestAvailable, guestReason, providerIdFor, shouldAutoGuest, providerPresets, reportText, rowState,
+  stepFromQuery, steps, stopsApp, summaryLine,
   type PreflightCheck, type PreflightReport,
 } from "../src/lib/setup.ts";
 
@@ -51,4 +52,79 @@ test("provider names: stable for known endpoints, host-based for other openai-pr
   assert.equal(providerIdFor(byId("anthropic"), "https://api.anthropic.com"), "anthropic");
   assert.equal(providerIdFor(byId("selfhosted"), "http://localhost:11434"), "selfhosted");
   assert.equal(providerIdFor(byId("guest"), ""), "isocode");
+});
+
+test("the guest connects by itself only on a clean first pass with the service answering", () => {
+  const clean = { available: true, direct: false, userPicked: false, attempted: false };
+  assert.equal(shouldAutoGuest(clean), true);
+  assert.equal(shouldAutoGuest({ ...clean, available: false }), false);
+  assert.equal(shouldAutoGuest({ ...clean, savedProvider: "anthropic" }), false);
+  assert.equal(shouldAutoGuest({ ...clean, savedProvider: "guest" }), false);
+  assert.equal(shouldAutoGuest({ ...clean, done: true }), false);
+  assert.equal(shouldAutoGuest({ ...clean, direct: true }), false);
+  assert.equal(shouldAutoGuest({ ...clean, userPicked: true }), false);
+  // cancelled, failed or succeeded once: never again, so a step back cannot loop
+  assert.equal(shouldAutoGuest({ ...clean, attempted: true }), false);
+});
+
+test("the two steps and the deep links of the sign-in screen", () => {
+  assert.deepEqual(steps.map((s) => s.id), ["computer", "model"]);
+  assert.equal(stepFromQuery("provider"), "model");
+  assert.equal(stepFromQuery("model"), "model");
+  assert.equal(stepFromQuery("computer"), "computer");
+  assert.equal(stepFromQuery(null), "computer");
+  assert.equal(stepFromQuery("sandbox"), "computer");
+});
+
+test("a missing git does not stop the app, any other blocking failure does", () => {
+  const git = row("git", "fail", true);
+  assert.deepEqual(stopsApp(report([git, row("disk", "ok")])), []);
+  assert.deepEqual(stopsApp(report([git, row("integrity", "fail", true)])).map((c) => c.id), ["integrity"]);
+});
+
+test("findings: git and the commit name block, disk and a missing container runtime only improve, the rest passes", () => {
+  const checks = [
+    row("platform", "ok", false, { detail: "Windows 11 x64, ядро в составе приложения" }),
+    row("git", "fail", true, { detail: "git не найден в PATH", data: { installable: true } }),
+    row("git_identity", "warn"),
+    row("disk", "warn", false, { detail: "свободно 6 ГБ" }),
+    row("sandbox", "ok", false, { data: { active: "wasi" } }),
+    row("internet", "ok"),
+    row("clock", "warn", false, { detail: "часы расходятся на 47 мин", hint: "Включите установку времени" }),
+  ];
+  const f = classifyChecks(report(checks));
+  assert.deepEqual(f.blocks.map((b) => [b.id, b.action]), [["git", "git_download"], ["git_identity", "git_identity"], ["clock", null]]);
+  assert.equal(f.blocks[0]?.title, "Git не найден");
+  assert.equal(f.blocks[2]?.text, "часы расходятся на 47 мин. Включите установку времени");
+  assert.deepEqual(f.improve.map((b) => b.id), ["disk", "sandbox"]);
+  assert.equal(f.improve[0]?.title, "Свободно 6 ГБ на диске");
+  assert.deepEqual(f.passed.map((c) => c.id), ["platform", "internet"]);
+});
+
+test("a tool that exists but fails keeps the core's words and offers no download", () => {
+  const f = classifyChecks(report([row("git", "fail", true, { detail: "git не запускается: x", hint: "Переустановите Git.", data: { path: "C:\\git.exe" } })]));
+  assert.equal(f.blocks[0]?.action, null);
+  assert.equal(f.blocks[0]?.title, "git");
+  assert.equal(f.blocks[0]?.text, "git не запускается: x. Переустановите Git.");
+});
+
+test("the image finding appears only with a container runtime and a missing image, and offers the pull only with an address", () => {
+  const ok = report([row("sandbox", "ok", false, { data: { active: "docker" } })]);
+  const missing = { runtime: "docker", present: false, image: "isocode/sandbox:0.1", imageUrl: "https://x/manifest.json" };
+  assert.deepEqual(classifyChecks(ok, missing).improve.map((i) => [i.id, i.action]), [["image", "sandbox_image"]]);
+  assert.equal(classifyChecks(ok, { ...missing, imageUrl: "" }).improve[0]?.action, null);
+  assert.equal(classifyChecks(ok, { ...missing, present: true }).improve.length, 0);
+  assert.equal(classifyChecks(ok, { ...missing, runtime: null }).improve.length, 0);
+  assert.equal(classifyChecks(ok, null).improve.length, 0);
+});
+
+test("the all-clear line names system, git, isolation and disk", () => {
+  const r = report([
+    row("platform", "ok", false, { detail: "Windows 11 x64, ядро в составе приложения" }),
+    row("git", "ok", false, { detail: "git version 2.45.1.windows.1" }),
+    row("disk", "ok", false, { detail: "свободно 48 ГБ" }),
+    row("sandbox", "ok", false, { data: { active: "docker" } }),
+  ]);
+  assert.equal(summaryLine(r), "Windows 11 x64 · git 2.45.1 · Docker · свободно 48 ГБ");
+  assert.equal(summaryLine(report([])), "");
 });

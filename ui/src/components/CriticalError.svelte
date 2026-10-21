@@ -29,6 +29,7 @@
   import Ink from "./onboarding/Ink.svelte";
   import CheckRow from "./onboarding/CheckRow.svelte";
   import Notice from "./onboarding/Notice.svelte";
+  import GitFix from "./git/GitFix.svelte";
 
   interface Props {
     report: PreflightReport;
@@ -64,6 +65,23 @@
         ? "Проверка прошла, приложение может работать."
         : `Приложение не может работать. Блокирующих проверок: ${blockers.length}.${attempts ? " Проблема осталась." : ""}`
   );
+
+  // a missing git that can be downloaded: the card stays on screen after the download, even once the row is gone
+  let gitFixOffered = $state(false);
+  $effect(() => {
+    if (blockers.some((c) => c.id === "git" && c.data?.installable === true)) gitFixOffered = true;
+  });
+
+  // the download fixed something: take over the fresh report exactly like a manual retry would
+  async function adopt(result: PreflightReport) {
+    if (phase !== "blocked") return;
+    latest = result;
+    if (blockingChecks(result).length) return;
+    phase = "resolved";
+    later(handBack, 1400);
+    await tick();
+    primary?.focus({ preventScroll: true });
+  }
 
   function later(fn: () => void, ms: number) {
     timers.push(setTimeout(fn, ms));
@@ -179,6 +197,10 @@
         </ol>
       {/key}
 
+      {#if gitFixOffered}
+        <GitFix report={current} mode="install" recheck={retry} onchanged={(r) => void adopt(r)} />
+      {/if}
+
       {#if attempts && phase === "blocked" && !retryError}
         <p class="again m-fade" role="status">Проверено ещё раз{attempts > 1 ? ` (${attempts})` : ""}: проблема осталась.</p>
       {/if}
@@ -236,7 +258,7 @@
 <style>
   /* flat paper in one colour, like the setup rail: no card, no frame */
   .critical { display: grid; place-items: center; width: 100%; padding: var(--space-6) 0; background: var(--bg); color: var(--text); opacity: 1; transition: opacity var(--dur-slow) var(--ease-standard); animation: m-fade var(--dur-slow) var(--ease-out) both; }
-  .critical.full { min-height: 100vh; min-height: 100dvh; padding: var(--space-7) var(--space-6); }
+  .critical.full { min-height: calc(100vh - var(--titlebar-h)); min-height: calc(100dvh - var(--titlebar-h)); padding: var(--space-7) var(--space-6); }
   .critical.leaving { opacity: 0; }
   .column { display: flex; flex-direction: column; gap: var(--space-4); width: min(640px, 100%); }
 

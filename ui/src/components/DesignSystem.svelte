@@ -72,7 +72,7 @@
     <a class="brand" href="#/">isocode<span>/</span> <small>дизайн-система</small></a>
     <div class="controls">
       <Segmented options={themes} value={preferences.theme} label="тема" onchange={(id) => preferences.setTheme(id)} />
-      <Toggle label="без анимаций" checked={preferences.motion === "off"} onchange={(on) => preferences.setMotion(on ? "off" : "full")} />
+      <Toggle label="без анимаций" checked={preferences.motion === "off"} onchange={(on) => preferences.setMotion(on ? "off" : "system")} />
       <a class="to-app" href="#/">чат →</a>
     </div>
   </header>

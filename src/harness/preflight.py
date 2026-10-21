@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from harness import gitprovision
 from harness.config import HarnessConfig, default_config_path, load_config
 from harness.sandbox.runner import detect_runtime, resolve_backend
 from harness.sandbox.wasi import find_assets
@@ -107,33 +108,61 @@ def check_platform() -> Check:
 
 
 def check_git(root: Path) -> list[Check]:
-    git = shutil.which("git")
-    if not git:
-        return [Check("git", "Git", "fail", "git не найден в PATH", "Установите Git (git-scm.com) и перезапустите приложение.", True)]
+    found = gitprovision.find_git()
+    if not found:
+        return [Check("git", "Git", "fail", "git не найден в PATH", "Установите Git (git-scm.com) и перезапустите приложение.", True, data={"installable": False})]
+    git = found.path
+    where = {"source": found.source, "path": git}
     try:
         out = subprocess.run([git, "--version"], capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError) as exc:
-        return [Check("git", "Git", "fail", f"git не запускается: {exc}", "Переустановите Git.", True)]
+        return [Check("git", "Git", "fail", f"git не запускается: {exc}", "Переустановите Git.", True, data=where)]
     match = re.search(r"(\d+)\.(\d+)", out)
     version = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
     if version < (2, 5):  # git worktree appeared in 2.5
-        return [Check("git", "Git", "fail", out, "Нужен Git 2.5 или новее (worktree).", True, data={"version": out})]
-    rows = [Check("git", "Git", "ok", out, data={"version": out})]
+        return [Check("git", "Git", "fail", out, "Нужен Git 2.5 или новее (worktree).", True, data={"version": out, **where})]
+    rows = [Check("git", "Git", "ok", out, data={"version": out, **where})]
     identity = [
         subprocess.run([git, "config", "--get", key], capture_output=True, text=True, timeout=10).stdout.strip()
         for key in ("user.name", "user.email")
     ]
     if not all(identity):
         rows.append(
-            Check("git_identity", "Имя в Git", "warn", "не заданы user.name или user.email", 'Выполните: git config --global user.name "Имя" и git config --global user.email "почта".')
+            Check(
+                "git_identity", "Имя в Git", "warn", "не заданы user.name или user.email",
+                'Впишите имя и почту в приложении или выполните: git config --global user.name "Имя" и git config --global user.email "почта".',
+                data={"name": identity[0], "email": identity[1]},
+            )
         )
     return rows
+
+
+def mark_git_installable(rows: list[Check], config: HarnessConfig, offline: bool, timeout_s: float, probe: Callable[[str, float], Probe]) -> None:
+    """A missing git can be fetched when this is Windows x64 and the gateway really publishes the archive."""
+    row = next((r for r in rows if r.id == "git"), None)
+    if row is None or row.status != "fail" or "installable" not in row.data:
+        return
+    if not gitprovision.is_supported():
+        return
+    if offline:
+        row.hint += " Скачать Git из приложения можно при наличии сети."
+        return
+    cloud = getattr(config, "cloud", None)
+    service = cloud.url if cloud is not None and cloud.url else gitprovision.DEFAULT_SERVICE_URL
+    answer = probe(gitprovision.asset_url(service), timeout_s)
+    row.data["service_url"] = service
+    if answer.status == 200:
+        row.data["installable"] = True
+        row.hint = "Нажмите «Скачать Git»: портативная копия ставится в вашу папку без прав администратора. Или установите Git с git-scm.com."
+    else:
+        row.hint += " Скачать Git из приложения не получится: сервис IsoCode не отдаёт его сейчас."
 
 
 def check_project(root: Path) -> Check:
     if not root.is_dir():
         return Check("project", "Папка проекта", "fail", f"{root} не существует", "Укажите существующую папку репозитория.", False)
-    git = shutil.which("git")
+    found = gitprovision.find_git()
+    git = found.path if found else None
     if not git:
         return Check("project", "Папка проекта", "info", str(root))
     inside = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, text=True, timeout=10)
@@ -337,6 +366,7 @@ def run_preflight(
     has_runtime = bool(detect_runtime())
     rows.append(_timed(lambda: check_integrity(has_runtime)))
     rows.append(_timed(lambda: check_sandbox(config)))
+    mark_git_installable(rows, config, offline, timeout_s, probe)
     if not offline:
         started = time.monotonic()
         rows += check_network(config, timeout_s, probe)

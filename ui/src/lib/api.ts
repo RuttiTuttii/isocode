@@ -7,6 +7,8 @@ import { isFailure } from "./types";
 import { inTauri } from "./env";
 import { sidecarCommand } from "./sidecar";
 import type { PreflightReport } from "./setup";
+import { parseGuestEnvelope, type GuestQuota, type GuestResult } from "./guest";
+import { LineSplitter, parseGitLine, type GitProgress } from "./gitfix";
 import doctorFixture from "../mocks/doctor.json";
 import initFixture from "../mocks/init.json";
 
@@ -265,13 +267,17 @@ export interface ImageStatus {
   image_url: string;
 }
 
+// browser preview of the first-run findings: &machine=docker (image missing), docker-ready, disk, slow (the check takes 6 s)
+const mockMachine = () => (new URLSearchParams(location.hash.split("?")[1] ?? "").get("machine") ?? "").split(",");
+let mockImagePulled = false;
+
 export async function runImageStatus(root: string): Promise<ImageStatus | FailureEnvelope> {
   return withFallback(
     async () => {
       const payload = await execSidecar(["sandbox", "image", "status", "--root", root, "--json"]);
       return isFailure(payload) ? payload : (payload as unknown as ImageStatus);
     },
-    () => ({ ok: true, image: "isocode/sandbox:0.1", present: false, runtime: "docker", arch: "arm64", image_url: "" }) as ImageStatus
+    () => ({ ok: true, image: "isocode/sandbox:0.1", present: mockImagePulled || mockMachine().includes("docker-ready"), runtime: "docker", arch: "arm64", image_url: "https://cloud.isocode.example/sandbox/manifest.json" }) as ImageStatus
   );
 }
 
@@ -281,7 +287,10 @@ export async function runImagePull(root: string): Promise<{ ok: true; bytes: num
       const payload = await execSidecar(["sandbox", "image", "pull", "--root", root, "--json"]);
       return isFailure(payload) ? payload : { ok: true as const, bytes: Number(payload.bytes ?? 0) };
     },
-    () => ({ ok: true as const, bytes: 0 })
+    () => {
+      mockImagePulled = true;
+      return { ok: true as const, bytes: 1_200_000_000 };
+    }
   );
 }
 
@@ -294,6 +303,9 @@ function asReport(payload: { ok: boolean; [k: string]: unknown }): PreflightRepo
 // browser preview of the screens that need a broken machine: #/?preflight=fail | integrity | offline | warn | cloud | recover
 // cloud: the IsoCode service answers (guest card unlocked); recover: git fails on the first call of a page load, then is fine
 let mockCalls = 0;
+// what the browser preview remembers about git between preflight calls: installed, and the saved name
+let mockGitInstalled = false;
+let mockIdentity = { name: "", email: "" };
 function mockPreflight(scope: string): PreflightReport {
   mockCalls += 1;
   const mode = new URLSearchParams(location.hash.split("?")[1] ?? "").get("preflight") ?? "";
@@ -314,6 +326,13 @@ function mockPreflight(scope: string): PreflightReport {
     if (row) Object.assign(row, patch);
   };
   if (mode === "fail") set("git", { status: "fail", detail: "git не найден в PATH", hint: "Установите Git (git-scm.com) и перезапустите приложение.", blocking: true });
+  if (mode === "git" && !mockGitInstalled) {
+    set("git", { status: "fail", detail: "git не найден в PATH", hint: "Нажмите «Скачать Git»: портативная копия ставится в вашу папку без прав администратора. Или установите Git с git-scm.com.", blocking: true, data: { installable: true } });
+  }
+  if (mode === "git" && mockGitInstalled) set("git", { detail: "git version 2.45.1.windows.1", data: { version: "git version 2.45.1.windows.1", source: "portable" } });
+  if ((mode === "identity" || mode === "git") && !(mockIdentity.name && mockIdentity.email) && !(mode === "git" && !mockGitInstalled)) {
+    checks.splice(1 + 1, 0, { id: "git_identity", title: "Имя в Git", status: "warn", detail: "не заданы user.name или user.email", hint: 'Впишите имя и почту в приложении или выполните: git config --global user.name "Имя" и git config --global user.email "почта".', blocking: false, ms: 4, data: { name: "", email: "" } });
+  }
   if (mode === "integrity") set("integrity", { status: "fail", detail: "python.wasm: контрольная сумма не совпала с ожидаемой", hint: "Файлы повреждены или изменены. Переустановите приложение.", blocking: true });
   if (mode === "offline") {
     set("internet", { status: "warn", detail: "нет связи: ConnectError", hint: "Проверьте подключение, а в сети колледжа возможно нужен прокси (HTTPS_PROXY). Локальные модели работают и без сети." });
@@ -322,6 +341,10 @@ function mockPreflight(scope: string): PreflightReport {
   if (mode === "recover" && mockCalls === 1) set("git", { status: "fail", detail: "git не найден в PATH", hint: "Установите Git (git-scm.com) и нажмите «Проверить ещё раз».", blocking: true });
   if (mode === "cloud") set("cloud", { status: "ok", detail: "доступен (120 мс)", hint: "", data: { url: "https://cloud.isocode.example/v1" } });
   if (mode === "warn") set("clock", { status: "warn", detail: "часы расходятся с сетевыми на 47 мин", hint: "Включите автоматическую установку времени: иначе возможны ошибки TLS и ключей." });
+  // &machine=docker,disk adds findings to the first-run preview: docker (Docker answers, the image is missing), disk (6 GB free)
+  const machine = (new URLSearchParams(location.hash.split("?")[1] ?? "").get("machine") ?? "").split(",");
+  if (machine.includes("docker") || machine.includes("docker-ready")) set("sandbox", { detail: "контейнеры: docker", data: { active: "docker" } });
+  if (machine.includes("disk")) set("disk", { status: "warn", detail: "свободно 6 ГБ", hint: "Мало места: рабочие копии задач занимают объём проекта." });
   const blocking = checks.filter((c) => c.status === "fail" && c.blocking).map((c) => c.id);
   return { ok: blocking.length === 0, blocking, failures: checks.filter((c) => c.status === "fail").length, warnings: checks.filter((c) => c.status === "warn").length, checks };
 }
@@ -329,8 +352,180 @@ function mockPreflight(scope: string): PreflightReport {
 export async function runPreflight(root: string, scope: "all" | "system" | "project" = "all", offline = false): Promise<PreflightReport | FailureEnvelope> {
   const args = ["preflight", "--root", root, "--scope", scope, "--json"];
   if (offline) args.push("--offline");
+  if (!inTauri() && mockMachine().includes("slow")) await sleep(6000);
   return withFallback(
     async () => asReport(await execSidecar(args)),
     () => mockPreflight(scope)
+  );
+}
+
+// ---- guest sign-in: `harness guest login|status --json`, the token stays in the core ------------------------
+
+export interface GuestLoginOptions {
+  // service address, the core reads cloud.url from the config when this is empty
+  url?: string;
+  model?: string;
+  // provider to fall back to once the guest quota runs out
+  fallback?: string;
+  keepOthers?: boolean;
+}
+
+// browser preview of every state of the sign-in screen: #/login?guest=ok | connected | daily | total | offline | nosvc | ip
+// ok: no guest yet, the login works (then status says "connected"); daily/total: the guest exists and is out of quota;
+// offline, nosvc, ip: no guest yet, the login fails with the matching reason
+let mockGuestIssued = false;
+function mockGuest(call: "login" | "status"): GuestResult {
+  const mode = new URLSearchParams(location.hash.split("?")[1] ?? "").get("guest") ?? "ok";
+  const resets = Math.floor(Date.now() / 1000) + 5 * 3600 + 12 * 60;
+  const quota = (remaining: number, day: number): GuestQuota => ({
+    state: remaining === 0 ? "exhausted" : day === 0 ? "day_exhausted" : "ok",
+    remaining,
+    total: 250000,
+    used: 250000 - remaining,
+    day_remaining: day,
+    resets_at: resets,
+    kind: "guest",
+  });
+  const fail = (error: string, reason: string): GuestResult => ({ ok: false, error, reason });
+  const login = (q: GuestQuota): GuestResult => ({ ok: true, provider: "isocode", model: "isocode-auto", quota: q });
+  switch (mode) {
+    case "connected":
+      return call === "status" ? { ok: true, quota: quota(184300, 41800) } : login(quota(184300, 41800));
+    case "daily":
+      return call === "status" ? { ok: true, quota: quota(131500, 0) } : login(quota(131500, 0));
+    case "total":
+      return call === "status" ? { ok: true, quota: quota(0, 0) } : login(quota(0, 0));
+    case "offline":
+      return fail("сервис IsoCode недоступен", "unreachable");
+    case "nosvc":
+      return fail("адрес сервиса IsoCode не задан", "no_service");
+    case "ip":
+      return call === "status" ? fail("гость ещё не подключён", "no_guest") : fail("лимит гостевых квот для этого IP на сегодня исчерпан", "signup_limit");
+    default:
+      if (call === "status") return mockGuestIssued ? { ok: true, quota: quota(250000, 50000) } : fail("гость ещё не подключён", "no_guest");
+      mockGuestIssued = true;
+      return login(quota(250000, 50000));
+  }
+}
+
+async function guestCall(args: string[], call: "login" | "status"): Promise<GuestResult> {
+  const result = await withFallback<unknown>(
+    async () => parseGuestEnvelope(await execSidecar(args)),
+    () => mockGuest(call)
+  );
+  // a sidecar that crashed inside the app arrives as a bare failure envelope, the parser gives it a reason
+  return parseGuestEnvelope(result);
+}
+
+export async function runGuestLogin(root: string, options: GuestLoginOptions = {}): Promise<GuestResult> {
+  const args = ["guest", "login", "--root", root];
+  if (options.url) args.push("--url", options.url);
+  if (options.model) args.push("--model", options.model);
+  if (options.fallback) args.push("--fallback", options.fallback);
+  if (options.keepOthers) args.push("--keep-others");
+  args.push("--json");
+  // the mock is slower than a local call on purpose, so the busy state can be looked at
+  if (!inTauri()) await new Promise((resolve) => setTimeout(resolve, 900));
+  return guestCall(args, "login");
+}
+
+export async function guestStatus(root: string): Promise<GuestResult> {
+  return guestCall(["guest", "status", "--root", root, "--json"], "status");
+}
+
+// ---- git on this machine: portable install and the name for commits --------------------------------------
+// browser preview: #/?preflight=git (missing, can be downloaded), #/?preflight=git&gitfix=fail (first attempt fails
+// on the checksum, the retry succeeds) or gitfix=hold (stalls at 45%), #/?preflight=identity (no name or e-mail)
+
+export interface GitInstalled {
+  ok: true;
+  path: string;
+  version: string;
+}
+
+export interface GitIdentity {
+  ok: true;
+  name: string;
+  email: string;
+  set: boolean;
+}
+
+let mockGitAttempts = 0;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function mockGitInstall(onProgress: (p: GitProgress) => void): Promise<GitInstalled | FailureEnvelope> {
+  const flavor = new URLSearchParams(location.hash.split("?")[1] ?? "").get("gitfix") ?? "";
+  mockGitAttempts += 1;
+  const total = 38 * 1024 * 1024;
+  const steps = flavor === "hold" ? 18 : 40;
+  for (let i = 1; i <= steps; i++) {
+    await sleep(55);
+    onProgress({ stage: "download", done: Math.round((total * i) / 40), total });
+  }
+  if (flavor === "hold") await sleep(600_000);
+  onProgress({ stage: "verify", done: total, total });
+  await sleep(700);
+  if (flavor === "fail" && mockGitAttempts === 1) return failure("Контрольная сумма скачанного Git не совпала с заявленной. Файл отброшен.");
+  for (let i = 1; i <= 10; i++) {
+    await sleep(70);
+    onProgress({ stage: "unpack", done: i * 30_000_000, total: 300_000_000 });
+  }
+  mockGitInstalled = true;
+  return { ok: true, path: "C:\\Users\\student\\.harness\\git\\cmd\\git.exe", version: "git version 2.45.1.windows.1" };
+}
+
+// downloads portable git through the core; progress arrives as ndjson lines before the closing envelope
+export async function runGitInstall(onProgress: (p: GitProgress) => void): Promise<GitInstalled | FailureEnvelope> {
+  if (mockMode && !inTauri()) return mockGitInstall(onProgress);
+  try {
+    const cmd = await sidecarCommand(["git", "install", "--json"]);
+    const splitter = new LineSplitter();
+    let result: { ok: boolean; [k: string]: unknown } | null = null;
+    let err = "";
+    const take = (line: string) => {
+      const parsed = parseGitLine(line);
+      if (parsed?.kind === "progress") onProgress(parsed.progress);
+      else if (parsed?.kind === "result") result = parsed.payload;
+    };
+    cmd.stdout.on("data", (chunk) => splitter.push(String(chunk)).forEach(take));
+    cmd.stderr.on("data", (chunk) => (err += chunk));
+    const closed = new Promise<number | null>((resolve) => {
+      cmd.on("close", (data) => resolve(data.code));
+      cmd.on("error", () => resolve(null));
+    });
+    await cmd.spawn();
+    const code = await closed;
+    splitter.flush().forEach(take);
+    const final = result as { ok: boolean; [k: string]: unknown } | null;
+    if (!final) return failure(`ядро завершилось (код ${code}) без ответа${err.trim() ? `: ${err.trim()}` : ""}`);
+    if (isFailure(final)) return final;
+    return { ok: true, path: String(final.path ?? ""), version: String(final.version ?? "") };
+  } catch (err) {
+    if (inTauri()) return failure(err instanceof Error ? err.message : String(err));
+    console.warn("git install failed, falling back to the mock:", err);
+    return mockGitInstall(onProgress);
+  }
+}
+
+function asIdentity(payload: { ok: boolean; [k: string]: unknown }): GitIdentity | FailureEnvelope {
+  if (isFailure(payload)) return payload;
+  return { ok: true, name: String(payload.name ?? ""), email: String(payload.email ?? ""), set: Boolean(payload.set) };
+}
+
+export async function runGitIdentityShow(): Promise<GitIdentity | FailureEnvelope> {
+  return withFallback(
+    async () => asIdentity(await execSidecar(["git", "identity", "show", "--json"])),
+    () => ({ ok: true as const, ...mockIdentity, set: Boolean(mockIdentity.name && mockIdentity.email) })
+  );
+}
+
+export async function runGitIdentitySet(name: string, email: string): Promise<GitIdentity | FailureEnvelope> {
+  // "--name=value" keeps a value that starts with a dash from being read as an option; no shell is involved
+  return withFallback(
+    async () => asIdentity(await execSidecar(["git", "identity", "set", `--name=${name}`, `--email=${email}`, "--scope", "global", "--json"])),
+    () => {
+      mockIdentity = { name: name.trim(), email: email.trim() };
+      return { ok: true as const, ...mockIdentity, set: true };
+    }
   );
 }

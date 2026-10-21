@@ -1,0 +1,15 @@
+/* custom title bar (Windows only). --titlebar-h is 0 until the bar is mounted, so every shell
+   can subtract it from the viewport without caring whether the bar exists.
+   --titlebar-danger is the close button hover, same hue as the Windows close button in both themes */
+:root {
+  --titlebar-h: 0px;
+  --titlebar-btn-w: 46px;
+  --titlebar-danger: #c42b1c;
+  --titlebar-on-danger: #ffffff;
+}
+:root[data-titlebar] { --titlebar-h: 2.25rem; }
+
+:root[data-theme="dark"] { --titlebar-danger: #d13f30; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] { --titlebar-danger: #d13f30; }
+}

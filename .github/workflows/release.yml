@@ -1,5 +1,6 @@
 name: release
-# Windows x64 (the college machines) and macOS arm64 installers. run it by hand or push a tag like v0.1.0
+# Windows x64 (the college machines) and macOS (arm64 + Intel x64) installers, plus the signed update files the apps pick up by themselves.
+# run it by hand or push a tag like v0.1.4 (the number after v becomes the app version, bump it every release)
 on:
   push:
     tags: ["v*"]
@@ -9,7 +10,11 @@ permissions:
   contents: write
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: ci
     strategy:
       fail-fast: false
       matrix:
@@ -18,11 +23,27 @@ jobs:
             bundles: nsis
             artifact: IsoCode-windows-x64
           - os: macos-14
-            bundles: dmg
+            bundles: app,dmg
             artifact: IsoCode-macos-arm64
+          - os: macos-15-intel
+            bundles: app,dmg
+            artifact: IsoCode-macos-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # the app version comes from the tag, the updater compares it with what the gateway offers
+      - name: version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os
+          p = "ui/src-tauri/tauri.conf.json"
+          c = json.load(open(p, encoding="utf-8"))
+          c["version"] = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          json.dump(c, open(p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+          print("app version", c["version"])
+          PY
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -35,16 +56,91 @@ jobs:
       - run: python -m pip install -e . pyinstaller wasmtime
       - run: python scripts/fetch_wasi_assets.py
       - run: python scripts/build_sidecar.py
+      # a binary that cannot start must never reach a release
+      - run: python scripts/smoke_sidecar.py ${{ runner.os == 'Windows' && 'dist/harness.exe' || 'dist/harness' }}
       - run: npm ci
         working-directory: ui
       - run: npx tauri build --bundles ${{ matrix.bundles }}
         working-directory: ui
+        env:
+          # signs the update files; the matching public key is in tauri.conf.json. losing this key ends updates for installed apps
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+      # the installer must not ask for administrator rights (college machines): no requireAdministrator in its manifest
+      - name: installer does not require administrator (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem ui/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $text = [IO.File]::ReadAllText($setup.FullName, [Text.Encoding]::Latin1)
+          if ($text.Contains('requireAdministrator')) { throw "$($setup.Name) asks for administrator rights" }
+          if ($text.Contains('asInvoker')) { Write-Host "manifest: asInvoker, no administrator prompt" } else { Write-Warning "no execution level found in the installer, check by hand" }
+      - name: silent install lands in the user profile (windows, informative)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem ui/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $hits = Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter "agent-git-harness-ui.exe" -ErrorAction SilentlyContinue
+          $machine = Test-Path (Join-Path $env:ProgramFiles "IsoCode")
+          if (-not $hits) { throw "app not found under $env:LOCALAPPDATA" }
+          if ($machine) { throw "installer wrote to Program Files" }
+          Write-Host "installed per user: $($hits[0].FullName)"
+      # standalone windows build: unzip and run, no installer, no admin rights, nothing written outside the folder
+      # except the app's own data in %APPDATA%. the app finds its sandbox files in wasi/ next to the exe.
+      - name: portable zip (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $rel = "ui/src-tauri/target/release"
+          $out = "portable/IsoCode"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "$rel/agent-git-harness-ui.exe" "$out/IsoCode.exe"
+          Copy-Item "$rel/harness.exe" "$out/harness.exe"
+          Copy-Item "build/wasi-assets" "$out/wasi" -Recurse
+          @"
+          IsoCode, портативная версия для Windows 10/11 (x64)
+
+          1. Распакуйте папку целиком куда угодно (рабочий стол, флешка, папка пользователя). Права администратора не нужны.
+          2. Запустите IsoCode.exe. Windows может показать предупреждение «Windows защитила ваш компьютер»,
+             потому что сборка не подписана: нажмите «Подробнее», затем «Выполнить в любом случае».
+          3. На первом экране выберите «Продолжить как гость»: ключ и регистрация не нужны,
+             квота выдаётся автоматически по устройству и IP.
+
+          IsoCode.exe, harness.exe и папка wasi должны лежать рядом.
+          Для окна нужен Microsoft Edge WebView2 (есть в Windows 11 и в обновлённой Windows 10).
+          "@ | Set-Content -Encoding UTF8 "$out/ПРОЧТИ.txt"
+          # tells the app not to self-update (an update would install a second, per-user copy)
+          Set-Content -Path "$out/portable.flag" -Value "portable"
+          Compress-Archive -Path $out -DestinationPath IsoCode-windows-x64-portable.zip
+      - name: check the portable folder runs (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive IsoCode-windows-x64-portable.zip -DestinationPath check
+          $env:HARNESS_WASI_DIR = (Resolve-Path "check/IsoCode/wasi").Path
+          python scripts/smoke_sidecar.py "check/IsoCode/harness.exe"
+      - name: window starts from the unzipped folder (windows, informative)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process "check/IsoCode/IsoCode.exe" -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) { throw "IsoCode.exe exited with code $($p.ExitCode) within 12 s" }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "window process stayed alive for 12 s"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: |
             ui/src-tauri/target/release/bundle/nsis/*.exe
+            ui/src-tauri/target/release/bundle/nsis/*.exe.sig
             ui/src-tauri/target/release/bundle/dmg/*.dmg
+            ui/src-tauri/target/release/bundle/macos/*.app.tar.gz
+            ui/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+            IsoCode-windows-x64-portable.zip
           if-no-files-found: error
 
   publish:
@@ -55,7 +151,60 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+      # artifacts keep their bundle sub-folders (dmg/, nsis/), so pass the files, not dist/*
+      - run: gh release create "$GITHUB_REF_NAME" $(find dist -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \)) --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # the apps check the gateway for a newer version: upload the signed files first, the manifest last
+  publish-updates:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      API: https://moscow.fragmentzal.store/isocode/api
+      ADMIN: ${{ secrets.ISOCODE_ADMIN_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: upload update files and manifest
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          win=$(find dist/IsoCode-windows-x64 -name '*-setup.exe' | head -1)
+          mac_arm=$(find dist/IsoCode-macos-arm64 -name '*.app.tar.gz' | head -1)
+          mac_x64=$(find dist/IsoCode-macos-x64 -name '*.app.tar.gz' | head -1)
+          [ -n "$win" ] && [ -n "$mac_arm" ] && [ -n "$mac_x64" ] || { echo "update artifacts missing"; find dist -type f; exit 1; }
+          # the version is in the file name: a client in the middle of an update never meets new bytes under an old signature
+          WINNAME="IsoCode_${VERSION}_x64-setup.exe"
+          MAC_ARM_NAME="IsoCode_${VERSION}_aarch64.app.tar.gz"
+          MAC_X64_NAME="IsoCode_${VERSION}_x64.app.tar.gz"
+          # 2 MB chunks with retries and resume: a single long PUT stalls on the relay chain in front of the gateway
+          export ISOCODE_ADMIN_TOKEN="$ADMIN"
+          python3 scripts/upload_chunked.py "$win" "$API" "$WINNAME" updates
+          python3 scripts/upload_chunked.py "$mac_arm" "$API" "$MAC_ARM_NAME" updates
+          python3 scripts/upload_chunked.py "$mac_x64" "$API" "$MAC_X64_NAME" updates
+          jq -n --arg v "$VERSION" --arg notes "IsoCode $VERSION" \
+             --arg wf "$WINNAME" --arg ws "$(cat "$win.sig")" \
+             --arg maf "$MAC_ARM_NAME" --arg mas "$(cat "$mac_arm.sig")" \
+             --arg mxf "$MAC_X64_NAME" --arg mxs "$(cat "$mac_x64.sig")" \
+             '{version:$v, notes:$notes, pub_date:(now|todate), platforms:{"windows-x86_64":{file:$wf,signature:$ws},"darwin-aarch64":{file:$maf,signature:$mas},"darwin-x86_64":{file:$mxf,signature:$mxs}}}' > manifest.json
+          curl -fsS -X PUT -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' --data-binary @manifest.json "$API/v1/admin/updates/manifest"; echo
+          echo "$WINNAME" > .winname; echo "$VERSION" > .version
+          sha256sum "$win" | cut -d' ' -f1 > .winsha
+      - name: verify what an installed app will see
+        run: |
+          set -euo pipefail
+          VERSION=$(cat .version)
+          # an old client is offered this exact version across all platforms
+          for p in "windows/x86_64" "darwin/aarch64" "darwin/x86_64"; do
+            reply=$(curl -fsS "$API/v1/updates/$p/0.0.1")
+            [ "$(echo "$reply" | jq -r .version)" = "$VERSION" ] || { echo "failed check for $p: $reply"; exit 1; }
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$API/v1/updates/$p/$VERSION")
+            [ "$code" = "204" ] || { echo "expected 204 for $p current version, got $code"; exit 1; }
+          done
+          curl -fsS "$(curl -fsS "$API/v1/updates/windows/x86_64/0.0.1" | jq -r .url)" -o downloaded.exe
+          [ "$(sha256sum downloaded.exe | cut -d' ' -f1)" = "$(cat .winsha)" ] || { echo "downloaded file differs"; exit 1; }
+          echo "update $VERSION is live for all platforms (windows-x86_64, darwin-aarch64, darwin-x86_64)"

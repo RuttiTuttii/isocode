@@ -1,63 +1,71 @@
 // theme and motion preferences, applied as data attributes on <html>
-// tokens.css reacts to data-theme, motion.css reacts to data-motion
+// tokens.css reacts to data-theme, motion.css and styles/settings.css react to data-motion.
+// the controls live in the settings screen (components/settings); this is the store they and the rest of the app share.
+// pure parts (values, defaults, saving) are in lib/settings.ts
 
-export type ThemeMode = "light" | "dark" | "system";
-export type MotionMode = "full" | "off";
+import {
+  motionAttr, readMotion, readTheme, saveMotion, saveTheme,
+  type MotionChoice, type SaveResult, type Store, type ThemeChoice,
+} from "./settings";
 
-const THEME_KEY = "isocode.theme";
-const MOTION_KEY = "isocode.motion";
+export type ThemeMode = ThemeChoice;
+export type MotionMode = MotionChoice;
 
-function read(key: string): string | null {
+function store(): Store | null {
   try {
-    return localStorage.getItem(key);
+    return localStorage;
   } catch {
-    // storage can be blocked in some webviews, defaults apply
+    // accessing it can throw in some webviews, defaults apply
     return null;
   }
 }
 
-function write(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // preference just won't persist
-  }
-}
-
-function initialTheme(): ThemeMode {
-  const stored = read(THEME_KEY);
-  // light is the default until every screen is migrated off raw colors
-  return stored === "dark" || stored === "system" ? stored : "light";
-}
-
-function initialMotion(): MotionMode {
-  return read(MOTION_KEY) === "off" ? "off" : "full";
-}
-
 class Preferences {
-  theme = $state<ThemeMode>(initialTheme());
-  motion = $state<MotionMode>(initialMotion());
+  theme = $state<ThemeMode>(readTheme(store()));
+  motion = $state<MotionMode>(readMotion(store()));
 
   constructor() {
     this.apply();
   }
 
-  setTheme(mode: ThemeMode): void {
+  // both return the result of the write: the choice is applied to the window either way, the screen shows a failed save
+  setTheme(mode: ThemeMode): SaveResult {
     this.theme = mode;
-    write(THEME_KEY, mode);
+    this.apply();
+    return saveTheme(store(), mode);
+  }
+
+  setMotion(mode: MotionMode): SaveResult {
+    this.motion = mode;
+    this.apply();
+    return saveMotion(store(), mode);
+  }
+
+  // browser preview of a state: shows the values without writing them
+  preview(theme: ThemeMode, motion: MotionMode): void {
+    this.theme = theme;
+    this.motion = motion;
     this.apply();
   }
 
-  setMotion(mode: MotionMode): void {
-    this.motion = mode;
-    write(MOTION_KEY, mode);
-    this.apply();
+  // the system answers, for the words under the controls
+  get systemDark(): boolean {
+    return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+  get systemReduced(): boolean {
+    return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
   private apply(): void {
     const root = document.documentElement;
+    if (root.dataset.theme && root.dataset.theme !== this.theme) {
+      // a new theme appears at once: colors that fade across the whole window flash
+      root.classList.add("no-fade");
+      requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("no-fade")));
+    }
     root.dataset.theme = this.theme;
-    if (this.motion === "off") root.dataset.motion = "off";
+    const attr = motionAttr(this.motion);
+    if (attr) root.dataset.motion = attr;
     else delete root.dataset.motion;
   }
 }

@@ -1,0 +1,18 @@
+/* proposed tokens for the guest sign-in screen and the search palette.
+   when integrating, move these into ui/src/styles/tokens.css (workspace geometry block).
+   they are theme-independent: no colors, only geometry. */
+:root {
+  /* sign-in screen */
+  --login-w: 980px;          /* the whole composition, two cards side by side */
+  --quota-ring: 104px;       /* guest quota ring diameter */
+  --quota-ring-stroke: 3.2;  /* ring track and fill width, in svg viewBox units (viewBox is 36) */
+
+  /* search palette (cmd+k) */
+  --palette-w: 680px;
+  --palette-top: 11vh;                    /* distance from the window top */
+  --palette-max-h: min(600px, 74vh);      /* results scroll inside */
+  --result-h: 3.25rem;                    /* one result row with a snippet line */
+
+  /* sidebar filter chips */
+  --chip-h: 1.625rem;
+}

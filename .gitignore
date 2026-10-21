@@ -11,3 +11,6 @@ build/
 harness.spec
 .DS_Store
 .claude/
+.env
+.env.*
+!.env.example

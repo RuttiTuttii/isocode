@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>первый запуск</title>
+<link rel="stylesheet" href="../../../ui/src/styles/tokens.css">
+<link rel="stylesheet" href="../../../ui/src/styles/motion.css">
+<link rel="stylesheet" href="../../../ui/src/styles/type.css">
+<link rel="stylesheet" href="proposed-tokens.css">
+<link rel="stylesheet" href="kit.css">
+<style>
+  .page { width: min(var(--setup-w), 100% - var(--space-6)); margin: 0 auto; padding: var(--space-7) 0 var(--space-7); }
+
+  .top { display: flex; align-items: center; gap: var(--space-4); }
+  .top .theme { margin-left: auto; }
+
+  /* two-step indicator: numbers + words, the current one is bold and underlined by a drawn stroke */
+  .steps { margin-top: var(--space-6); display: flex; align-items: center; gap: var(--space-3); list-style: none; padding: 0; font-size: var(--fs-sm); }
+  .steps li { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); }
+  .steps .n { width: 1.5rem; height: 1.5rem; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; font: 500 var(--fs-xs) / 1 var(--font-sans); font-variant-numeric: tabular-nums; background: var(--surface); }
+  .steps li[aria-current="step"] { color: var(--text); font-weight: 600; }
+  .steps li[aria-current="step"] .n { border-color: var(--accent-strong); color: var(--accent-text); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .steps li.done .n { border-color: color-mix(in oklab, var(--success) 50%, transparent); background: var(--success-soft); color: var(--success); }
+  .steps .line { flex: 0 0 var(--space-7); height: 1px; background: var(--border-strong); }
+
+  .head { margin-top: var(--space-5); display: grid; gap: var(--space-2); }
+  .head p { color: var(--text-muted); max-width: 36rem; }
+
+  .stack { margin-top: var(--space-5); display: grid; gap: var(--space-5); }
+
+  /* findings */
+  .group { display: grid; gap: var(--space-2); }
+  .group-h { display: flex; align-items: baseline; gap: var(--space-2); padding: 0 var(--space-1); }
+  .group-h .t-label { color: var(--text); }
+  .group-h small { font-size: var(--fs-xs); color: var(--text-muted); }
+  .find {
+    display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-4);
+    padding: var(--space-4) var(--space-5);
+    background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md);
+    box-shadow: var(--shadow-1);
+  }
+  .find.block { border-left: 3px solid var(--danger); }
+  .find.soft { background: var(--surface); box-shadow: none; }
+  .find .tile { grid-row: span 3; }
+  .find h3 { font: 600 var(--fs-md) / var(--lh-snug) var(--font-sans); display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+  .find .why { font-size: var(--fs-sm); color: var(--text-muted); max-width: 34rem; }
+  .find .act { margin-top: var(--space-3); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .find .act .note { font-size: var(--fs-xs); color: var(--text-muted); }
+  .find .sub { margin-top: var(--space-3); display: grid; gap: var(--space-3); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+  .dl { display: grid; gap: var(--space-2); }
+  .dl-row { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--fs-xs); color: var(--text-muted); }
+  .dl-row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .passed { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+  .passed summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); font-size: var(--fs-sm); color: var(--text-muted); border-radius: var(--radius-md); }
+  .passed summary::-webkit-details-marker { display: none; }
+  .passed summary .ico.ok { color: var(--success); }
+  .passed summary .chev { margin-left: auto; transition: transform var(--dur-fast) var(--ease-standard); }
+  .passed[open] summary .chev { transform: rotate(180deg); }
+  .passed ul { margin: 0; padding: 0 var(--space-4) var(--space-3); list-style: none; display: grid; gap: 2px; }
+  .passed li { display: grid; grid-template-columns: auto 10rem 1fr; gap: var(--space-3); align-items: baseline; font-size: var(--fs-sm); padding: var(--space-1) 0; border-top: 1px solid var(--border); }
+  .passed li .ico { color: var(--success); transform: translateY(2px); }
+  .passed li code { color: var(--text-muted); font-size: var(--fs-xs); text-align: right; }
+
+  /* checking: rows appear one by one */
+  .chk { display: grid; gap: 2px; padding: var(--space-2); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-1); }
+  .chk li { list-style: none; display: grid; grid-template-columns: auto 10rem 1fr; gap: var(--space-3); align-items: center; padding: var(--space-2) var(--space-3); font-size: var(--fs-sm); border-radius: var(--radius-sm); }
+  .chk ul { margin: 0; padding: 0; display: grid; gap: 2px; }
+  .chk li .ico.ok { color: var(--success); }
+  .chk li .spin { color: var(--accent-strong); }
+  .chk li .wait { width: 1rem; height: 1rem; border: 1px dashed var(--border-strong); border-radius: 50%; }
+  .chk li code { justify-self: end; color: var(--text-muted); font-size: var(--fs-xs); }
+  .chk li .sk { justify-self: end; width: 8rem; height: 0.7rem; border-radius: var(--radius-xs); }
+  .chk li.pending { color: var(--text-muted); }
+
+  .allgood { display: flex; align-items: center; gap: var(--space-4); }
+  .allgood h3 { font: 400 var(--fs-xl) / var(--lh-snug) var(--font-display); letter-spacing: var(--tracking-tight); }
+  .allgood p { font: 400 var(--fs-xs) / 1.5 var(--font-mono); color: var(--text-muted); margin-top: 2px; }
+
+  .bottom { margin-top: var(--space-6); padding-top: var(--space-4); border-top: 1px solid var(--border); display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+  .bottom .say { flex: 1; min-width: 14rem; font-size: var(--fs-sm); color: var(--text-muted); display: flex; gap: var(--space-2); align-items: flex-start; }
+  .bottom .say .ico { margin-top: 3px; }
+  .bottom .say.warn .ico { color: var(--warning); }
+  .bottom .say.ok .ico { color: var(--success); }
+  .bottom .hint { font-size: var(--fs-xs); color: var(--text-muted); display: inline-flex; gap: var(--space-1); align-items: center; }
+
+  /* model step */
+  .guest { display: grid; gap: var(--space-4); }
+  .guest-head { display: flex; align-items: flex-start; gap: var(--space-4); }
+  .guest-head > div { flex: 1; display: grid; gap: var(--space-1); }
+  .guest-head h3 { font: 400 var(--fs-xl) / var(--lh-snug) var(--font-display); letter-spacing: var(--tracking-tight); }
+  .guest-head p { font-size: var(--fs-sm); color: var(--text-muted); }
+  .facts { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); font-size: var(--fs-sm); }
+  .facts li { display: flex; gap: var(--space-2); align-items: baseline; }
+  .facts .ico { color: var(--text-faint); transform: translateY(2px); }
+  .facts b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .card .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .card .actions .hint { margin-left: auto; font-size: var(--fs-xs); color: var(--text-muted); display: inline-flex; gap: var(--space-1); align-items: center; }
+
+  .others { margin-top: var(--space-2); }
+  .others-btn { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-1); border: 0; background: none; color: var(--text-muted); font-size: var(--fs-sm); cursor: pointer; border-radius: var(--radius-xs); }
+  .others-btn:hover { color: var(--text); }
+  .others-btn .chev { transition: transform var(--dur-fast) var(--ease-standard); }
+  .others-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .ways { margin-top: var(--space-2); display: grid; gap: var(--space-2); }
+  .way { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); padding: var(--space-3) var(--space-4); display: grid; grid-template-columns: auto 1fr auto; gap: var(--space-1) var(--space-3); align-items: center; }
+  .way.open { background: var(--surface-raised); box-shadow: var(--shadow-1); }
+  .way > .ico { color: var(--text-muted); }
+  .way b { font-weight: 600; font-size: var(--fs-sm); }
+  .way small { display: block; font-size: var(--fs-xs); color: var(--text-muted); }
+  .way .form { grid-column: 2 / -1; margin-top: var(--space-3); display: grid; gap: var(--space-3); }
+  .way.soon { border-style: dashed; }
+  .foot { margin-top: var(--space-5); display: flex; gap: var(--space-2); align-items: center; font-size: var(--fs-xs); color: var(--text-muted); }
+</style>
+</head>
+<body>
+<main class="page" aria-labelledby="h">
+  <div class="top enter" style="--i:0">
+    <div class="wordmark" aria-label="IsoCode">isocode<span>/</span></div>
+    <svg class="flourish" viewBox="0 0 240 56" aria-hidden="true">
+      <path class="ink m-ink" pathLength="1" d="M4 44 C 22 14, 54 8, 66 26 C 76 42, 52 50, 48 36 C 44 22, 70 18, 96 26 C 124 34, 150 40, 178 26"/>
+      <path class="slash m-ink" style="--i:6" pathLength="1" d="M186 52 L 206 8"/>
+    </svg>
+    <button class="icon-btn theme" type="button" aria-label="тема: как в системе. сменить" title="тема: как в системе">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 5v14" /><path d="M12 5a7 7 0 0 1 0 14z" fill="currentColor" stroke="none"/></svg>
+    </button>
+  </div>
+
+  <ol class="steps enter" style="--i:1" aria-label="первый запуск, 2 шага">
+    <li id="st1"><span class="n">1</span>Компьютер</li>
+    <li class="line" aria-hidden="true"></li>
+    <li id="st2"><span class="n">2</span>Модель</li>
+  </ol>
+
+  <!-- =================== step 1: computer =================== -->
+  <section data-show="c-check c-ok c-issues c-git-dl c-git-ident c-git-err c-fixed">
+    <div class="head enter" style="--i:2">
+      <h1 class="t-title" id="h">Компьютер</h1>
+      <p data-show="c-check">Смотрим, что нужно приложению от этой машины. Это несколько секунд.</p>
+      <p data-show="c-ok c-fixed">Мешающего нет. Проект создаётся уже в рабочем месте.</p>
+      <p data-show="c-issues c-git-dl c-git-ident c-git-err">Показываем только то, что требует внимания. Остальное в порядке.</p>
+    </div>
+
+    <!-- checking -->
+    <div class="stack" data-show="c-check">
+      <div class="chk" role="status" aria-live="polite" aria-label="проверка: 4 из 8">
+        <ul>
+          <li class="enter" style="--i:0"><svg class="ico ok" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg><span>Система</span><code>Windows 11 x64</code></li>
+          <li class="enter" style="--i:1"><svg class="ico ok" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg><span>Место на диске</span><code>свободно 48 ГБ</code></li>
+          <li class="enter" style="--i:2"><svg class="ico ok" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg><span>Интернет</span><code>есть связь (84 мс)</code></li>
+          <li class="enter" style="--i:3"><svg class="ico ok" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg><span>Дата и время</span><code>расхождение 1 с</code></li>
+          <li class="enter" style="--i:4"><svg class="spin m-spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg><span>Git</span><span class="sk m-shimmer"></span></li>
+          <li class="pending"><span class="wait"></span><span>Песочница</span><span></span></li>
+          <li class="pending"><span class="wait"></span><span>Файлы песочницы</span><span></span></li>
+          <li class="pending"><span class="wait"></span><span>Сервис IsoCode</span><span></span></li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- all good: one line -->
+    <div class="stack" data-show="c-ok">
+      <div class="card enter" style="--i:3">
+        <div class="allgood">
+          <span class="tile ok"><svg class="ico check-draw" viewBox="0 0 24 24"><path pathLength="1" d="M5 12.5 10 17 19 7"/></svg></span>
+          <div><h3>Всё готово к работе</h3><p>Windows 11 x64 · git 2.45.1 · Docker 27.1 · свободно 48 ГБ</p></div>
+        </div>
+      </div>
+      <details class="passed enter" style="--i:4">
+        <summary><svg class="ico ok" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>Все 8 проверок прошли<svg class="ico chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+      </details>
+    </div>
+
+    <!-- findings -->
+    <div class="stack" data-show="c-issues c-git-dl c-git-ident c-git-err c-fixed">
+
+      <section class="group enter" style="--i:3" aria-labelledby="g1" data-show="c-issues c-git-dl c-git-ident c-git-err">
+        <div class="group-h"><h2 class="t-label" id="g1">мешает работать</h2><small data-show="c-issues c-git-dl c-git-err">2</small><small data-show="c-git-ident">1</small></div>
+
+        <!-- git missing -->
+        <article class="find block" data-show="c-issues c-git-dl c-git-err">
+          <span class="tile err"><svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 8v8M18 11c0 4-6 3-10 6"/></svg></span>
+          <h3>Git не найден <span class="pill pill-err">мешает</span></h3>
+          <p class="why">Без git не создать проект и не сохранить работу агента. Портативный Git ставится в папку приложения, права администратора не нужны.</p>
+
+          <div class="act" data-show="c-issues">
+            <button class="btn btn-primary m-press" type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Скачать Git</button>
+            <button class="btn btn-ghost" type="button">Указать путь к git…</button>
+            <span class="note num">портативный, 58 МБ, с git-scm.com</span>
+          </div>
+
+          <div class="sub" data-show="c-git-dl">
+            <div class="dl" role="status" aria-live="polite">
+              <div class="dl-row"><span>Скачиваем портативный Git 2.47.0</span><b>23 из 58 МБ</b></div>
+              <div class="progress" role="progressbar" aria-label="загрузка git" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40" aria-valuetext="23 из 58 мегабайт"><i style="--v:0.4"></i></div>
+              <div class="dl-row"><span class="path"><bdi>C:\Users\anna\AppData\Local\IsoCode\git</bdi></span><button class="link" type="button" style="font-size:var(--fs-xs)">Отменить</button></div>
+            </div>
+          </div>
+
+          <div class="sub" data-show="c-git-err">
+            <div class="notice err" role="alert">
+              <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16v.01"/></svg>
+              <span class="n-title">Не удалось скачать Git</span>
+              <code class="core">download failed: https://github.com/git-for-windows/git/releases/download/v2.47.0.windows.1/PortableGit-2.47.0-64-bit.7z.exe: connection reset by peer (os error 10054)</code>
+              <span class="n-body">Скачанная часть сохранена, повтор продолжит с 23 МБ.</span>
+              <div class="n-act">
+                <button class="btn btn-primary btn-sm m-press" type="button">Повторить</button>
+                <button class="btn btn-ghost btn-sm" type="button">Указать путь к git…</button>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- identity -->
+        <article class="find block" data-show="c-issues c-git-dl c-git-err c-git-ident">
+          <span class="tile warn"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span>
+          <h3>Нет имени и e-mail для коммитов <span class="pill pill-err">мешает</span></h3>
+          <p class="why">Этим именем подписываются коммиты агента. Запишем в настройки git проектов IsoCode.</p>
+          <div class="sub">
+            <div class="two">
+              <label class="field"><span class="lbl">Имя</span><input class="input" placeholder="Анна Петрова" autocomplete="name" data-show="c-issues c-git-dl c-git-err"><input class="input" value="Анна Петрова" data-show="c-git-ident"></label>
+              <label class="field"><span class="lbl">E-mail</span>
+                <input class="input" placeholder="anna@example.com" type="email" autocomplete="email" data-show="c-issues c-git-dl c-git-err">
+                <input class="input" value="anna@example" type="email" aria-invalid="true" aria-describedby="em-err" data-show="c-git-ident">
+                <span class="err-line" id="em-err" data-show="c-git-ident"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16v.01"/></svg>Не похоже на e-mail: нет домена после @</span>
+              </label>
+            </div>
+            <label class="check"><input type="checkbox"><span>Записать и в глобальный <code>~/.gitconfig</code><small>тогда git в терминале тоже будет подписывать этим именем</small></span></label>
+          </div>
+        </article>
+      </section>
+
+      <!-- git solved -->
+      <article class="find enter" style="--i:3" data-show="c-git-ident c-fixed">
+        <span class="tile ok"><svg class="ico check-draw" viewBox="0 0 24 24"><path pathLength="1" d="M5 12.5 10 17 19 7"/></svg></span>
+        <h3>Git установлен <span class="pill pill-ok">готово</span></h3>
+        <p class="why"><code>git version 2.47.0.windows.1</code>, портативный, в папке приложения.</p>
+      </article>
+      <article class="find enter" style="--i:4" data-show="c-fixed">
+        <span class="tile ok"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg></span>
+        <h3>Коммиты подписываются <span class="pill pill-ok">готово</span></h3>
+        <p class="why"><code>Анна Петрова &lt;anna@example.com&gt;</code>. Поменять можно в настройках, раздел «Git».</p>
+      </article>
+
+      <section class="group enter" style="--i:5" aria-labelledby="g2">
+        <div class="group-h"><h2 class="t-label" id="g2">можно улучшить</h2><small>2 · не обязательно</small></div>
+        <article class="find soft">
+          <span class="tile info"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="12" rx="2"/><path d="M7 7V5h10v2M7 12h.01M11 12h.01"/></svg></span>
+          <h3>Образ песочницы не загружен</h3>
+          <p class="why">Docker есть. Пока образа нет, команды агента идут во встроенную песочницу (WebAssembly, Python). С образом доступен полный Linux.</p>
+          <div class="act"><button class="btn btn-sm" type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Загрузить образ</button><span class="note num">1,2 ГБ, можно позже в настройках</span></div>
+        </article>
+        <article class="find soft">
+          <span class="tile info"><svg class="ico" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3 3 7 3s7-1.3 7-3V6"/></svg></span>
+          <h3>Свободно 6 ГБ на диске C:</h3>
+          <p class="why">Хватит на работу. Каждая задача держит копию проекта, большим репозиториям может стать тесно.</p>
+        </article>
+      </section>
+
+      <details class="passed enter" style="--i:6">
+        <summary><svg class="ico ok" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>Ещё 6 проверок прошли<svg class="ico chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+        <ul>
+          <li><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg><span>Система</span><code>Windows 11 x64</code></li>
+          <li><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg><span>Интернет</span><code>есть связь (84 мс)</code></li>
+        </ul>
+      </details>
+    </div>
+
+    <div class="bottom enter" style="--i:7" data-show="c-ok c-fixed c-issues c-git-dl c-git-ident c-git-err">
+      <p class="say ok" data-show="c-ok c-fixed"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>Дальше выберем, откуда брать модель.</p>
+      <p class="say warn" data-show="c-issues c-git-dl c-git-err"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.01"/></svg>Без git проект не создастся. Можно идти дальше и скачать его потом, приложение напомнит.</p>
+      <p class="say warn" data-show="c-git-ident"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.01"/></svg>Осталось поправить e-mail.</p>
+      <span class="hint" data-show="c-ok c-fixed"><span class="kbd">↵</span></span>
+      <button class="btn btn-lg m-press" type="button" data-show="c-issues c-git-dl c-git-err">Дальше без git</button>
+      <button class="btn btn-primary btn-lg m-press" type="button" data-show="c-ok c-fixed">Дальше</button>
+      <button class="btn btn-primary btn-lg m-press" type="button" data-show="c-git-ident">Сохранить и дальше</button>
+    </div>
+  </section>
+
+  <!-- =================== step 2: model =================== -->
+  <section data-show="m-connecting m-connected m-error m-other">
+    <div class="head enter" style="--i:2">
+      <h1 class="t-title">Модель</h1>
+      <p>Гость подключается сам: без почты, пароля и ключа. Сменить способ можно в настройках.</p>
+    </div>
+
+    <div class="stack">
+      <div class="card guest enter" style="--i:3">
+        <div class="guest-head">
+          <span class="tile" data-show="m-connecting m-other"><svg class="ico" viewBox="0 0 24 24"><path d="M15 4 9 20"/></svg></span>
+          <span class="tile ok" data-show="m-connected"><svg class="ico check-draw" viewBox="0 0 24 24"><path pathLength="1" d="M5 12.5 10 17 19 7"/></svg></span>
+          <span class="tile err" data-show="m-error"><svg class="ico" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg></span>
+          <div>
+            <span class="t-label" data-show="m-connecting m-error m-other">гость · бесплатно</span>
+            <span class="t-label" style="color:var(--success)" data-show="m-connected">✓ гость подключён</span>
+            <h3>Гостевой доступ</h3>
+            <p>Квота привязана к этому устройству. Ничего вводить не надо.</p>
+          </div>
+        </div>
+        <ul class="facts">
+          <li><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 8 8h-8z"/></svg><span>до <b>250 000</b> токенов всего</span></li>
+          <li><svg class="ico" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span>до <b>50 000</b> в день</span></li>
+        </ul>
+        <div class="notice busy" role="status" data-show="m-connecting m-other">
+          <svg class="spin m-spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>
+          <span class="n-title">Подключаем гостя…</span>
+          <span class="n-body">Получаем квоту для этого устройства. Обычно 1–2 секунды.</span>
+        </div>
+        <div class="notice ok" role="status" data-show="m-connected">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>
+          <span class="n-title">Готово, можно работать</span>
+          <span class="n-body num">Осталось 250 000 токенов, сегодня 50 000. Новая порция в 03:00.</span>
+        </div>
+        <div class="notice err" role="alert" data-show="m-error">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16v.01"/></svg>
+          <span class="n-title">Гость не подключился</span>
+          <code class="core">guest: service unavailable: GET https://api.isocode.dev/v1/guest/quota: 503 Service Unavailable</code>
+          <span class="n-body">Можно повторить или выбрать другой способ ниже.</span>
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary btn-lg m-press" type="button" disabled data-show="m-connecting m-other"><svg class="spin m-spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>Подключаем…</button>
+          <a class="btn btn-primary btn-lg m-press" href="projects.html#empty" style="text-decoration:none" data-show="m-connected">Открыть рабочее место</a>
+          <button class="btn btn-primary btn-lg m-press" type="button" data-show="m-error">Повторить</button>
+          <button class="btn btn-ghost" type="button" data-show="m-connecting m-connected m-error m-other">Назад</button>
+          <span class="hint" data-show="m-connected"><span class="kbd">↵</span> откроет</span>
+        </div>
+      </div>
+
+      <div class="others enter" style="--i:4">
+        <button class="others-btn" type="button" aria-expanded="false" aria-controls="ways" data-show="m-connecting m-connected m-error">Другие способы: свой ключ, локальная модель<svg class="ico chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+        <button class="others-btn" type="button" aria-expanded="true" aria-controls="ways" data-show="m-other">Другие способы: свой ключ, локальная модель<svg class="ico chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+        <div class="ways" id="ways" data-show="m-other">
+          <div class="way open">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l3 3"/></svg>
+            <div><b>Свой ключ API</b><small>Anthropic, OpenAI, OpenRouter или любой совместимый адрес</small></div>
+            <span></span>
+            <div class="form">
+              <div class="two">
+                <label class="field"><span class="lbl">Провайдер</span><span class="sel"><select class="input"><option>Anthropic</option><option>OpenAI</option><option>OpenRouter</option><option>Свой адрес…</option></select></span></label>
+                <label class="field"><span class="lbl">Модель</span><span class="sel"><select class="input"><option>claude-sonnet-4-5</option></select></span></label>
+              </div>
+              <label class="field"><span class="lbl">Ключ</span><input class="input mono" type="password" placeholder="sk-ant-…" autocomplete="off"><span class="hint">Хранится в системной связке ключей этого компьютера.</span></label>
+              <div><button class="btn m-press" type="button">Проверить и подключить</button></div>
+            </div>
+          </div>
+          <div class="way">
+            <svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+            <div><b>Локальная модель</b><small>Ollama, LM Studio, адрес вида http://localhost:11434</small></div>
+            <button class="btn btn-sm" type="button">Настроить</button>
+          </div>
+          <div class="way soon">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+            <div><b>Аккаунт IsoCode</b><small>квота больше гостевой, не привязана к устройству</small></div>
+            <span class="pill">скоро</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <p class="foot"><svg class="ico" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Ключи остаются на этом компьютере</p>
+</main>
+
+<script>
+  window.MOCK_STATES = [
+    { id: 'c-check', label: '1: проверяем' },
+    { id: 'c-ok', label: '1: всё хорошо' },
+    { id: 'c-issues', label: '1: мешает' },
+    { id: 'c-git-dl', label: '1: качаем git' },
+    { id: 'c-git-err', label: '1: git не скачался' },
+    { id: 'c-git-ident', label: '1: имя/e-mail, ошибка' },
+    { id: 'c-fixed', label: '1: исправлено' },
+    { id: 'm-connecting', label: '2: гость подключается' },
+    { id: 'm-connected', label: '2: гость подключён' },
+    { id: 'm-error', label: '2: ошибка' },
+    { id: 'm-other', label: '2: другие способы' },
+  ];
+  window.onMockState = (id) => {
+    const step2 = id.startsWith('m-');
+    const s1 = document.getElementById('st1'), s2 = document.getElementById('st2');
+    s1.toggleAttribute('aria-current', !step2); if (!step2) s1.setAttribute('aria-current', 'step');
+    s2.toggleAttribute('aria-current', step2); if (step2) s2.setAttribute('aria-current', 'step');
+    s1.classList.toggle('done', step2);
+    s1.querySelector('.n').textContent = step2 ? '✓' : '1';
+  };
+</script>
+<script src="kit.js"></script>
+</body>
+</html>

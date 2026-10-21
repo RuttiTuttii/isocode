@@ -1,0 +1,45 @@
+/* search palette and task filters: geometry only, the colors come from tokens.css in both themes.
+   shared bits (key caps, small buttons, links) carry the sx- prefix, the rest lives in the components */
+
+:root {
+  /* search palette (cmd+k) */
+  --palette-w: 680px;
+  --palette-top: 11vh;                    /* distance from the window top */
+  --palette-max-h: min(600px, 74vh);      /* results scroll inside */
+  --result-h: 3.25rem;                    /* one result row with a snippet line */
+
+  /* sidebar filter chips and toggles */
+  --chip-h: 1.625rem;
+}
+
+.sx-kbd {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 1.5em; height: 1.5em; padding: 0 var(--space-1);
+  font: 500 var(--fs-2xs) / 1 var(--font-sans);
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.sx-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  height: calc(var(--control-h) - var(--space-2)); padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--surface-raised); color: var(--text);
+  font: 500 var(--fs-xs) / 1 var(--font-sans); white-space: nowrap; cursor: pointer;
+}
+.sx-btn:hover { border-color: var(--text-faint); }
+.sx-btn.ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
+.sx-btn.ghost:hover { color: var(--text); border-color: var(--border); }
+
+.sx-link {
+  padding: 0; border: 0; background: none; cursor: pointer;
+  color: var(--accent-text); font: inherit;
+  text-decoration: underline; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in oklab, var(--accent-text) 40%, transparent);
+}
+.sx-link:hover { text-decoration-color: currentColor; }
+
+.sx-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

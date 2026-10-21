@@ -2,6 +2,11 @@
 @import "./styles/motion.css";
 @import "./styles/type.css";
 @import "./styles/marks.css";
+@import "./styles/login.css";
+@import "./styles/search.css";
+@import "./styles/titlebar.css";
+@import "./styles/settings.css";
+@import "./styles/projects.css";
 
 *, *::before, *::after { box-sizing: border-box; }
 

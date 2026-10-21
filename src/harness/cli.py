@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from harness.clarifier.engine import ClarifierEngine
@@ -346,6 +347,74 @@ def _cmd_provider_add(args: argparse.Namespace) -> int:
 SECRETS_HINT = ".harness/secrets.env"
 
 
+def _cmd_guest_login(args: argparse.Namespace) -> int:
+    """Guest mode: get a token and quota from the service, save it and the provider. Nothing to type."""
+    from harness import guest
+
+    root = Path(args.root).resolve()
+    url = (args.url or "").strip()
+    if not url:
+        try:
+            url = load_config(_config_file(args)).cloud.url
+        except Exception:
+            url = ""
+    if not url:
+        return fail(args, "cloud.url is not set: the IsoCode service address is unknown", 2, reason="no_service")
+    try:
+        granted = guest.register(url, guest.device_id())
+    except guest.GuestError as exc:
+        return fail(args, str(exc), 1, reason=exc.code or "guest_error")
+    write_secret(root, guest.TOKEN_ENV, granted["token"])
+    model = args.model or guest.first_model(url)
+    add = argparse.Namespace(
+        root=args.root, config=args.config, name=guest.PROVIDER_NAME, base_url=url.rstrip("/"), protocol="openai",
+        model=model, key_env=guest.TOKEN_ENV, key_stdin=False, max_concurrency=2,
+        keep_others=bool(args.fallback) or args.keep_others, json=False,
+    )
+    import contextlib
+
+    # provider add chats on stdout; under --json stdout must carry exactly one envelope
+    with contextlib.redirect_stdout(sys.stderr) if is_json(args) else contextlib.nullcontext():
+        code = _cmd_provider_add(add)
+    if code != 0:
+        return code
+    if args.fallback:
+        # the guest provider hands over to this one when the service is down or the quota is gone
+        import yaml
+
+        path = _config_file(args)
+        data = _read_raw_config(path)
+        for entry in data.get("providers", []):
+            if entry.get("name") == guest.PROVIDER_NAME:
+                entry["fallback"] = args.fallback
+        path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    view = {k: v for k, v in granted.items() if k != "token"}
+    tell(args, f"guest connected: {view.get('remaining')} of {view.get('total')} tokens left, model {model or 'default'}")
+    if is_json(args):
+        emit_ok({"provider": guest.PROVIDER_NAME, "model": model, "quota": view})
+    return 0
+
+
+def _cmd_guest_status(args: argparse.Namespace) -> int:
+    from harness import guest
+
+    root = Path(args.root).resolve()
+    token = read_secrets(root).get(guest.TOKEN_ENV, "")
+    if not token:
+        return fail(args, "not signed in as a guest, run: harness guest login", 2, reason="no_guest")
+    try:
+        url = args.url or load_config(_config_file(args)).cloud.url
+        if not url:
+            url = next(p.base_url for p in load_config(_config_file(args)).providers if p.name == guest.PROVIDER_NAME)
+        view = guest.quota(url, token)
+    except (guest.GuestError, StopIteration) as exc:
+        return fail(args, str(exc) or "service address unknown", 1, reason=getattr(exc, "code", "") or "guest_error")
+    tell(args, f"{view['state']}: {view['remaining']} of {view['total']} tokens left")
+    if is_json(args):
+        emit_ok({"quota": view})
+    return 0
+
+
 def _cmd_provider_list(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     path = _config_file(args)
@@ -398,6 +467,172 @@ def _cmd_preflight(args: argparse.Namespace) -> int:
     if is_json(args):
         emit({k: v for k, v in report.items()})
     return 0 if report["ok"] else 1
+
+
+def _git_service_url(args: argparse.Namespace) -> str:
+    from harness import gitprovision
+
+    if getattr(args, "url", None):
+        return args.url
+    config_path = Path(args.config) if getattr(args, "config", None) else default_config_path(getattr(args, "root", "."))
+    try:
+        config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    except Exception:  # a broken config must not stop the download of the tool that fixes the machine
+        config = HarnessConfig()
+    return config.cloud.url or gitprovision.DEFAULT_SERVICE_URL
+
+
+def _cmd_git_status(args: argparse.Namespace) -> int:
+    """Where git comes from, its version and the identity commits would use."""
+    from harness import gitident, gitprovision
+
+    found = gitprovision.find_git()
+    data: dict = {"found": found is not None, "source": found.source if found else "none", "path": found.path if found else "",
+                  "version": "", "supported": gitprovision.is_supported(), "identity": {"name": "", "email": "", "set": False}}
+    if found:
+        data["version"] = gitprovision.git_version(found.path)
+        try:
+            ident = gitident.show(None)
+            data["identity"] = {"name": ident["name"], "email": ident["email"], "set": ident["set"]}
+        except gitident.IdentityError:
+            pass
+    if is_json(args):
+        emit_ok(data)
+    else:
+        print(f"git: {data['path'] or 'не найден'} ({data['source']}) {data['version']}")
+    return 0
+
+
+def _cmd_git_install(args: argparse.Namespace) -> int:
+    """Fetch portable git from the gateway. Under --json: ndjson progress lines, then the usual envelope."""
+    from harness import gitprovision
+
+    last = {"t": 0.0, "stage": ""}
+
+    def progress(done: int, total: int, stage: str) -> None:
+        # throttled: a fast link would otherwise print thousands of lines; stage changes and the end always pass
+        now = time.monotonic()
+        if now - last["t"] < 0.1 and stage == last["stage"] and done < total:
+            return
+        last["t"], last["stage"] = now, stage
+        if is_json(args):
+            print(json.dumps({"event": "progress", "stage": stage, "done": done, "total": total}), flush=True)
+        else:
+            print(f"\r{stage}: {done // 1024} / {total // 1024} КБ", end="", flush=True, file=sys.stderr)
+
+    try:
+        exe = gitprovision.install(_git_service_url(args), progress)
+    except gitprovision.GitProvisionError as exc:
+        return fail(args, str(exc), 1)
+    gitprovision.activate_portable()
+    version = gitprovision.git_version(str(exe))
+    if is_json(args):
+        emit_ok({"path": str(exe), "version": version})
+    else:
+        print(f"\nустановлено: {exe} {version}")
+    return 0
+
+
+def _cmd_git_identity_set(args: argparse.Namespace) -> int:
+    from harness import gitident
+
+    try:
+        result = gitident.set_identity(args.name, args.email, args.scope, args.root if args.scope == "repo" else None)
+    except gitident.IdentityError as exc:
+        return fail(args, str(exc), 1)
+    if is_json(args):
+        emit_ok(result)
+    else:
+        print(f"сохранено: {result['name']} <{result['email']}>")
+    return 0
+
+
+def _cmd_git_identity_show(args: argparse.Namespace) -> int:
+    from harness import gitident
+
+    try:
+        result = gitident.show(args.root)
+    except gitident.IdentityError as exc:
+        return fail(args, str(exc), 1)
+    if is_json(args):
+        emit_ok(result)
+    else:
+        print(f"{result['name'] or '-'} <{result['email'] or '-'}>")
+    return 0
+
+
+def _project_step_sink(args: argparse.Namespace):
+    # ndjson progress lines before the closing envelope, the same convention as `git install`
+    def sink(step: str, ok: bool) -> None:
+        if is_json(args):
+            print(json.dumps({"event": "step", "step": step, "ok": ok}), flush=True)
+        else:
+            print(f"{step}: {'ok' if ok else 'fail'}", file=sys.stderr)
+
+    return sink
+
+
+def _project_run(args: argparse.Namespace, action) -> int:
+    # one place for the expected failures of every `project` command: message, code and the hints the dialog needs
+    from harness.projects import ProjectError
+
+    try:
+        data = action()
+    except ProjectError as exc:
+        if is_json(args):
+            emit_fail(exc.message, code=exc.code, **exc.extra)
+        else:
+            print(exc.message)
+        return 1
+    if is_json(args):
+        emit_ok(data)
+    else:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_project_list(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, projects.list_projects)
+
+
+def _cmd_project_suggest(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, lambda: projects.suggest(args.name))
+
+
+def _cmd_project_probe(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, lambda: projects.probe(args.path))
+
+
+def _cmd_project_create(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    sink = _project_step_sink(args)
+    return _project_run(args, lambda: {"project": projects.create(args.name, args.path, not args.no_git, sink)})
+
+
+def _cmd_project_open(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    sink = _project_step_sink(args)
+    return _project_run(args, lambda: {"project": projects.open_project(args.path, args.id, args.name, sink)})
+
+
+def _cmd_project_forget(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, lambda: {"project": projects.forget(args.id)})
+
+
+def _cmd_project_relocate(args: argparse.Namespace) -> int:
+    from harness import projects
+
+    return _project_run(args, lambda: {"project": projects.relocate(args.id, args.path)})
 
 
 def _cmd_task_show(args: argparse.Namespace) -> int:
@@ -993,6 +1228,71 @@ def build_parser() -> argparse.ArgumentParser:
     plist.add_argument("--config", default=None, help="config path override")
     plist.set_defaults(func=_cmd_provider_list)
 
+    guest_p = sub.add_parser("guest", help="guest mode: free quota from the IsoCode service, no key needed")
+    guest_sub = guest_p.add_subparsers(dest="guest_cmd", required=True)
+    glogin = guest_sub.add_parser("login", help="get this machine's guest token and save the provider", parents=[jp])
+    glogin.add_argument("--root", default=".", help="project root")
+    glogin.add_argument("--config", default=None, help="config path override")
+    glogin.add_argument("--url", default="", help="service address, default cloud.url from config")
+    glogin.add_argument("--model", default="", help="default model, default the first one the service offers")
+    glogin.add_argument("--fallback", default="", help="provider to hand over to when the service is down or out of quota")
+    glogin.add_argument("--keep-others", action="store_true", help="do not switch other providers off")
+    glogin.set_defaults(func=_cmd_guest_login)
+    gstatus = guest_sub.add_parser("status", help="remaining guest quota", parents=[jp])
+    gstatus.add_argument("--root", default=".", help="project root")
+    gstatus.add_argument("--config", default=None, help="config path override")
+    gstatus.add_argument("--url", default="", help="service address override")
+    gstatus.set_defaults(func=_cmd_guest_status)
+
+    git_p = sub.add_parser("git", help="git on this machine: status, portable install, commit identity")
+    git_sub = git_p.add_subparsers(dest="git_cmd", required=True)
+    gst = git_sub.add_parser("status", help="where git comes from, version, identity", parents=[jp])
+    gst.set_defaults(func=_cmd_git_status)
+    gin = git_sub.add_parser("install", help="download portable git into ~/.harness/git (no admin rights)", parents=[jp])
+    gin.add_argument("--url", default=None, help="gateway root override (default: cloud.url, then the built-in address)")
+    gin.add_argument("--root", default=".", help="project root, only to find config.yaml")
+    gin.add_argument("--config", default=None, help="config path override")
+    gin.set_defaults(func=_cmd_git_install)
+    gid = git_sub.add_parser("identity", help="user.name and user.email for commits")
+    gid_sub = gid.add_subparsers(dest="identity_cmd", required=True)
+    gset = gid_sub.add_parser("set", help="save name and e-mail", parents=[jp])
+    gset.add_argument("--name", required=True)
+    gset.add_argument("--email", required=True)
+    gset.add_argument("--scope", default="global", choices=["global", "repo"])
+    gset.add_argument("--root", default=None, help="repository folder, required for --scope repo")
+    gset.set_defaults(func=_cmd_git_identity_set)
+    gshow = gid_sub.add_parser("show", help="current identity", parents=[jp])
+    gshow.add_argument("--root", default=None, help="repository folder for the repo view")
+    gshow.set_defaults(func=_cmd_git_identity_show)
+
+    project_p = sub.add_parser("project", help="projects shown in the app: list, create, open, forget")
+    project_sub = project_p.add_subparsers(dest="project_cmd", required=True)
+    plst = project_sub.add_parser("list", help="registered projects, most recently opened first", parents=[jp])
+    plst.set_defaults(func=_cmd_project_list)
+    psug = project_sub.add_parser("suggest", help="folder name and default path for a project name", parents=[jp])
+    psug.add_argument("--name", required=True)
+    psug.set_defaults(func=_cmd_project_suggest)
+    pprobe = project_sub.add_parser("probe", help="what is at a path: empty, repository, no rights...", parents=[jp])
+    pprobe.add_argument("--path", required=True)
+    pprobe.set_defaults(func=_cmd_project_probe)
+    pcreate = project_sub.add_parser("create", help="new folder (if missing), repository, config, registry entry", parents=[jp])
+    pcreate.add_argument("--name", required=True, help="project name, up to 120 characters")
+    pcreate.add_argument("--path", default=None, help="folder, default ~/IsoCode/<folder name>")
+    pcreate.add_argument("--no-git", action="store_true", help="do not initialise a repository")
+    pcreate.set_defaults(func=_cmd_project_create)
+    popen = project_sub.add_parser("open", help="open a registered project (--id) or adopt a folder (--path)", parents=[jp])
+    popen.add_argument("--id", default=None, help="id from `project list`")
+    popen.add_argument("--path", default=None, help="an existing folder; without a repository one is created first")
+    popen.add_argument("--name", default=None, help="name for the list, default the folder name")
+    popen.set_defaults(func=_cmd_project_open)
+    pforget = project_sub.add_parser("forget", help="remove a project from the list, the folder stays", parents=[jp])
+    pforget.add_argument("--id", required=True)
+    pforget.set_defaults(func=_cmd_project_forget)
+    prel = project_sub.add_parser("relocate", help="point a project at the new place of its folder", parents=[jp])
+    prel.add_argument("--id", required=True)
+    prel.add_argument("--path", required=True)
+    prel.set_defaults(func=_cmd_project_relocate)
+
     task_p = sub.add_parser("task", help="inspect a task snapshot")
     task_sub = task_p.add_subparsers(dest="task_cmd", required=True)
     task_show_p = task_sub.add_parser("show", help="show public task state", parents=[jp])
@@ -1132,6 +1432,10 @@ def main(argv: list[str] | None = None) -> int:
                 reconfigure(encoding="utf-8")
             except (OSError, ValueError):
                 pass
+    # no system git: the portable one (if installed) joins PATH, so every subprocess call below finds it
+    from harness import gitprovision
+
+    gitprovision.activate_portable()
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))

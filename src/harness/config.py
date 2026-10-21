@@ -92,6 +92,8 @@ class ProviderConfig(BaseModel):
     is_active: bool = True
     # model used when a command is run with the placeholder --model default
     default_model: str = ""
+    # name of the provider that takes over when this one is down, out of quota or unreachable; empty means no fallback
+    fallback: str = ""
 
     @field_validator("base_url")
     @classmethod
