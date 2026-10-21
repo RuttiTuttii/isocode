@@ -1,5 +1,5 @@
 name: release
-# Windows x64 (the college machines) and macOS arm64 installers, plus the signed update files the apps pick up by themselves.
+# Windows x64 (the college machines) and macOS (arm64 + Intel x64) installers, plus the signed update files the apps pick up by themselves.
 # run it by hand or push a tag like v0.1.4 (the number after v becomes the app version, bump it every release)
 on:
   push:
@@ -25,6 +25,9 @@ jobs:
           - os: macos-14
             bundles: app,dmg
             artifact: IsoCode-macos-arm64
+          - os: macos-15-intel
+            bundles: app,dmg
+            artifact: IsoCode-macos-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -148,7 +151,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          merge-multiple: true
       # artifacts keep their bundle sub-folders (dmg/, nsis/), so pass the files, not dist/*
       - run: gh release create "$GITHUB_REF_NAME" $(find dist -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \)) --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease
         env:
@@ -167,24 +169,28 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          merge-multiple: true
       - name: upload update files and manifest
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          win=$(find dist -name '*-setup.exe' | head -1)
-          mac=$(find dist -name '*.app.tar.gz' | head -1)
-          [ -n "$win" ] && [ -n "$mac" ] || { echo "update artifacts missing"; find dist -type f; exit 1; }
+          win=$(find dist/IsoCode-windows-x64 -name '*-setup.exe' | head -1)
+          mac_arm=$(find dist/IsoCode-macos-arm64 -name '*.app.tar.gz' | head -1)
+          mac_x64=$(find dist/IsoCode-macos-x64 -name '*.app.tar.gz' | head -1)
+          [ -n "$win" ] && [ -n "$mac_arm" ] && [ -n "$mac_x64" ] || { echo "update artifacts missing"; find dist -type f; exit 1; }
           # the version is in the file name: a client in the middle of an update never meets new bytes under an old signature
           WINNAME="IsoCode_${VERSION}_x64-setup.exe"
-          MACNAME="IsoCode_${VERSION}_aarch64.app.tar.gz"
+          MAC_ARM_NAME="IsoCode_${VERSION}_aarch64.app.tar.gz"
+          MAC_X64_NAME="IsoCode_${VERSION}_x64.app.tar.gz"
           # 2 MB chunks with retries and resume: a single long PUT stalls on the relay chain in front of the gateway
           export ISOCODE_ADMIN_TOKEN="$ADMIN"
           python3 scripts/upload_chunked.py "$win" "$API" "$WINNAME" updates
-          python3 scripts/upload_chunked.py "$mac" "$API" "$MACNAME" updates
+          python3 scripts/upload_chunked.py "$mac_arm" "$API" "$MAC_ARM_NAME" updates
+          python3 scripts/upload_chunked.py "$mac_x64" "$API" "$MAC_X64_NAME" updates
           jq -n --arg v "$VERSION" --arg notes "IsoCode $VERSION" \
-             --arg wf "$WINNAME" --arg ws "$(cat "$win.sig")" --arg mf "$MACNAME" --arg ms "$(cat "$mac.sig")" \
-             '{version:$v, notes:$notes, pub_date:(now|todate), platforms:{"windows-x86_64":{file:$wf,signature:$ws},"darwin-aarch64":{file:$mf,signature:$ms}}}' > manifest.json
+             --arg wf "$WINNAME" --arg ws "$(cat "$win.sig")" \
+             --arg maf "$MAC_ARM_NAME" --arg mas "$(cat "$mac_arm.sig")" \
+             --arg mxf "$MAC_X64_NAME" --arg mxs "$(cat "$mac_x64.sig")" \
+             '{version:$v, notes:$notes, pub_date:(now|todate), platforms:{"windows-x86_64":{file:$wf,signature:$ws},"darwin-aarch64":{file:$maf,signature:$mas},"darwin-x86_64":{file:$mxf,signature:$mxs}}}' > manifest.json
           curl -fsS -X PUT -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' --data-binary @manifest.json "$API/v1/admin/updates/manifest"; echo
           echo "$WINNAME" > .winname; echo "$VERSION" > .version
           sha256sum "$win" | cut -d' ' -f1 > .winsha
@@ -192,12 +198,13 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(cat .version)
-          # an old client is offered this exact version, with a link that returns the exact bytes
-          reply=$(curl -fsS "$API/v1/updates/windows/x86_64/0.0.1")
-          [ "$(echo "$reply" | jq -r .version)" = "$VERSION" ] || { echo "$reply"; exit 1; }
-          curl -fsS "$(echo "$reply" | jq -r .url)" -o downloaded.exe
+          # an old client is offered this exact version across all platforms
+          for p in "windows/x86_64" "darwin/aarch64" "darwin/x86_64"; do
+            reply=$(curl -fsS "$API/v1/updates/$p/0.0.1")
+            [ "$(echo "$reply" | jq -r .version)" = "$VERSION" ] || { echo "failed check for $p: $reply"; exit 1; }
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$API/v1/updates/$p/$VERSION")
+            [ "$code" = "204" ] || { echo "expected 204 for $p current version, got $code"; exit 1; }
+          done
+          curl -fsS "$(curl -fsS "$API/v1/updates/windows/x86_64/0.0.1" | jq -r .url)" -o downloaded.exe
           [ "$(sha256sum downloaded.exe | cut -d' ' -f1)" = "$(cat .winsha)" ] || { echo "downloaded file differs"; exit 1; }
-          # the current version is told there is nothing new
-          code=$(curl -s -o /dev/null -w '%{http_code}' "$API/v1/updates/windows/x86_64/$VERSION")
-          [ "$code" = "204" ] || { echo "expected 204 for the current version, got $code"; exit 1; }
-          echo "update $VERSION is live: offered to older apps, bytes identical, current apps told 204"
+          echo "update $VERSION is live for all platforms (windows-x86_64, darwin-aarch64, darwin-x86_64)"
