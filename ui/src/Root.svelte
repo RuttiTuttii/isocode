@@ -12,8 +12,9 @@
   import AgentMark from "./components/ui/AgentMark.svelte";
   import { runPreflight } from "./lib/api";
   import { inTauri } from "./lib/env";
+  import { applyPreview, previewFinished } from "./lib/preview";
   import { projects } from "./lib/projectStore.svelte";
-  import { blockingChecks, loadSetup, type PreflightReport } from "./lib/setup";
+  import { loadSetup, stopsApp, type PreflightReport } from "./lib/setup";
   import "./lib/theme.svelte";
 
   let hash = $state(location.hash);
@@ -22,7 +23,8 @@
   // Windows draws no system frame (decorations are off there), so the shell draws its own bar above every screen
   // (the browser preview keeps it once asked for: screens rewrite the hash and drop the query)
   let titlebar = $state(titleBarVisible(location.hash));
-  let finished = $state(loadSetup().done);
+  applyPreview();
+  let finished = $state(loadSetup().done || previewFinished());
 
   const guarded = inTauri() || location.hash.includes("preflight=") || location.search.includes("preflight=");
   let gate = $state<"checking" | "blocked" | "open">(guarded ? "checking" : "open");
@@ -33,7 +35,7 @@
   async function guard() {
     const result = await startCheck();
     const report = isReport(result) ? result : envelopeReport(result.error);
-    if (blockingChecks(report).length) {
+    if (stopsApp(report).length) {
       blocked = report;
       gate = "blocked";
     } else gate = "open";

@@ -1,23 +1,24 @@
 <script lang="ts">
-  // first-run setup. every step talks to the real core and shows its real answer, see lib/setup.ts for state.
-  // look: paper stage under a warm light, a calligraphic stroke per step (onboarding/Ink), the living slash
-  // in the rail as the status of the whole setup. motion never gates input: content is usable the moment it mounts.
-  // a blocking preflight check (step "system" or "environment") hands the stage to CriticalError until it passes
-  import { tick } from "svelte";
-  import { runGuestLogin, runImagePull, runImageStatus, runInit, runPreflight, runProviderAdd, type ImageStatus } from "../lib/api";
+  // first run in two steps: "Компьютер" (the machine is checked, only what gets in the way is shown, fixes happen in place)
+  // and "Модель" (the guest connects by itself, other ways are one click away). no folder is asked here: the project is
+  // made later, inside the workspace. design: docs/design/settings-projects (onboarding.html, SPEC.md screen A)
+  // a blocking check other than git hands the stage to CriticalError until it passes; a missing git never blocks,
+  // "Дальше без git" goes on and the "new project" dialog offers the download again
+  import { onMount, tick } from "svelte";
+  import { runGuestLogin, runImagePull, runImageStatus, runPreflight, runProviderAdd } from "../lib/api";
+  import { formatTokens, resetIn, type GuestQuota } from "../lib/guest";
+  import { projects } from "../lib/projectStore.svelte";
   import { isFailure, type FailureEnvelope } from "../lib/types";
   import {
-    activeSandbox, attentionChecks, blockingChecks, checkById, formatBytes, guestAvailable, guestReason, loadSetup,
-    providerIdFor, providerPresets, rowState, saveSetup, shouldAutoGuest, steps, type PreflightReport, type StepId,
+    checkById, classifyChecks, guestAvailable, guestReason, loadSetup, providerIdFor, providerPresets, saveSetup, shouldAutoGuest,
+    steps, stepFromQuery, stopsApp, summaryLine, type Finding, type ImageFacts, type PreflightReport, type StepId,
   } from "../lib/setup";
-  import type { MarkState } from "../lib/marks";
-  import AgentMark from "./ui/AgentMark.svelte";
+  import { preferences } from "../lib/theme.svelte";
   import CriticalError, { isReport } from "./CriticalError.svelte";
-  import Ink from "./onboarding/Ink.svelte";
-  import StepRail from "./onboarding/StepRail.svelte";
-  import CheckRow from "./onboarding/CheckRow.svelte";
-  import Notice from "./onboarding/Notice.svelte";
   import GitFix from "./git/GitFix.svelte";
+  import CheckRow from "./onboarding/CheckRow.svelte";
+  import Ink from "./onboarding/Ink.svelte";
+  import Ico, { type IcoName } from "./projects/Ico.svelte";
 
   interface Props {
     onfinish: () => void;
@@ -25,302 +26,253 @@
   let { onfinish }: Props = $props();
 
   const saved = loadSetup();
-  // #/setup after a finished setup: same steps, a way back to the workspace
+  // #/setup after a finished setup: the same two steps, plus a way back to the workspace
   const reentry = saved.done;
-  // #/setup?step=provider[&preset=selfhosted]: the sign-in screen sends people straight to their own key or local model
+  // #/setup?step=provider[&preset=selfhosted] (or step=model): the sign-in screen sends people straight to their own key or local model
   const wanted = new URLSearchParams(location.hash.split("?")[1] ?? "");
-  const direct = wanted.get("step") === "provider";
-  let step = $state<StepId>(direct ? "provider" : "welcome");
-  let root = $state(saved.root);
-  const first = direct
-    ? (providerPresets.find((p) => p.id === wanted.get("preset") && p.kind !== "guest") ?? providerPresets.find((p) => p.kind !== "guest")!)
-    : (providerPresets.find((p) => p.id === saved.provider) ?? providerPresets[0]!);
-  let presetId = $state(first.id);
-  const preset = $derived(providerPresets.find((p) => p.id === presetId) ?? first);
-  let baseUrl = $state(first.baseUrl);
-  let model = $state(saved.model ?? first.models[0] ?? "");
-  // a self-hosted server speaks either dialect, every other card has one fixed protocol
-  let protocol = $state(first.protocols?.[0] ?? first.protocol);
-  let key = $state("");
-  // parallel requests to this provider; the core enforces it across all its processes
-  let concurrency = $state(saved.concurrency ?? first.concurrency);
-  let busy = $state(false);
-  let error = $state("");
-  let note = $state("");
-  // the guest connects by itself once per wizard session when the service answers (see shouldAutoGuest);
-  // `auto` is true while that attempt is on screen, `guestRun` lets a cancel outlive the call that is still in flight
-  let auto = $state(false);
-  let autoTried = false;
-  let userPicked = false;
-  let guestRun = 0;
-  // the two preflight reports: this computer (step "system") and the project on it (step "environment")
+  const stepParam = wanted.get("step");
+  const direct = stepParam !== null && stepFromQuery(stepParam) === "model";
+  let step = $state<StepId>(stepParam !== null ? stepFromQuery(stepParam) : "computer");
+  const index = $derived(steps.findIndex((s) => s.id === step));
+
+  // ---- step 1: the computer ----
   let system = $state<PreflightReport | null>(null);
-  let project = $state<PreflightReport | null>(null);
-  // a blocking check takes over the stage; retry re-runs the very same call
+  let checking = $state(false);
+  let checkError = $state("");
+  let image = $state<ImageFacts | null>(null);
+  // a blocking check takes the stage; retry re-runs the very same call
   type Critical = { report: PreflightReport; retry: () => Promise<PreflightReport | FailureEnvelope>; resolve: (r: PreflightReport) => void };
   let critical = $state<Critical | null>(null);
-  // the step where the git name form was used: it stays visible there after the warning is gone
-  let identityStep = $state<StepId | "">("");
-  let image = $state<ImageStatus | null>(null);
-  // which way the steps slide: forward comes in from the right, back from the left
-  let dir = $state(1);
-  let stage = $state<HTMLElement>();
+  // the cards of the two git fixes stay on screen after they worked, so "Установлен" and "Сохранено" are seen
+  let gitSeen = $state(false);
+  let identitySeen = $state(false);
+  let pulling = $state(false);
+  let pullError = $state("");
 
-  const index = $derived(steps.findIndex((s) => s.id === step));
-  const rootPath = $derived(root.trim() || ".");
-  const KEY_MISSING = "нужен ключ провайдера";
-  const URL_INVALID = "нужен адрес API, начинающийся с http:// или https://";
-  const GUEST_OFF = "гостевой режим недоступен";
+  const findings = $derived(system ? classifyChecks(system, image) : null);
+  const blocks = $derived(findings?.blocks ?? []);
+  const generic = $derived(blocks.filter((b) => b.action !== "git_download" && b.action !== "git_identity"));
+  const gitBlocked = $derived(blocks.some((b) => b.action === "git_download"));
+  const identityBlocked = $derived(blocks.some((b) => b.action === "git_identity"));
+  const blockedCount = $derived(blocks.length);
+  const calm = $derived(!!findings && blocks.length === 0 && findings.improve.length === 0 && !gitSeen && !identitySeen);
+  const totalChecks = $derived(system?.checks.length ?? 0);
+  const passedCount = $derived(findings?.passed.length ?? 0);
+  const noGit = $derived(blocks.some((b) => b.id === "git"));
 
-  // guest mode needs the IsoCode service, and only the system check knows whether it answers
+  async function preflight(): Promise<PreflightReport | null> {
+    checking = true;
+    checkError = "";
+    critical = null;
+    const call = () => runPreflight(".", "system");
+    const result = await call();
+    checking = false;
+    if (!isReport(result)) {
+      checkError = result.error;
+      return null;
+    }
+    system = result;
+    if (stopsApp(result).length) {
+      critical = {
+        report: result,
+        retry: call,
+        resolve: (r) => {
+          system = r;
+          critical = null;
+          void tick().then(focusStep);
+        },
+      };
+    }
+    await readImage(result);
+    return result;
+  }
+
+  // the container image is only worth a word when Docker or Podman is there to use it
+  async function readImage(report: PreflightReport) {
+    const active = checkById(report, "sandbox")?.data?.active;
+    if (active !== "docker" && active !== "podman") {
+      image = null;
+      return;
+    }
+    const result = await runImageStatus(".");
+    image = isFailure(result) ? null : { runtime: result.runtime, present: result.present, image: result.image, imageUrl: result.image_url };
+  }
+
+  async function pullImage() {
+    pulling = true;
+    pullError = "";
+    const result = await runImagePull(".");
+    pulling = false;
+    if (isFailure(result)) pullError = result.error;
+    else if (system) await readImage(system);
+  }
+
+  const recheck = () => runPreflight(".", "system");
+  function adopt(report: PreflightReport) {
+    system = report;
+    void readImage(report);
+  }
+
+  $effect(() => {
+    if (gitBlocked) gitSeen = true;
+    if (identityBlocked) identitySeen = true;
+  });
+
+  // ---- step 2: the model ----
   const guestOk = $derived(guestAvailable(system));
   const guestUrl = $derived.by(() => {
     const url = checkById(system, "cloud")?.data?.url;
     return typeof url === "string" ? url : "";
   });
+  let guest = $state<{ phase: "idle" | "busy" | "ok" | "error"; quota: GuestQuota | null; error: string }>({ phase: "idle", quota: null, error: "" });
+  let guestRun = 0;
+  let attempted = false;
+  let userPicked = false;
+  let others = $state(direct || reentry);
+  let open = $state<"key" | "local" | "">(direct && wanted.get("preset") === "selfhosted" ? "local" : "");
+  let busy = $state(false);
+  let error = $state("");
 
-  function choose(id: string) {
-    const next = providerPresets.find((p) => p.id === id) ?? providerPresets[0]!;
-    if (next.kind === "guest" && !guestOk) return;
-    presetId = next.id;
-    baseUrl = next.baseUrl;
-    model = next.models[0] ?? "";
-    protocol = next.protocols?.[0] ?? next.protocol;
-    concurrency = next.concurrency;
-    if (error === URL_INVALID || error === KEY_MISSING || error.startsWith(GUEST_OFF)) error = "";
+  const keyPreset = (id: string) => providerPresets.find((p) => p.id === id)!;
+  let keyKind = $state<"anthropic" | "openai">("anthropic");
+  let keyUrl = $state(keyPreset("anthropic").baseUrl);
+  let keyModel = $state(saved.model ?? "");
+  let key = $state("");
+  const local = keyPreset("selfhosted");
+  let localUrl = $state(local.baseUrl);
+  let localModel = $state("");
+  let localProtocol = $state<"ollama" | "openai">("ollama");
+  const KEY_MISSING = "Нужен ключ провайдера: без него ядро не сможет обратиться к модели.";
+  const URL_INVALID = "Нужен адрес API, начинающийся с http:// или https://.";
+
+  // guest mode needs the IsoCode service, and only the system check knows whether it answers
+  const lockedReason = $derived(system && !guestOk ? guestReason(system) : "");
+
+  async function userRoot(): Promise<string> {
+    await projects.ready;
+    return projects.userRoot || ".";
   }
 
-  // a card the person clicked: from now on the wizard never decides for them
-  function pick(id: string) {
-    userPicked = true;
-    choose(id);
+  async function connectGuest() {
+    if (guest.phase === "busy") return;
+    attempted = true;
+    const run = ++guestRun;
+    guest = { phase: "busy", quota: null, error: "" };
+    const result = await runGuestLogin(await userRoot(), { url: guestUrl });
+    // cancelled while in flight: the person already went another way
+    if (run !== guestRun) return;
+    guest = result.ok ? { phase: "ok", quota: result.quota, error: "" } : { phase: "error", quota: null, error: result.error };
+    if (result.ok) void tick().then(focusStep);
   }
 
-  function cancelAuto() {
-    if (!auto) return;
+  function cancelGuest() {
     guestRun++;
-    auto = false;
-    busy = false;
-    error = "";
+    guest = { phase: "idle", quota: null, error: "" };
+    attempted = true;
   }
 
-  function onkey(e: KeyboardEvent) {
-    if (auto && e.key === "Escape") {
+  function onwindowkey(e: KeyboardEvent) {
+    if (e.key === "Escape" && guest.phase === "busy") {
       e.preventDefault();
-      cancelAuto();
-    }
-  }
-
-  function go(to: StepId) {
-    dir = steps.findIndex((s) => s.id === to) >= index ? 1 : -1;
-    error = "";
-    note = "";
-    critical = null;
-    identityStep = "";
-    step = to;
-    if (to === "system") void checkSystem();
-    // a remembered guest choice only stands while the service answers
-    if (to === "provider" && preset.kind === "guest" && !guestOk) choose(providerPresets[0]!.id);
-    if (to === "provider" && shouldAutoGuest({ available: guestOk, savedProvider: saved.provider, done: saved.done, direct, userPicked, attempted: autoTried })) {
-      autoTried = true;
-      choose("guest");
-      auto = true;
-      void saveProvider();
-    }
-    if (to === "environment") void checkEnvironment();
-    if (to === "sandbox" && activeSandbox(project ?? system) !== "wasi") void checkImage();
-  }
-
-  function back() {
-    const prev = steps[index - 1];
-    if (prev && !busy) go(prev.id);
-  }
-
-  // one preflight scope; a blocking result opens the critical screen, which re-runs the same call on retry
-  async function preflight(scope: "system" | "project", keep: (r: PreflightReport | null) => void) {
-    busy = true;
-    error = "";
-    keep(null);
-    const path = scope === "system" ? "." : rootPath;
-    const call = () => runPreflight(path, scope);
-    const result = await call();
-    busy = false;
-    if (!isReport(result)) {
-      error = result.error;
+      cancelGuest();
       return;
     }
-    keep(result);
-    if (blockingChecks(result).length) {
-      critical = {
-        report: result,
-        retry: call,
-        resolve: (r) => {
-          keep(r);
-          critical = null;
-          // the critical screen took focus with it: hand it to the step's main control again
-          void tick().then(focusStep);
-        },
-      };
-    }
-  }
-
-  const checkSystem = () => preflight("system", (r) => (system = r));
-  const checkEnvironment = () => preflight("project", (r) => (project = r));
-
-  async function createProject() {
-    busy = true;
-    error = "";
-    const result = await runInit(rootPath);
-    busy = false;
-    if (isFailure(result)) error = `не удалось создать проект: ${result.error}`;
-    else go("provider");
-  }
-
-  const clampConcurrency = (value: unknown) => Math.min(32, Math.max(1, Math.round(Number(value)) || 1));
-
-  async function saveProvider() {
-    if (preset.kind === "guest") {
-      if (!guestOk || !guestUrl) {
-        error = `${GUEST_OFF}: ${guestReason(system) || "сервис не сообщил адрес"}`;
-        return;
+    // Enter is the main button of the step, unless it belongs to a control (a field submits its own form)
+    if (e.key === "Enter" && !e.isComposing && !(e.target instanceof Element && e.target.closest("input, textarea, select, button, a, summary, form"))) {
+      const main = document.querySelector<HTMLButtonElement>("[data-main]:not(:disabled)");
+      if (main) {
+        e.preventDefault();
+        main.click();
       }
-      const run = ++guestRun;
-      busy = true;
-      error = "";
-      // the guest door has no key and no address to type: the core registers the device and keeps the token itself,
-      // the service address comes from the system check. a spent quota still counts as connected, #/login shows it
-      const result = await runGuestLogin(rootPath, { url: guestUrl });
-      // cancelled while the call was in flight: the person already went another way
-      if (run !== guestRun) return;
-      busy = false;
-      auto = false;
-      if (!result.ok) error = `не удалось подключить гостевой режим: ${result.error}`;
-      else go("environment");
-      return;
-    }
-    // a field the user has to fix gets the focus, next to its message
-    const fix = (message: string) => {
-      error = message;
-      void tick().then(() => stage?.querySelector<HTMLInputElement>(".card.on input[aria-invalid='true']")?.focus());
-    };
-    if (!/^https?:\/\/\S+$/.test(baseUrl.trim())) return fix(URL_INVALID);
-    if (!preset.keyless && !key.trim()) return fix(KEY_MISSING);
-    busy = true;
-    error = "";
-    const result = await runProviderAdd(rootPath, {
-      name: providerIdFor(preset, baseUrl.trim()),
-      baseUrl: baseUrl.trim(),
-      protocol: preset.protocols ? protocol : preset.protocol,
-      model: model.trim(),
-      key: key.trim(),
-      maxConcurrency: clampConcurrency(concurrency),
-    });
-    busy = false;
-    key = ""; // the core has it now, nothing in the webview keeps it
-    if (isFailure(result)) error = `не удалось сохранить провайдера: ${result.error}`;
-    else go("environment");
-  }
-
-  async function checkImage() {
-    busy = true;
-    image = null;
-    const result = await runImageStatus(rootPath);
-    busy = false;
-    if (isFailure(result)) error = result.error;
-    else image = result;
-  }
-
-  let pulling = $state(false);
-  async function pullImage() {
-    busy = true;
-    pulling = true;
-    error = "";
-    const result = await runImagePull(rootPath);
-    busy = false;
-    pulling = false;
-    if (isFailure(result)) error = result.error;
-    else {
-      note = `образ загружен (${formatBytes(result.bytes)})`;
-      await checkImage();
     }
   }
 
-  function finish() {
-    saveSetup({ done: true, root: rootPath, provider: preset.id, model: preset.kind === "guest" ? "" : model.trim(), concurrency: clampConcurrency(concurrency) });
+  function chosenProvider(): { id: string; model: string } {
+    return { id: "guest", model: "" };
+  }
+
+  function finish(provider = chosenProvider()) {
+    // the project is not part of this: only the model is remembered, the project list belongs to the core
+    saveSetup({ done: true, root: ".", provider: provider.id, model: provider.model });
     onfinish();
   }
 
+  async function saveOwn(kind: "key" | "local") {
+    if (busy) return;
+    const own = kind === "key";
+    const preset = own ? keyPreset(keyKind) : local;
+    const url = (own ? keyUrl : localUrl).trim();
+    const model = (own ? keyModel : localModel).trim();
+    if (!/^https?:\/\/\S+$/.test(url)) {
+      error = URL_INVALID;
+      return;
+    }
+    if (own && !key.trim()) {
+      error = KEY_MISSING;
+      return;
+    }
+    busy = true;
+    error = "";
+    const result = await runProviderAdd(await userRoot(), {
+      name: providerIdFor(preset, url),
+      baseUrl: url,
+      protocol: own ? preset.protocol : localProtocol,
+      model,
+      key: own ? key.trim() : "",
+      maxConcurrency: preset.concurrency,
+    });
+    busy = false;
+    key = ""; // the core has it now, nothing in the webview keeps it
+    if (isFailure(result)) {
+      error = `Не удалось сохранить провайдера: ${result.error}`;
+      return;
+    }
+    // another way connected: that is the model now, an earlier guest keeps its quota with the device
+    cancelGuest();
+    finish({ id: preset.id, model });
+  }
+
+  function chooseKind(kind: "anthropic" | "openai") {
+    keyKind = kind;
+    keyUrl = keyPreset(kind).baseUrl;
+    if (error === URL_INVALID) error = "";
+  }
+
+  function toggleOthers() {
+    userPicked = true;
+    others = !others;
+  }
+
+  // ---- moving between the steps ----
+  async function go(to: StepId) {
+    error = "";
+    step = to;
+    if (to === "model") {
+      // a deep link may land here without ever having looked at the machine: the guest needs the service address
+      if (!system && !checking) await preflight();
+      if (shouldAutoGuest({ available: guestOk, savedProvider: saved.provider, done: saved.done, direct, userPicked, attempted })) void connectGuest();
+      else if (system && !guestOk) others = true;
+    }
+  }
+
   function leave() {
-    // Root routes "#/" to the workspace once setup has been completed
+    // Root routes "#/" to the workspace once the setup has been completed
     location.hash = "#/";
   }
 
-  // forms only exist so Enter submits; nothing is ever sent anywhere, the inputs carry no name
-  function submit(e: SubmitEvent, action: () => Promise<void>) {
-    e.preventDefault();
-    if (!busy) void action();
+  // theme: one quiet button, the full choice lives in the settings
+  const themes = ["system", "light", "dark"] as const;
+  const themeWord = { system: "как в системе", light: "светлая", dark: "тёмная" } as const;
+  function nextTheme() {
+    const at = themes.indexOf(preferences.theme);
+    preferences.setTheme(themes[(at + 1) % themes.length] ?? "system");
   }
 
-  // --- presentation state, derived from the logic above ---
-
-  // the current step's report and what in it needs a look (blocking rows live on the critical screen)
-  const report = $derived(step === "system" ? system : step === "environment" ? project : null);
-  const warnings = $derived(report ? attentionChecks(report).filter((c) => !(c.status === "fail" && c.blocking)) : []);
-  const allGood = $derived(!!report && warnings.length === 0 && blockingChecks(report).length === 0);
-
-  // the isolation the core will use. auto picks a container runtime first, so "wasi" means no Docker is
-  // in play: nothing to install, no image to fetch
-  const builtin = $derived(activeSandbox(project ?? system) === "wasi");
-
-  const busyMark: Partial<Record<StepId, MarkState>> = { system: "reading", project: "running", provider: "calling", environment: "reading", sandbox: "running" };
-  const mark = $derived<MarkState>(
-    error || critical
-      ? "error"
-      : busy
-        ? (busyMark[step] ?? "thinking")
-        : step === "done"
-          ? "done"
-          : report
-            ? allGood ? "done" : "waiting"
-            : step === "sandbox" && (builtin || image)
-              ? builtin || image?.present ? "done" : "waiting"
-              : step === "welcome"
-                ? "idle"
-                : "waiting"
-  );
-
-  const busyText: Partial<Record<StepId, string>> = {
-    system: "Проверяю этот компьютер",
-    project: "Создаю конфигурацию проекта",
-    provider: "Сохраняю провайдера",
-    environment: "Проверяю проект и среду",
-    sandbox: "Проверяю образ песочницы",
-  };
-  const announce = $derived(
-    auto
-      ? "Подключаем гостя… Чтобы выбрать другой способ, нажмите Escape."
-      : busy
-      ? `${pulling ? "Загружаю образ" : (busyText[step] ?? "Работаю")}…`
-      : report && !critical
-        ? `Шаг: ${steps[index]?.title ?? ""}. ${allGood ? "Всё в порядке." : `Предупреждений: ${warnings.length}.`}`
-        : `Шаг: ${steps[index]?.title ?? ""}`
-  );
-
-  // placeholders while a check runs, so the list does not jump in from nothing
-  const pendingRows: Partial<Record<StepId, string[]>> = {
-    system: ["Система", "Git", "Место на диске", "Файлы встроенной песочницы", "Изоляция команд", "Интернет"],
-    environment: ["Папка проекта", "Запись в проект", "Изоляция команд", "Связь с провайдером"],
-  };
-
-  // the counter the stage shows: setup proper is the steps between welcome and done
-  const working = steps.filter((s) => s.id !== "welcome" && s.id !== "done");
-  const ordinal = $derived(working.findIndex((s) => s.id === step) + 1);
-  const countWord = ["Ноль", "Один", "Два", "Три", "Четыре", "Пять", "Шесть", "Семь"][working.length] ?? String(working.length);
-
-  // focus follows the step so the keyboard never has to hunt: the step's main control, or its title while that
-  // control is still disabled; once a check finishes, focus moves from the title on to the control
+  // focus follows the step: the first thing to do (the first fix, else the main button)
+  let page = $state<HTMLElement>();
   function focusStep() {
-    const target = stage?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ?? stage?.querySelector<HTMLElement>("h1");
+    const fix = page?.querySelector<HTMLElement>(".blocks button:not(:disabled), .blocks input:not(:disabled)");
+    const target = fix ?? page?.querySelector<HTMLElement>("[data-main]:not(:disabled)") ?? page?.querySelector<HTMLElement>("h1");
     target?.focus({ preventScroll: true });
   }
   $effect(() => {
@@ -328,451 +280,450 @@
     void tick().then(focusStep);
   });
   $effect(() => {
-    if (busy) return;
+    // a check that finished hands the focus on from the title to the first control
+    if (checking || guest.phase === "busy") return;
     const active = document.activeElement;
     if (!active || active === document.body || active.tagName === "H1") void tick().then(focusStep);
   });
+
+  onMount(() => {
+    if (step === "computer") void preflight();
+    else void go("model");
+  });
+
+  const announce = $derived(
+    critical ? "Найдена проблема, из-за которой приложение не запустится."
+      : checking ? "Проверяем этот компьютер."
+        : guest.phase === "busy" ? "Подключаем гостя. Чтобы выбрать другой способ, нажмите Escape."
+          : guest.phase === "ok" ? "Гость подключён."
+            : guest.phase === "error" ? `Гость не подключился. ${guest.error}`
+              : step === "computer" && findings ? (calm ? "Всё готово к работе." : `Требует внимания: ${blockedCount}.`) : ""
+  );
+
+  const iconFor = (f: Finding): IcoName => (f.id === "git" ? "branch" : f.id === "git_identity" ? "user" : f.id === "image" ? "container" : f.id === "disk" ? "disk" : f.id === "sandbox" ? "box" : "alert");
+  const pendingRows = ["Система", "Git", "Место на диске", "Файлы встроенной песочницы", "Изоляция команд", "Интернет", "Дата и время", "Сервис IsoCode"];
+  const quotaLine = $derived.by(() => {
+    const q = guest.quota;
+    if (!q) return "";
+    const base = `Осталось ${formatTokens(q.remaining)} токенов`;
+    if (q.state === "exhausted") return "Общая квота гостя закончилась: войти или подключить свой ключ можно ниже.";
+    const today = q.day_remaining === null ? "" : `, сегодня ${formatTokens(q.day_remaining)}`;
+    const next = q.resets_at ? ` Новая порция в ${resetIn(q.resets_at).clock}.` : "";
+    return `${base}${today}.${next}`;
+  });
 </script>
 
-{#snippet rows(list: PreflightReport | null, pending: string[])}
-  <ul class="checks" aria-busy={busy}>
-    {#if list}
-      {#each list.checks as c, n (c.id)}
-        <CheckRow i={n} state={rowState(c)} title={c.title} value={c.detail} />
-      {/each}
-    {:else if busy}
-      {#each pending as title, n (title)}
-        <CheckRow i={n} state="pending" {title} />
-      {/each}
-    {/if}
-  </ul>
-  {#if list && !busy}
-    {#each warnings.filter((c) => c.id !== "git_identity") as c (c.id)}
-      <Notice tone="warning" title={c.title}>
-        <p>{c.hint || c.detail}</p>
-      </Notice>
+<svelte:window onkeydown={onwindowkey} />
+
+<div class="page" bind:this={page}>
+  <p class="k-sr" aria-live="polite">{announce}</p>
+
+  <div class="top">
+    <span class="wordmark">isocode<span>/</span></span>
+    <div class="ink"><Ink name={step} /></div>
+    <button class="k-btn k-ghost theme" type="button" onclick={nextTheme} aria-label="Тема: {themeWord[preferences.theme]}. Сменить" title="Тема: {themeWord[preferences.theme]}. Полный выбор в настройках.">
+      <Ico name="theme" />
+    </button>
+  </div>
+
+  <ol class="steps" aria-label="Шаги первого запуска">
+    {#each steps as s, i (s.id)}
+      <li class:done={i < index} aria-current={i === index ? "step" : undefined}>
+        <span class="n">{#if i < index}<Ico name="check" />{:else}{i + 1}{/if}</span>
+        <span>{s.title}</span>
+        <span class="k-sr">{i < index ? ", выполнено" : i === index ? ", текущий шаг" : ""}</span>
+      </li>
+      {#if i < steps.length - 1}<li class="line" aria-hidden="true"></li>{/if}
     {/each}
-    <!-- the nameless git gets fields instead of a hint; the form stays on this step after saving so "Сохранено" is seen -->
-    {#if warnings.some((c) => c.id === "git_identity") || identityStep === step}
-      <GitFix report={list} mode="identity" recheck={() => runPreflight(step === "system" ? "." : rootPath, step === "system" ? "system" : "project")} onchanged={(r) => { identityStep = step; if (step === "system") system = r; else project = r; }} />
-    {/if}
+  </ol>
+  {#if reentry}
+    <p class="again">повторная настройка · <button class="k-link" type="button" onclick={leave}>вернуться в рабочее место</button></p>
   {/if}
-{/snippet}
 
-<svelte:window onkeydown={onkey} />
-
-<div class="setup">
-  <StepRail {index} {mark} {reentry} />
-
-  <main class="stage" bind:this={stage}>
-    <p class="sr-only" aria-live="polite">{announce}</p>
-    {#if critical}
-      <div class="critical-wrap">
-        <CriticalError report={critical.report} retry={critical.retry} onresolved={critical.resolve} onback={back} />
+  {#if critical}
+    <div class="critical-wrap">
+      <CriticalError report={critical.report} retry={critical.retry} onresolved={critical.resolve} />
+    </div>
+  {:else}
+  {#key step}
+  <div class="swap">
+    {#if step === "computer"}
+      <div class="head">
+        <h1 class="t-title" tabindex="-1">Компьютер</h1>
+        <p>
+          {#if checking || (!system && !checkError)}Проверяем этот компьютер…{:else if calm}Мешающего нет. Проект создаётся уже в рабочем месте.{:else}Показываем только то, что требует внимания. Остальное в порядке.{/if}
+        </p>
       </div>
-    {:else}
-    <section class="sheet">
-      {#key step}
-        <div class="content" class:from-left={dir < 0}>
-          <div class="ink-wrap"><Ink name={step} /></div>
 
-          {#if step === "welcome"}
-            <p class="t-label in" style="--i:1">{reentry ? "повторная настройка" : "первый запуск"}</p>
-            <h1 class="in" style="--i:2" tabindex="-1">{reentry ? "Перенастроим рабочее место" : "Настроим рабочее место"}</h1>
-            <span class="rule m-draw" aria-hidden="true"></span>
-            <p class="lead in" style="--i:3">
-              {#if reentry}
-                Сейчас: проект <code>{saved.root}</code>{#if saved.model}, модель <code>{saved.model}</code>{/if}. Пройдите шаги заново, ключ провайдера понадобится ещё раз.
-              {:else}
-                {countWord} коротких шагов, и агент сможет работать в вашем репозитории. Ключи остаются на этом компьютере, в файле с правами только для вас.
-              {/if}
-            </p>
-            <ol class="plan">
-              {#each working as s, i (s.id)}
-                <li class="in" style="--i:{4 + i}"><span class="t-num">{i + 1}</span><b>{s.title}</b><small>{s.hint}</small></li>
-              {/each}
-            </ol>
-            <div class="actions in" style="--i:9">
-              {#if reentry}<button class="ghost m-press" type="button" onclick={leave}>Вернуться в рабочее место</button>{/if}
-              <button class="primary m-press end" type="button" data-autofocus onclick={() => go("system")}>Начать <span class="arrow" aria-hidden="true">→</span></button>
-            </div>
-          {:else if step === "system"}
-            <p class="t-label in" style="--i:1">шаг {ordinal} из {working.length}</p>
-            <h1 class="in" style="--i:2" tabindex="-1">Система</h1>
-            <p class="lead in" style="--i:3">{busy ? "Проверяю этот компьютер: Git, место на диске, файлы песочницы, сеть и часы…" : "Всё, что нужно приложению от этого компьютера, ещё до выбора проекта."}</p>
-            {@render rows(system, pendingRows.system ?? [])}
-            {#if allGood && !busy}
-              <Notice tone="success" title="Компьютер готов" />
-            {/if}
-            <div class="actions in" style="--i:4">
-              <button class="ghost m-press" type="button" disabled={busy} onclick={back}>Назад</button>
-              <button class="ghost m-press" type="button" disabled={busy} onclick={() => void checkSystem()}>
-                {#if busy}<span class="spin" aria-hidden="true"><AgentMark state="reading" size={16} /></span>{/if}
-                Проверить ещё раз
-              </button>
-              <button class="primary m-press end" type="button" disabled={busy || !system} data-autofocus onclick={() => go("project")}>Дальше <span class="arrow" aria-hidden="true">→</span></button>
-            </div>
-          {:else if step === "project"}
-            <p class="t-label in" style="--i:1">шаг {ordinal} из {working.length}</p>
-            <h1 class="in" style="--i:2" tabindex="-1">Проект</h1>
-            <p class="lead in" style="--i:3">Папка git-репозитория. Харнес создаст в ней <code>config.yaml</code> и локальную базу в <code>.harness/</code>.</p>
-            <form class="form in" style="--i:4" onsubmit={(e) => submit(e, createProject)}>
-              <label class="field">
-                <span>Путь к проекту</span>
-                <input bind:value={root} placeholder="." spellcheck="false" autocomplete="off" data-autofocus disabled={busy} />
-                <small>Папка, в которой лежит <code>.git</code>.</small>
-              </label>
-              <div class="actions">
-                <button class="ghost m-press" type="button" disabled={busy} onclick={back}>Назад</button>
-                <button class="primary m-press end" type="submit" disabled={busy} aria-busy={busy}>
-                  {#if busy}<span class="spin" aria-hidden="true"><AgentMark state="running" size={16} /></span>{/if}
-                  {busy ? "Создаю…" : "Создать конфигурацию"}
-                </button>
+      <div class="stack">
+        {#if checking || (!system && !checkError)}
+          <ul class="list" aria-busy="true" aria-label="Проверка компьютера">
+            {#each pendingRows as title, n (title)}<CheckRow i={n} state="pending" {title} />{/each}
+          </ul>
+        {:else if checkError}
+          <div class="k-notice err" role="alert">
+            <Ico name="x-circle" />
+            <span class="n-title">Проверка не удалась</span>
+            <code class="core">{checkError}</code>
+            <div class="n-act"><button class="k-btn k-sm" type="button" onclick={() => void preflight()}>Проверить ещё раз</button></div>
+          </div>
+        {:else if system && findings}
+          {#if calm}
+            <div class="card enter" role="status">
+              <span class="k-tile ok"><svg class="k-ico check-draw" viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" d="M5 12.5 10 17 19 7" /></svg></span>
+              <div>
+                <h2>Всё готово к работе</h2>
+                <p class="mono sum">{summaryLine(system)}</p>
               </div>
-            </form>
-          {:else if step === "provider"}
-            <p class="t-label in" style="--i:1">шаг {ordinal} из {working.length}</p>
-            <h1 class="in" style="--i:2" tabindex="-1">Модель</h1>
-            <form class="form" onsubmit={(e) => submit(e, saveProvider)}>
-              <fieldset class="cards in" style="--i:3" disabled={busy}>
-                <legend class="sr-only">Провайдер</legend>
-                {#each providerPresets as p (p.id)}
-                  {@const on = p.id === presetId}
-                  {@const locked = p.kind === "guest" && !guestOk}
-                  <div class="card" class:on class:locked>
-                    <label class="head m-press">
-                      <input type="radio" name="preset" value={p.id} checked={on} disabled={locked} onchange={() => pick(p.id)} aria-describedby={locked ? `note-${p.id} reason-${p.id}` : `note-${p.id}`} data-autofocus={on ? "" : undefined} />
-                      <span class="pick" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
-                      <span class="txt">
-                        <b>{p.label}</b>
-                        <small id="note-{p.id}">{p.note}</small>
-                      </span>
-                      <span class="tags">
-                        {#if p.kind === "guest"}
-                          <span class="tag">квота</span>
-                        {:else}
-                          <span class="tag">{(p.protocols ?? [p.protocol]).join(" · ")}</span>
-                        {/if}
-                        {#if p.keyless}<span class="tag soft">без ключа</span>{/if}
-                      </span>
-                    </label>
-
-                    {#if locked}
-                      <p class="reason" id="reason-{p.id}">
-                        <AgentMark state="waiting" size={14} still label="недоступно" />
-                        <span><b>Сейчас недоступно.</b> {guestReason(system)}</span>
-                      </p>
-                    {:else if on && p.kind === "guest"}
-                      <div class="fields m-rise">
-                        {#if auto}<p class="hint auto"><AgentMark state="calling" size={14} label="подключаем" /> Подключаем гостя…</p>{/if}
-                        <p class="hint">Ни адреса, ни ключа: подключу сервис IsoCode{#if guestUrl} <code>{guestUrl}</code>{/if}. Квоту можно увеличить, войдя в аккаунт позже.</p>
-                      </div>
-                    {:else if on}
-                      <div class="fields m-rise">
-                        {#if p.protocols}
-                          <fieldset class="seg">
-                            <legend>Протокол</legend>
-                            <div class="seg-row">
-                              {#each p.protocols as proto (proto)}
-                                <label class="seg-opt m-press" class:on={protocol === proto}>
-                                  <input type="radio" name="protocol" value={proto} checked={protocol === proto} onchange={() => (protocol = proto)} />
-                                  {proto === "ollama" ? "Ollama" : "OpenAI-совместимый"}
-                                </label>
-                              {/each}
-                            </div>
-                          </fieldset>
-                        {/if}
-                        <div class="pair">
-                          <label class="field">
-                            <span>Адрес API</span>
-                            <input bind:value={baseUrl} spellcheck="false" autocomplete="off" placeholder={p.baseUrl} aria-invalid={error === URL_INVALID} disabled={busy} />
-                            {#if error === URL_INVALID}
-                              <small class="invalid m-rise" role="alert"><AgentMark state="error" size={14} label="ошибка" /> {URL_INVALID}.</small>
-                            {:else}
-                              <small class="fieldnote">По умолчанию <code>{p.baseUrl}</code>. Адрес можно заменить, {p.keyless ? "например на сервер в вашей сети" : "например на свой прокси или шлюз"}.</small>
-                            {/if}
-                          </label>
-                          <label class="field">
-                            <span>Модель</span>
-                            <input bind:value={model} list="models" spellcheck="false" autocomplete="off" placeholder="id модели" disabled={busy} />
-                          </label>
-                        </div>
-                        {#if !p.keyless}
-                          <label class="field">
-                            <span>Ключ</span>
-                            <input type="password" bind:value={key} autocomplete="off" spellcheck="false" placeholder="sk-…" disabled={busy} aria-invalid={error === KEY_MISSING} aria-describedby="key-note" />
-                            {#if error === KEY_MISSING}
-                              <small class="invalid m-rise" role="alert"><AgentMark state="error" size={14} label="ошибка" /> Нужен ключ провайдера: без него ядро не сможет обратиться к модели.</small>
-                            {/if}
-                            <small id="key-note" class="keynote">
-                              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5" /><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" /></svg>
-                              Уходит в ядро один раз через stdin и не хранится в окне приложения.
-                            </small>
-                          </label>
-                        {:else}
-                          <p class="hint">Ключ не нужен: сервер в вашей сети отвечает без регистрации.</p>
-                        {/if}
-                        <label class="field">
-                          <span>Параллельных запросов</span>
-                          <input class="narrow" type="number" min="1" max="32" step="1" bind:value={concurrency} disabled={busy} />
-                          <small class="fieldnote">Сколько запросов к этому провайдеру могут идти одновременно, считая все процессы вместе. Дешёвые прокси обычно держат около 3, у локальной модели лучше 1.</small>
-                        </label>
-                      </div>
-                    {/if}
-                  </div>
-                {/each}
-              </fieldset>
-              <datalist id="models">{#each preset.models as m (m)}<option value={m}></option>{/each}</datalist>
-              <div class="actions in" style="--i:4">
-                <button class="ghost m-press" type="button" disabled={busy} onclick={back}>Назад</button>
-                {#if auto}<button class="ghost m-press" type="button" data-autofocus onclick={cancelAuto}>Выбрать другой способ</button>{/if}
-                <button class="primary m-press end" type="submit" disabled={busy} aria-busy={busy}>
-                  {#if busy}<span class="spin" aria-hidden="true"><AgentMark state="calling" size={16} /></span>{/if}
-                  {busy ? (preset.kind === "guest" ? "Подключаю…" : "Сохраняю…") : preset.kind === "guest" ? "Продолжить как гость" : "Сохранить"}
-                </button>
-              </div>
-            </form>
-          {:else if step === "environment"}
-            <p class="t-label in" style="--i:1">шаг {ordinal} из {working.length}</p>
-            <h1 class="in" style="--i:2" tabindex="-1">Среда</h1>
-            <p class="lead in" style="--i:3">{busy ? "Проверяю проект, его конфигурацию, изоляцию команд и связь…" : "Проект на этом компьютере: папка, запись в неё, изоляция команд и связь с провайдером."}</p>
-            {@render rows(project, pendingRows.environment ?? [])}
-            {#if allGood && !busy}
-              <Notice tone="success" title="Всё отвечает" />
-            {/if}
-            <div class="actions in" style="--i:4">
-              <button class="ghost m-press" type="button" disabled={busy} onclick={back}>Назад</button>
-              <button class="ghost m-press" type="button" disabled={busy} onclick={() => void checkEnvironment()}>
-                {#if busy}<span class="spin" aria-hidden="true"><AgentMark state="reading" size={16} /></span>{/if}
-                Проверить ещё раз
-              </button>
-              <button class="primary m-press end" type="button" disabled={busy || !project} data-autofocus onclick={() => go("sandbox")}>Дальше <span class="arrow" aria-hidden="true">→</span></button>
-            </div>
-          {:else if step === "sandbox"}
-            <p class="t-label in" style="--i:1">шаг {ordinal} из {working.length}</p>
-            <h1 class="in" style="--i:2" tabindex="-1">Песочница</h1>
-            <p class="lead in" style="--i:3">{builtin ? "Исполнитель запускает команды проверки отдельно от вашей системы." : "Образ контейнера, в котором исполнитель запускает команды отдельно от вашей системы."}</p>
-            <ul class="checks" aria-busy={busy && !pulling && !builtin}>
-              {#if builtin}
-                <CheckRow i={0} state="ok" title="Встроенная песочница" value="WebAssembly · Python и pytest · без сети" />
-              {:else if image}
-                <CheckRow i={0} state={image.runtime ? "ok" : "bad"} title="Контейнерный исполнитель" value={image.runtime ? `${image.runtime} · ${image.arch}` : "нет Docker или Podman"} />
-                <CheckRow i={1} state={image.runtime === null ? "warn" : image.present ? "ok" : "warn"} title="Образ {image.image}" value={image.runtime === null ? "не проверить" : image.present ? "загружен" : "не загружен"} />
-              {:else if busy}
-                <CheckRow i={0} state="pending" title="Контейнерный исполнитель" />
-                <CheckRow i={1} state="pending" title="Образ" />
-              {/if}
-            </ul>
-            {#if builtin}
-              <Notice tone="success" title="Docker не нужен">
-                <p>Песочница уже внутри приложения: видит только папку задачи, без сети и без запуска посторонних программ. Работает с проектами на Python; для других языков понадобится Docker или Podman.</p>
-              </Notice>
-            {:else if image}
-              {#if image.runtime && !image.present}
-                <div class="pull in" style="--i:2">
-                  <button class="secondary m-press" type="button" disabled={busy || !image.image_url} aria-busy={pulling} data-autofocus={image.image_url ? "" : undefined} onclick={() => void pullImage()}>
-                    {#if pulling}<span class="spin" aria-hidden="true"><AgentMark state="running" size={16} /></span>{/if}
-                    {pulling ? "Загружаю…" : "Загрузить образ"}
-                  </button>
-                  {#if pulling}
-                    <span class="bar" aria-hidden="true"><span></span></span>
-                    <small class="hint">Это может занять несколько минут, окно остаётся отзывчивым.</small>
-                  {/if}
-                </div>
-                {#if !image.image_url}
-                  <Notice tone="info" title="Адрес образов не задан">
-                    <p>В <code>config.yaml</code> нет <code>sandbox.image_url</code>. Образ можно собрать скриптом <code>scripts/build-sandbox-image.sh</code>, а этот шаг пропустить.</p>
-                  </Notice>
-                {/if}
-              {/if}
-              {#if image.runtime === null}
-                <Notice tone="warning" title="Нет Docker или Podman">
-                  <p>Без контейнеров команды исполнителя не изолированы. Установите Docker или Podman и вернитесь на этот шаг.</p>
-                </Notice>
-              {/if}
-            {/if}
-            {#if note && !pulling}
-              <Notice tone="success" title="Готово"><p>{note}</p></Notice>
-            {/if}
-            <div class="actions in" style="--i:4">
-              <button class="ghost m-press" type="button" disabled={busy} onclick={back}>Назад</button>
-              <button class="primary m-press end" type="button" disabled={busy} data-autofocus onclick={() => go("done")}>
-                {builtin || image?.present ? "Дальше" : "Пропустить"} <span class="arrow" aria-hidden="true">→</span>
-              </button>
             </div>
           {:else}
-            <p class="t-label in" style="--i:1">готово</p>
-            <h1 class="in" style="--i:2" tabindex="-1">Всё настроено</h1>
-            <span class="rule m-draw" aria-hidden="true"></span>
-            <dl class="summary">
-              <div class="in" style="--i:3"><dt>Проект</dt><dd><code>{rootPath}</code></dd></div>
-              <div class="in" style="--i:4"><dt>Модель</dt><dd>{preset.label}{#if preset.kind !== "guest"} · <code>{model || "по умолчанию"}</code>{/if}</dd></div>
-              <div class="in" style="--i:5"><dt>Песочница</dt><dd>{builtin ? "встроенная (WebAssembly)" : image?.present ? "образ загружен" : "образ не загружен, можно вернуться позже через #/setup"}</dd></div>
-            </dl>
-            <div class="actions in" style="--i:6">
-              <button class="ghost m-press" type="button" onclick={back}>Назад</button>
-              <button class="primary m-press end" type="button" data-autofocus onclick={finish}>Открыть рабочее место <span class="arrow" aria-hidden="true">→</span></button>
-            </div>
+            {#if blockedCount > 0 || gitSeen || identitySeen || generic.length}
+              <section class="blocks" aria-labelledby="g-blocks">
+                <h2 class="grp t-label" id="g-blocks">{blockedCount > 0 ? "мешает работать" : "исправлено"}<span class="num">{blockedCount || (gitSeen ? 1 : 0) + (identitySeen ? 1 : 0)}</span></h2>
+                {#if gitSeen}
+                  <div class="wrap" class:block={gitBlocked}>
+                    <span class="pill">{gitBlocked ? "мешает" : "готово"}</span>
+                    <GitFix report={system} mode="install" {recheck} onchanged={adopt} />
+                  </div>
+                {/if}
+                {#if identitySeen}
+                  <div class="wrap" class:block={identityBlocked}>
+                    <span class="pill">{identityBlocked ? "мешает" : "готово"}</span>
+                    <GitFix report={system} mode="identity" {recheck} onchanged={adopt} />
+                  </div>
+                {/if}
+                {#each generic as f (f.id)}
+                  <article class="finding block enter">
+                    <span class="k-tile warn"><Ico name={iconFor(f)} /></span>
+                    <div>
+                      <h3>{f.title}<span class="pill">мешает</span></h3>
+                      <p>{f.text}</p>
+                    </div>
+                  </article>
+                {/each}
+              </section>
+            {/if}
+
+            {#if findings.improve.length}
+              <section aria-labelledby="g-improve">
+                <h2 class="grp t-label" id="g-improve">можно улучшить<span class="num">{findings.improve.length}</span><span class="opt">· не обязательно</span></h2>
+                {#each findings.improve as f (f.id)}
+                  <article class="finding improve enter">
+                    <span class="k-tile info quiet"><Ico name={iconFor(f)} /></span>
+                    <div>
+                      <h3>{f.title}</h3>
+                      <p>{f.text}</p>
+                      {#if f.action === "sandbox_image"}
+                        <div class="acts">
+                          <button class="k-btn k-sm m-press" type="button" disabled={pulling} aria-busy={pulling} onclick={() => void pullImage()}>
+                            {#if pulling}<svg class="k-spin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /></svg>Загружаем…{:else}<Ico name="download" />Загрузить образ{/if}
+                          </button>
+                          <span class="t-small">{pulling ? "Это может занять несколько минут." : "можно позже в настройках"}</span>
+                        </div>
+                        {#if pullError}<code class="core" role="alert">{pullError}</code>{/if}
+                      {/if}
+                    </div>
+                  </article>
+                {/each}
+              </section>
+            {/if}
           {/if}
 
-          {#if error && error !== KEY_MISSING && error !== URL_INVALID}
-            <Notice tone="danger" title={error.startsWith(GUEST_OFF) ? "Гостевой режим недоступен" : "Ядро ответило ошибкой"}>
-              <p class="verbatim">{error}</p>
-            </Notice>
+          {#if passedCount > 0}
+            <details class="passed">
+              <summary><Ico name="check" /><span>{calm ? `Все ${totalChecks} проверок прошли` : `Ещё ${passedCount} ${passedCount === 1 ? "проверка прошла" : passedCount < 5 ? "проверки прошли" : "проверок прошли"}`}</span><Ico name="chevron" class="chev" /></summary>
+              <ul>
+                {#each findings.passed as c (c.id)}<li><Ico name="check" /><span>{c.title}</span><span class="mono">{c.detail}</span></li>{/each}
+              </ul>
+            </details>
+          {/if}
+        {/if}
+      </div>
+
+      <div class="bar">
+        {#if system && !checking}
+          {#if blockedCount === 0}
+            <p class="note"><Ico name="check" class="okc" />Дальше выберем, откуда брать модель.</p>
+            <button class="k-btn k-primary k-lg m-press" type="button" data-main onclick={() => void go("model")}>Дальше<span class="k-kbd" aria-hidden="true">↵</span></button>
+          {:else}
+            <p class="note"><Ico name="alert" class="warnc" />{noGit ? "Без git проект не создастся. Можно идти дальше и скачать его потом, приложение напомнит." : "Есть то, что мешает работать. Можно идти дальше и поправить потом."}</p>
+            <button class="k-btn k-lg m-press" type="button" data-main onclick={() => void go("model")}>{noGit ? "Дальше без git" : "Дальше всё равно"}</button>
+          {/if}
+        {/if}
+      </div>
+    {:else}
+      <div class="head">
+        <h1 class="t-title" tabindex="-1">Модель</h1>
+        <p>Гость подключается сам: без почты, пароля и ключа. Сменить способ можно в настройках.</p>
+      </div>
+
+      <div class="stack">
+        <div class="card guest enter" class:ok={guest.phase === "ok"} role="group" aria-label="Гостевой доступ">
+          <div class="g-head">
+            {#if guest.phase === "ok"}<span class="k-tile ok"><svg class="k-ico check-draw" viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" d="M5 12.5 10 17 19 7" /></svg></span>
+            {:else if guest.phase === "error"}<span class="k-tile err"><Ico name="x" /></span>
+            {:else if lockedReason}<span class="k-tile warn"><Ico name="alert" /></span>
+            {:else}<span class="k-tile"><Ico name="slash" /></span>{/if}
+            <div>
+              {#if guest.phase === "ok"}
+                <p class="t-label okl"><Ico name="check" />гость подключён</p>
+                <h2>Готово, можно работать</h2>
+                <p class="sub">{quotaLine}</p>
+              {:else if guest.phase === "error"}
+                <p class="t-label">гость · бесплатно</p>
+                <h2>Гость не подключился</h2>
+                <code class="core" role="alert">{guest.error}</code>
+                <p class="sub">Можно повторить или выбрать другой способ ниже.</p>
+              {:else if lockedReason}
+                <p class="t-label">гость · недоступен</p>
+                <h2>Гостевой доступ недоступен</h2>
+                <p class="sub">{lockedReason}</p>
+              {:else}
+                <p class="t-label">гость · бесплатно</p>
+                <h2>Гостевой доступ</h2>
+                <p class="sub">Квота привязана к этому устройству. Ничего вводить не надо.</p>
+              {/if}
+            </div>
+          </div>
+          {#if guest.phase !== "ok" && !lockedReason}
+            <ul class="facts"><li><Ico name="clock" />до <b class="num">250&nbsp;000</b> токенов всего</li><li><Ico name="clock" />до <b class="num">50&nbsp;000</b> в день</li></ul>
+          {/if}
+          {#if guest.phase === "busy"}
+            <div class="k-notice busy" role="status" aria-live="polite">
+              <svg class="k-spin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /></svg>
+              <span class="n-title">Подключаем гостя…</span>
+              <p class="n-body">Получаем квоту для этого устройства. Обычно 1–2 секунды.</p>
+            </div>
+          {/if}
+          <div class="g-acts">
+            {#if guest.phase === "ok"}
+              <button class="k-btn k-primary k-lg m-press" type="button" data-main onclick={() => finish()}>Открыть рабочее место<span class="k-kbd" aria-hidden="true">↵</span></button>
+            {:else if guest.phase === "busy"}
+              <button class="k-btn k-primary k-lg" type="button" disabled aria-busy="true"><svg class="k-spin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /></svg>Подключаем…</button>
+              <button class="k-btn k-ghost" type="button" onclick={() => { cancelGuest(); void go("computer"); }}>Назад</button>
+            {:else}
+              {#if !lockedReason}<button class="k-btn k-primary k-lg m-press" type="button" data-main disabled={!system} onclick={() => void connectGuest()}>{guest.phase === "error" ? "Повторить" : "Подключить гостя"}</button>{/if}
+              <button class="k-btn k-ghost" type="button" onclick={() => void go("computer")}>Назад</button>
+            {/if}
+          </div>
+        </div>
+
+        <div class="others">
+          <button class="k-btn k-ghost more" type="button" aria-expanded={others} aria-controls="others-body" onclick={toggleOthers}>
+            Другие способы: свой ключ, локальная модель<Ico name="chevron" class="chev {others ? 'up' : ''}" />
+          </button>
+          {#if others}
+            <div id="others-body" class="o-body m-rise">
+              <section class="way" class:on={open === "key"} aria-labelledby="w-key">
+                <header>
+                  <Ico name="lock" />
+                  <div><h3 id="w-key">Свой ключ API</h3><p>Anthropic, OpenAI, OpenRouter или любой совместимый адрес</p></div>
+                  {#if open !== "key"}<button class="k-btn k-sm" type="button" onclick={() => { open = "key"; error = ""; }}>Настроить</button>{/if}
+                </header>
+                {#if open === "key"}
+                  <form class="form" onsubmit={(e) => { e.preventDefault(); void saveOwn("key"); }}>
+                    <div class="pair">
+                      <div class="k-field" role="radiogroup" aria-label="Протокол">
+                        <span class="lbl">Протокол</span>
+                        <div class="seg">
+                          <button type="button" role="radio" aria-checked={keyKind === "anthropic"} onclick={() => chooseKind("anthropic")}>Anthropic</button>
+                          <button type="button" role="radio" aria-checked={keyKind === "openai"} onclick={() => chooseKind("openai")}>OpenAI-протокол</button>
+                        </div>
+                      </div>
+                      <label class="k-field"><span class="lbl">Модель</span><input class="k-input mono" bind:value={keyModel} disabled={busy} spellcheck="false" autocomplete="off" placeholder="id модели" /></label>
+                    </div>
+                    <label class="k-field">
+                      <span class="lbl">Адрес API</span>
+                      <input class="k-input mono" bind:value={keyUrl} disabled={busy} spellcheck="false" autocomplete="off" aria-invalid={error === URL_INVALID} />
+                      {#if error === URL_INVALID}<span class="err-line" role="alert"><Ico name="alert" />{URL_INVALID}</span>{/if}
+                    </label>
+                    <label class="k-field">
+                      <span class="lbl">Ключ</span>
+                      <input class="k-input mono" type="password" bind:value={key} disabled={busy} autocomplete="off" spellcheck="false" placeholder="sk-…" aria-invalid={error === KEY_MISSING} aria-describedby="key-note" />
+                      {#if error === KEY_MISSING}<span class="err-line" role="alert"><Ico name="alert" />{KEY_MISSING}</span>{/if}
+                      <span class="hint" id="key-note">Уходит в ядро один раз и хранится в файле с правами только для вас.</span>
+                    </label>
+                    <div><button class="k-btn m-press" type="submit" disabled={busy} aria-busy={busy}>{busy ? "Подключаем…" : "Подключить"}</button></div>
+                  </form>
+                {/if}
+              </section>
+
+              <section class="way" class:on={open === "local"} aria-labelledby="w-local">
+                <header>
+                  <Ico name="box" />
+                  <div><h3 id="w-local">Локальная модель</h3><p>Ollama, LM Studio, адрес вида http://localhost:11434</p></div>
+                  {#if open !== "local"}<button class="k-btn k-sm" type="button" onclick={() => { open = "local"; error = ""; }}>Настроить</button>{/if}
+                </header>
+                {#if open === "local"}
+                  <form class="form" onsubmit={(e) => { e.preventDefault(); void saveOwn("local"); }}>
+                    <div class="pair">
+                      <div class="k-field" role="radiogroup" aria-label="Протокол">
+                        <span class="lbl">Протокол</span>
+                        <div class="seg">
+                          <button type="button" role="radio" aria-checked={localProtocol === "ollama"} onclick={() => (localProtocol = "ollama")}>Ollama</button>
+                          <button type="button" role="radio" aria-checked={localProtocol === "openai"} onclick={() => (localProtocol = "openai")}>OpenAI-совместимый</button>
+                        </div>
+                      </div>
+                      <label class="k-field"><span class="lbl">Модель</span><input class="k-input mono" bind:value={localModel} disabled={busy} spellcheck="false" autocomplete="off" placeholder="id модели" /></label>
+                    </div>
+                    <label class="k-field">
+                      <span class="lbl">Адрес сервера</span>
+                      <input class="k-input mono" bind:value={localUrl} disabled={busy} spellcheck="false" autocomplete="off" aria-invalid={error === URL_INVALID} />
+                      {#if error === URL_INVALID}<span class="err-line" role="alert"><Ico name="alert" />{URL_INVALID}</span>{/if}
+                      <span class="hint">Ключ не нужен: сервер у вас или в вашей сети.</span>
+                    </label>
+                    <div><button class="k-btn m-press" type="submit" disabled={busy} aria-busy={busy}>{busy ? "Подключаем…" : "Подключить"}</button></div>
+                  </form>
+                {/if}
+              </section>
+
+              <section class="way soon" aria-labelledby="w-acc">
+                <header>
+                  <Ico name="user" />
+                  <div><h3 id="w-acc">Аккаунт IsoCode</h3><p>квота больше гостевой, не привязана к устройству</p></div>
+                  <span class="soon-tag">скоро</span>
+                </header>
+              </section>
+
+              {#if error && error !== KEY_MISSING && error !== URL_INVALID}
+                <div class="k-notice err" role="alert">
+                  <Ico name="x-circle" />
+                  <span class="n-title">Ядро ответило ошибкой</span>
+                  <code class="core">{error}</code>
+                </div>
+              {/if}
+            </div>
           {/if}
         </div>
-      {/key}
-    </section>
+      </div>
     {/if}
-  </main>
+  </div>
+  {/key}
+  {/if}
+
+  <p class="lock"><Ico name="lock" />Ключи остаются на этом компьютере</p>
 </div>
 
 <style>
-  .setup { display: grid; grid-template-columns: 300px minmax(0, 1fr); align-items: start; min-height: calc(100vh - var(--titlebar-h)); min-height: calc(100dvh - var(--titlebar-h)); background: var(--bg); }
-  /* the rail stays put while a tall step scrolls */
-  .setup > :global(.rail) { position: sticky; top: var(--titlebar-h); height: calc(100vh - var(--titlebar-h)); height: calc(100dvh - var(--titlebar-h)); overflow-y: auto; }
+  .page { width: min(var(--setup-w), 100% - var(--space-6)); margin: 0 auto; padding: var(--space-7) 0 var(--space-7); min-height: calc(100dvh - var(--titlebar-h)); }
 
-  /* one flat colour behind rail and sheet: no seam between them */
-  .stage {
-    position: relative; display: grid; place-items: center; min-height: calc(100vh - var(--titlebar-h)); min-height: calc(100dvh - var(--titlebar-h)); padding: var(--space-7) var(--space-6);
-  }
-  .critical-wrap { width: min(640px, 100%); }
+  .top { display: flex; align-items: center; gap: var(--space-4); }
+  .wordmark { font: 400 var(--fs-2xl) / 1 var(--font-display); letter-spacing: var(--tracking-display); }
+  .wordmark span { color: var(--accent); }
+  .ink { width: 12rem; height: 3rem; display: flex; align-items: center; overflow: visible; }
+  .ink :global(svg) { width: 100%; height: auto; }
+  .theme { margin-left: auto; width: var(--control-h); padding: 0; }
 
-  .sheet { width: min(620px, 100%); padding: var(--space-6) var(--space-7) var(--space-6); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-3); }
+  .steps { margin: var(--space-6) 0 0; display: flex; align-items: center; gap: var(--space-3); list-style: none; padding: 0; font-size: var(--fs-sm); }
+  .steps li { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); }
+  .steps .n { width: 1.5rem; height: 1.5rem; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; font: 500 var(--fs-xs) / 1 var(--font-sans); font-variant-numeric: tabular-nums; background: var(--surface); }
+  .steps li[aria-current="step"] { color: var(--text); font-weight: 600; }
+  .steps li[aria-current="step"] .n { border-color: var(--accent-strong); color: var(--accent-text); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .steps li.done .n { border-color: color-mix(in oklab, var(--success) 50%, transparent); background: var(--success-soft); color: var(--success); }
+  .steps .n :global(.k-ico) { width: 0.8rem; height: 0.8rem; }
+  .steps .line { flex: 0 0 var(--space-7); height: 1px; background: var(--border-strong); padding: 0; }
+  .again { margin: var(--space-3) 0 0; font-size: var(--fs-xs); color: var(--text-muted); }
 
-  .content { display: flex; flex-direction: column; gap: var(--space-4); animation: m-slide-right var(--dur-slow) var(--ease-out) both; }
-  .content.from-left { animation-name: m-slide-left; }
-  /* each block rises a beat after the previous one; nothing waits for it to be clickable */
-  .in { animation: m-rise var(--dur-slow) var(--ease-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
+  .swap { animation: m-rise var(--dur-slow) var(--ease-out) both; }
+  .head { margin-top: var(--space-5); display: grid; gap: var(--space-2); }
+  .head h1 { margin: 0; }
+  .head h1:focus-visible { box-shadow: none; }
+  .head p { margin: 0; color: var(--text-muted); max-width: 36rem; }
+  .stack { margin-top: var(--space-5); display: grid; gap: var(--space-5); }
+  .critical-wrap { margin-top: var(--space-5); }
 
-  .ink-wrap { margin: calc(var(--space-3) * -1) 0 calc(var(--space-2) * -1) calc(var(--space-2) * -1); height: 92px; display: flex; align-items: flex-end; }
-  .ink-wrap :global(svg) { width: 300px; }
+  .list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+  .mono { font-family: var(--font-mono); }
+  .num { font-variant-numeric: tabular-nums; }
 
-  h1 { margin: 0; font: 400 var(--fs-3xl) / var(--lh-tight) var(--font-display); letter-spacing: var(--tracking-display); color: var(--text); text-wrap: balance; }
-  h1:focus-visible { box-shadow: none; }
-  .rule { display: block; width: 72px; height: 2px; margin-top: calc(var(--space-2) * -1); background: var(--mark-accent); border-radius: var(--radius-pill); animation-delay: calc(3 * var(--stagger)); }
-  .lead { margin: 0; color: var(--text-muted); line-height: var(--lh-body); text-wrap: pretty; }
-  code { font: 0.88em var(--font-mono); padding: 1px 6px; background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--radius-xs); color: var(--text); overflow-wrap: anywhere; }
+  .card { position: relative; display: grid; gap: var(--space-3); padding: var(--space-5) var(--space-6); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-2); }
+  .card:not(.guest) { grid-template-columns: auto 1fr; align-items: center; gap: var(--space-4); }
+  .enter { animation: m-rise var(--dur-slow) var(--ease-out) both; }
+  .card h2 { margin: 0; font: 400 var(--fs-xl) / var(--lh-snug) var(--font-display); letter-spacing: var(--tracking-tight); }
+  .sum { margin: var(--space-1) 0 0; font-size: var(--fs-xs); color: var(--text-muted); }
+  .check-draw path { stroke-dasharray: 1 1; animation: m-ink var(--dur-slow) var(--ease-out) both; }
 
-  .plan { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
-  .plan li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-2); padding: var(--space-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); }
-  /* an odd last step takes the whole row instead of leaving a hole */
-  .plan li:last-child:nth-child(odd) { grid-column: 1 / -1; }
-  .plan li > span { grid-row: span 2; font: 400 var(--fs-xl) / 1 var(--font-display); color: var(--accent-text); min-width: 1.2ch; }
-  .plan b { font-size: var(--fs-sm); font-weight: 600; }
-  .plan small { font-size: var(--fs-2xs); color: var(--text-muted); line-height: 1.35; }
+  .grp { display: flex; align-items: baseline; gap: var(--space-2); margin: 0 0 var(--space-2) var(--space-1); }
+  .grp .num { color: var(--text-muted); font-family: var(--font-sans); letter-spacing: 0; }
+  .grp .opt { color: var(--text-muted); letter-spacing: 0; text-transform: none; font-size: var(--fs-xs); }
+  .blocks { display: grid; gap: var(--space-3); }
+  .blocks .grp { margin-bottom: 0; }
+  .wrap { position: relative; }
+  .wrap.block::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--danger); border-radius: var(--radius-md) 0 0 var(--radius-md); z-index: 1; }
+  .wrap > .pill { position: absolute; top: var(--space-3); right: var(--space-3); z-index: 1; }
+  .pill { display: inline-flex; align-items: center; height: 1.375rem; padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-pill); font: 500 var(--fs-2xs) / 1 var(--font-sans); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); background: var(--surface); white-space: nowrap; }
+  .wrap.block > .pill, .finding.block .pill { color: var(--danger); border-color: color-mix(in oklab, var(--danger) 45%, transparent); background: var(--danger-soft); }
+  .wrap:not(.block) > .pill { color: var(--success); border-color: color-mix(in oklab, var(--success) 45%, transparent); background: var(--success-soft); }
 
-  .form { display: flex; flex-direction: column; gap: var(--space-4); }
-  .field { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-xs); color: var(--text-muted); font-weight: 500; }
-  .field small { font-weight: 400; font-size: var(--fs-2xs); color: var(--text-muted); }
-  /* address over model: the address hint reads on one line instead of folding into a narrow column */
-  .pair { display: flex; flex-direction: column; gap: var(--space-4); }
-  .fieldnote code { padding: 0 4px; }
-  input:not([type="radio"]) { height: var(--control-h); padding: 0 var(--space-3); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); font: var(--fs-sm) var(--font-mono); outline: none; transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard); }
-  input:not([type="radio"]):hover:not(:disabled) { border-color: var(--text-faint); }
-  input:not([type="radio"]):focus-visible { border-color: var(--accent-strong); box-shadow: var(--ring); background: var(--surface-raised); }
-  input:disabled { opacity: 0.6; }
-  input[aria-invalid="true"] { border-color: var(--danger); }
-  .invalid, .field .invalid { display: flex; align-items: center; gap: var(--space-2); color: var(--danger); font-weight: 500; }
-  .keynote { display: flex; align-items: center; gap: var(--space-2); }
-  .keynote svg { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
-  .fieldnote { color: var(--text-muted); font-size: var(--fs-2xs); line-height: 1.4; }
-  .narrow { width: 6rem; }
+  .finding { position: relative; display: grid; grid-template-columns: auto 1fr; gap: var(--space-4); padding: var(--space-4) var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-2); margin-bottom: var(--space-3); }
+  .blocks .finding { margin-bottom: 0; }
+  .finding.block { border-left: 3px solid var(--danger); }
+  .finding.improve { background: var(--surface); box-shadow: none; }
+  .finding h3 { margin: 0; display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-size: var(--fs-md); font-weight: 600; }
+  .finding p { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: var(--fs-sm); max-width: 38rem; }
+  .finding .acts { margin-top: var(--space-3); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+  .finding .core { display: block; margin-top: var(--space-2); font: 400 var(--fs-xs) / 1.45 var(--font-mono); color: var(--danger); overflow-wrap: anywhere; white-space: pre-wrap; }
 
-  /* four provider cards in a stack. each head is a real radio, so arrows move between them; the chosen card opens
-     its own fields below the head. the pick is a drawn check plus a border, never only a tint */
-  .cards { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-base) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard); }
-  .card:not(.locked):not(.on):hover { border-color: var(--border-strong); }
-  .card.on { border-color: var(--accent-strong); background: color-mix(in srgb, var(--accent-soft) 40%, var(--surface)); }
-  .card:has(.head input:focus-visible) { box-shadow: var(--ring); border-color: var(--accent-strong); }
-  .head { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: start; gap: var(--space-3); padding: var(--space-3); cursor: pointer; border-radius: inherit; }
-  .head input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
-  .txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-  .txt b { font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
-  .txt small { color: var(--text-muted); font-size: var(--fs-2xs); line-height: 1.4; }
-  .pick { display: grid; place-items: center; width: 18px; height: 18px; margin-top: 1px; border: 1.5px solid var(--border-strong); border-radius: 50%; background: var(--surface-raised); transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard); }
-  .pick svg { width: 12px; height: 12px; fill: none; stroke: var(--on-accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; transform: scale(0); transition: transform var(--dur-base) var(--ease-spring); }
-  .card.on .pick { background: var(--mark-accent); border-color: var(--mark-accent); }
-  .card.on .pick svg { transform: scale(1); }
-  .tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
-  .tag { font: var(--fs-2xs) / 1.6 var(--font-mono); padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--text-muted); background: var(--surface-raised); white-space: nowrap; }
-  .tag.soft { border-color: color-mix(in srgb, var(--success) 35%, var(--border)); color: var(--success); }
-  .card.locked { background: transparent; border-style: dashed; border-color: var(--border-strong); }
-  .card.locked .head { cursor: not-allowed; }
-  .card.locked .txt b { color: var(--text-muted); }
-  .card.locked .pick { background: var(--surface-sunken); border-style: dashed; }
-  .cards:disabled .head { cursor: default; }
-  .cards:disabled .card:not(.on) { opacity: 0.7; }
+  .passed { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); font-size: var(--fs-sm); }
+  .passed summary { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); cursor: pointer; list-style: none; color: var(--text-muted); border-radius: inherit; }
+  .passed summary::-webkit-details-marker { display: none; }
+  .passed summary:focus-visible { box-shadow: var(--ring); }
+  .passed summary :global(.k-ico:first-child) { color: var(--success); }
+  .passed summary :global(.chev) { margin-left: auto; transition: transform var(--dur-fast) var(--ease-standard); }
+  .passed[open] summary :global(.chev) { transform: rotate(180deg); }
+  .passed ul { list-style: none; margin: 0; padding: 0 var(--space-4) var(--space-3); display: grid; gap: var(--space-1); }
+  .passed li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: var(--space-3); padding: var(--space-1) 0; color: var(--text-muted); font-size: var(--fs-xs); }
+  .passed li :global(.k-ico) { width: 0.875rem; height: 0.875rem; color: var(--success); }
+  .passed li .mono { color: var(--text); text-align: right; overflow-wrap: anywhere; }
 
-  /* the chosen card's fields line up with the label text, past the pick */
-  .fields { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-1) var(--space-4) var(--space-4) calc(var(--space-3) * 2 + 18px); }
-  .reason { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: 0 var(--space-3) var(--space-3) calc(var(--space-3) * 2 + 18px); font-size: var(--fs-xs); line-height: 1.45; color: var(--text-muted); }
-  .reason :global(.mark) { flex: none; margin-top: 2px; }
-  .reason b { color: var(--text); font-weight: 600; }
+  .bar { margin-top: var(--space-6); padding-top: var(--space-4); border-top: 1px solid var(--border); display: flex; align-items: center; gap: var(--space-4); min-height: 4.5rem; }
+  .bar .note { margin: 0; flex: 1; display: flex; gap: var(--space-2); align-items: flex-start; font-size: var(--fs-sm); color: var(--text-muted); }
+  .bar .note :global(.k-ico) { margin-top: 0.2em; }
+  .bar .note :global(.okc) { color: var(--success); }
+  .bar .note :global(.warnc) { color: var(--warning); }
 
-  /* the protocol switch of the self-hosted card: two radios as one segmented control */
-  .seg { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  .seg legend { padding: 0; margin-bottom: 6px; font-size: var(--fs-xs); font-weight: 500; color: var(--text-muted); }
-  .seg-row { display: inline-flex; align-self: flex-start; padding: 2px; background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-  .seg-opt { position: relative; display: inline-flex; align-items: center; height: calc(var(--control-h) - 6px); padding: 0 var(--space-3); border-radius: var(--radius-xs); font-size: var(--fs-xs); font-weight: 500; color: var(--text-muted); cursor: pointer; border: 1px solid transparent; }
-  .seg-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
-  .seg-opt.on { background: var(--surface-raised); color: var(--text); border-color: var(--border-strong); box-shadow: var(--shadow-1); font-weight: 600; }
-  .seg-opt:has(input:focus-visible) { box-shadow: var(--ring); }
+  .guest { gap: var(--space-4); }
+  .guest.ok { border-color: color-mix(in oklab, var(--success) 40%, var(--border)); }
+  .g-head { display: flex; gap: var(--space-4); align-items: flex-start; }
+  .g-head > div { min-width: 0; display: grid; gap: var(--space-1); }
+  .g-head .t-label { margin: 0; display: inline-flex; align-items: center; gap: var(--space-1); }
+  .g-head .okl { color: var(--success); }
+  .g-head .okl :global(.k-ico) { width: 0.875rem; height: 0.875rem; }
+  .sub { margin: 0; color: var(--text-muted); font-size: var(--fs-sm); }
+  .g-head .core { justify-self: start; max-width: 100%; margin: var(--space-1) 0; padding: 2px var(--space-2); border-radius: var(--radius-xs); background: var(--danger-soft); font: 400 var(--fs-xs) / 1.45 var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+  .facts { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); font-size: var(--fs-sm); color: var(--text-muted); }
+  .facts li { display: inline-flex; align-items: center; gap: var(--space-2); }
+  .facts b { color: var(--text); font-weight: 600; }
+  .g-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 
-  .checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-  .checks:empty { display: none; }
+  .more { justify-self: start; margin-left: calc(var(--space-3) * -1); }
+  .more :global(.chev) { transition: transform var(--dur-fast) var(--ease-standard); }
+  .more :global(.chev.up) { transform: rotate(180deg); }
+  .o-body { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
+  .way { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+  .way.on { background: var(--surface-raised); }
+  .way header { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+  .way header :global(.k-ico) { color: var(--text-muted); }
+  .way h3 { margin: 0; font-size: var(--fs-sm); font-weight: 600; }
+  .way header p { margin: 0; font-size: var(--fs-sm); color: var(--text-muted); }
+  .way.soon { border-style: dashed; }
+  .soon-tag { padding: 0 var(--space-2); height: 1.375rem; display: inline-flex; align-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); font: 500 var(--fs-2xs) / 1 var(--font-sans); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); }
+  .form { display: grid; gap: var(--space-3); padding: 0 var(--space-4) var(--space-4) calc(var(--space-4) + 1rem + var(--space-3)); }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+  .seg { display: inline-flex; flex-wrap: wrap; padding: 3px; gap: 2px; border-radius: var(--radius-sm); background: var(--surface-sunken); border: 1px solid var(--border); justify-self: start; }
+  .seg button { height: calc(var(--control-h) - 8px); padding: 0 var(--space-3); border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--text-muted); font-size: var(--fs-sm); cursor: pointer; white-space: nowrap; }
+  .seg button:hover { color: var(--text); }
+  .seg button:focus-visible { box-shadow: var(--ring); }
+  .seg button[aria-checked="true"] { background: var(--surface-raised); border-color: var(--border); color: var(--text); box-shadow: var(--shadow-1); font-weight: 600; }
 
-  .pull { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
-  .bar { position: relative; display: block; flex: 1 1 160px; height: 3px; overflow: hidden; background: var(--surface-sunken); border-radius: var(--radius-pill); }
-  .bar span { position: absolute; inset: 0 auto 0 0; width: 40%; background: var(--mark-accent); border-radius: inherit; animation: pull calc(var(--dur-slower) * 2) var(--ease-in-out) infinite; }
-  @keyframes pull { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
-  .pull .hint { flex-basis: 100%; }
+  .lock { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-5) 0 0; font-size: var(--fs-xs); color: var(--text-muted); }
+  .lock :global(.k-ico) { width: 0.875rem; height: 0.875rem; }
+  .t-small { font-size: var(--fs-xs); color: var(--text-muted); }
 
-  .summary { margin: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
-  .summary div { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: var(--space-3); padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
-  .summary dt { font-size: var(--fs-xs); color: var(--text-muted); }
-  .summary dd { margin: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
-
-  .hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.5; }
-  .hint.auto { display: flex; align-items: center; gap: 8px; color: var(--text); }
-
-  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
-  .end { margin-left: auto; }
-  button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); height: var(--control-h); border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: 500; cursor: pointer; white-space: nowrap; }
-  .primary { padding: 0 var(--space-5); background: var(--text); color: var(--text-inverse); border: 0; box-shadow: var(--shadow-1); }
-  .primary:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 86%, var(--accent)); }
-  .secondary { padding: 0 var(--space-4); background: var(--accent-soft); color: var(--accent-text); border: 1px solid color-mix(in srgb, var(--accent-strong) 40%, var(--border)); }
-  .secondary:hover:not(:disabled) { border-color: var(--accent-strong); }
-  .ghost { padding: 0 var(--space-4); background: none; border: 1px solid var(--border-strong); color: var(--text-muted); }
-  .ghost:hover:not(:disabled) { color: var(--text); border-color: var(--text-faint); }
-  button:disabled { opacity: 0.5; cursor: default; }
-  button[aria-busy="true"] { opacity: 1; cursor: progress; }
-  button:focus-visible { box-shadow: var(--ring); border-radius: var(--radius-sm); }
-  .arrow { display: inline-block; transition: transform var(--dur-fast) var(--ease-out); }
-  button:hover:not(:disabled) .arrow { transform: translateX(3px); }
-  .spin { display: inline-grid; }
-  .primary .spin { color: var(--text-inverse); }
-  .primary .spin :global(.mark) { color: inherit; }
-
-  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-
-  /* the indeterminate bar is decoration: it stands still when motion is reduced or off */
-  @media (prefers-reduced-motion: reduce) { .bar span { animation: none; transform: none; } }
-  :global(:root[data-motion="off"]) .bar span { animation: none; transform: none; }
-
-  @media (max-width: 820px) {
-    .setup { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-    .setup > :global(.rail) { position: static; height: auto; overflow: visible; }
-    .stage { min-height: 0; }
-    .stage { padding: var(--space-5) var(--space-4); place-items: start center; }
-    .sheet { padding: var(--space-5); }
-  }
   @media (max-width: 560px) {
-    .plan { grid-template-columns: 1fr; }
-    .head { grid-template-columns: 18px minmax(0, 1fr); }
-    .tags { grid-column: 2; justify-content: flex-start; }
-    .fields, .reason { padding-left: var(--space-3); padding-right: var(--space-3); }
-    .summary div { grid-template-columns: 1fr; gap: 2px; }
+    .ink { display: none; }
+    .pair { grid-template-columns: 1fr; }
+    .form { padding-left: var(--space-4); }
+    .bar { flex-direction: column; align-items: stretch; }
   }
 </style>
