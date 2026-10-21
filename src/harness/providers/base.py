@@ -31,6 +31,8 @@ class ChatResponse(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     duration_ms: int = 0
+    # which provider really answered, differs from the requested one after a fallback
+    served_by: str = ""
 
 
 class ProviderError(RuntimeError):

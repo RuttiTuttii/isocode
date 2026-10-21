@@ -1,0 +1,41 @@
+name: deploy-cloud
+# rolls the guest quota gateway (server/isocode_cloud.py) out to the vps.
+# tag cloud-v1.2.3 or run by hand. the server keeps the last good release and rolls back by itself
+# when /healthz does not come up (server/deploy/deploy.sh), then this job fails.
+on:
+  push:
+    tags: ["cloud-v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cloud
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: production     # add required reviewers in the repo settings if you want a manual gate
+    steps:
+      - uses: actions/checkout@v4
+      - name: ssh setup
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$MSK_SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$MSK_KNOWN_HOSTS" > ~/.ssh/known_hosts   # pinned host key, no trust-on-first-use
+        env:
+          MSK_SSH_KEY: ${{ secrets.MSK_SSH_KEY }}
+          MSK_KNOWN_HOSTS: ${{ secrets.MSK_KNOWN_HOSTS }}
+      - name: package and upload
+        run: |
+          tar -czf release.tgz -C server isocode_cloud.py
+          SSH="ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes -o BatchMode=yes"
+          scp -i ~/.ssh/id_deploy -o IdentitiesOnly=yes -o BatchMode=yes release.tgz server/deploy/deploy.sh \
+            "$MSK_USER@$MSK_HOST:/tmp/"
+          $SSH "$MSK_USER@$MSK_HOST" "bash /tmp/deploy.sh /tmp/release.tgz ${GITHUB_SHA::12}; rc=\$?; rm -f /tmp/release.tgz /tmp/deploy.sh; exit \$rc"
+        env:
+          MSK_HOST: ${{ secrets.MSK_HOST }}
+          MSK_USER: ${{ secrets.MSK_USER }}
