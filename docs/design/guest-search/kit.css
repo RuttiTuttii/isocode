@@ -105,3 +105,6 @@ button, input { font: inherit; color: inherit; }
 }
 .mock-toggles button[aria-pressed="true"] { color: var(--text); border-color: var(--border-strong); background: var(--surface-raised); }
 html.clean .mock-bar { display: none; }
+
+/* first render after load: no transitions, so a theme set from the hash does not fade in */
+html.boot *, html.boot *::before, html.boot *::after { transition: none !important; }

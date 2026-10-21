@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="ru" data-theme="light" data-accounts="soon">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>вход: гость или аккаунт</title>
+<link rel="stylesheet" href="../../../ui/src/styles/tokens.css">
+<link rel="stylesheet" href="../../../ui/src/styles/motion.css">
+<link rel="stylesheet" href="../../../ui/src/styles/type.css">
+<link rel="stylesheet" href="proposed-tokens.css">
+<link rel="stylesheet" href="kit.css">
+<style>
+  .page {
+    width: min(var(--login-w), 100% - var(--space-6));
+    margin: 0 auto;
+    padding: var(--space-8) 0 var(--space-7);
+  }
+
+  /* header: wordmark, pen stroke, title */
+  .brand { display: flex; align-items: center; gap: var(--space-4); }
+  .wordmark { font: 400 var(--fs-2xl) / 1 var(--font-display); letter-spacing: var(--tracking-display); }
+  .wordmark span { color: var(--accent); }
+  .flourish { width: 15rem; height: 3.5rem; overflow: visible; }
+  .flourish path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .flourish .ink { stroke: var(--text); stroke-width: 2.2; }
+  .flourish .slash { stroke: var(--accent); stroke-width: 3; }
+  .head { margin-top: var(--space-6); display: grid; gap: var(--space-3); max-width: 40rem; }
+  .head .t-label { color: var(--text-muted); }
+  .head p.lead { color: var(--text-muted); font-size: var(--fs-md); }
+
+  .grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    gap: var(--space-5);
+    align-items: start;
+  }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+
+  .card {
+    position: relative;
+    padding: var(--space-6);
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-2);
+  }
+  .card-head { display: flex; align-items: flex-start; gap: var(--space-4); }
+  .card-head > div { flex: 1; display: grid; gap: var(--space-1); }
+  .tile {
+    width: var(--space-7); height: var(--space-7); flex: none;
+    display: grid; place-items: center;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-1);
+    color: var(--mark-accent);
+  }
+  .tile svg { width: 55%; height: 55%; }
+  .tile.ok { color: var(--mark-ok); }
+  .tile.err { color: var(--mark-err); }
+  .tile.warn { color: var(--mark-warn); }
+  .card .lead { margin-top: var(--space-4); color: var(--text-muted); font-size: var(--fs-sm); }
+
+  /* offer facts (idle, before any quota is issued) */
+  .facts { margin: var(--space-5) 0 0; padding: 0; list-style: none; display: grid; gap: var(--space-2); }
+  .facts li { display: flex; gap: var(--space-3); align-items: baseline; font-size: var(--fs-sm); }
+  .facts .ico { color: var(--text-faint); transform: translateY(2px); }
+  .facts b { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  /* quota: ring for the whole quota, bar for today */
+  .quota {
+    margin-top: var(--space-5);
+    padding: var(--space-4);
+    display: grid; grid-template-columns: auto 1fr; gap: var(--space-5); align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+  }
+  .ring { position: relative; width: var(--quota-ring); height: var(--quota-ring); }
+  .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .ring circle { fill: none; stroke-width: var(--quota-ring-stroke); }
+  .ring .track { stroke: var(--surface-sunken); }
+  .ring .fill {
+    stroke: var(--accent);
+    stroke-linecap: round;
+    stroke-dasharray: 100 100;
+    transition: stroke-dashoffset var(--dur-slower) var(--ease-out), stroke var(--dur-base) var(--ease-standard);
+  }
+  .ring .ticks { stroke: var(--surface-raised); stroke-width: var(--quota-ring-stroke); stroke-dasharray: 0.4 24.6; fill: none; }
+  .ring-c { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+  .ring-c b { font: 400 var(--fs-xl) / 1 var(--font-display); font-variant-numeric: tabular-nums; }
+  .ring-c small { font-size: var(--fs-2xs); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); }
+  .q-main { display: grid; gap: var(--space-1); }
+  .q-big { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-2); }
+  .q-big .odo { font: 400 var(--fs-2xl) / 1 var(--font-display); letter-spacing: var(--tracking-tight); }
+  .q-big .of { color: var(--text-muted); font-size: var(--fs-sm); }
+  .q-day { margin-top: var(--space-3); display: grid; gap: var(--space-1); }
+  .q-day-row { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--fs-xs); color: var(--text-muted); }
+  .q-day-row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bar { position: relative; height: var(--space-2); border-radius: var(--radius-pill); background: var(--surface-sunken); overflow: hidden; }
+  .bar i {
+    position: absolute; inset: 0;
+    background: var(--accent);
+    border-radius: inherit;
+    transform-origin: left center;
+    transform: scaleX(var(--v, 0));
+    transition: transform var(--dur-slower) var(--ease-out), background-color var(--dur-base) var(--ease-standard);
+  }
+  .q-reset { font-size: var(--fs-xs); color: var(--text-muted); }
+  .q-level { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-2xs); letter-spacing: var(--tracking-label); text-transform: uppercase; }
+  .quota[data-level="low"] .ring .fill, .quota[data-level="low"] .bar i { stroke: var(--warning); background: var(--warning); }
+  .quota[data-level="low"] .q-level { color: var(--warning); }
+  .quota[data-level="empty"] .q-level { color: var(--danger); }
+  .bar[data-level="empty"] { outline: 1px dashed var(--border-strong); outline-offset: 1px; }
+  .q-skel { display: grid; gap: var(--space-2); }
+  .q-skel span { display: block; height: var(--space-3); border-radius: var(--radius-xs); }
+
+  /* odometer: one rolling column per digit */
+  .odo { display: inline-flex; font-variant-numeric: tabular-nums; }
+  .odo-d { display: inline-block; height: 1em; overflow: hidden; line-height: 1; }
+  .odo-col { display: flex; flex-direction: column; transition: transform var(--dur-slower) var(--ease-out); }
+  .odo-col span { height: 1em; line-height: 1; }
+  .odo-sep { display: inline-block; width: 0.28em; }
+
+  /* notices: icon + label + text, never color alone */
+  .notice {
+    margin-top: var(--space-5);
+    padding: var(--space-3) var(--space-4);
+    display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3);
+    border: 1px solid var(--border);
+    border-left-width: 3px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    font-size: var(--fs-sm);
+  }
+  .notice > .ico, .notice > .spin { margin-top: 3px; }
+  .notice .n-title { font-weight: 600; }
+  .notice .n-body { grid-column: 2; color: var(--text-muted); }
+  .notice code { grid-column: 2; justify-self: start; font: 400 var(--fs-xs) / 1.4 var(--font-mono); padding: 2px var(--space-2); border-radius: var(--radius-xs); background: var(--surface-sunken); color: var(--text); }
+  .notice.ok { border-color: color-mix(in oklab, var(--success) 40%, transparent); border-left-color: var(--success); background: var(--success-soft); }
+  .notice.ok > .ico { color: var(--success); }
+  .notice.err { border-color: color-mix(in oklab, var(--danger) 40%, transparent); border-left-color: var(--danger); background: var(--danger-soft); }
+  .notice.err > .ico { color: var(--danger); }
+  .notice.warn { border-color: color-mix(in oklab, var(--warning) 40%, transparent); border-left-color: var(--warning); background: var(--warning-soft); }
+  .notice.warn > .ico { color: var(--warning); }
+  .notice.info { border-left-color: var(--info); }
+  .notice.info > .ico, .notice.busy > .spin { color: var(--accent-strong); }
+  .notice.err code, .notice.warn code, .notice.ok code { background: var(--surface-raised); }
+
+  .actions { margin-top: var(--space-5); display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+  .actions .hint { margin-left: auto; font-size: var(--fs-xs); color: var(--text-faint); display: inline-flex; gap: var(--space-1); align-items: center; }
+  .meta { margin-top: var(--space-4); font-size: var(--fs-xs); color: var(--text-muted); display: flex; gap: var(--space-2); align-items: center; }
+
+  /* account card: present, but quiet while accounts are "soon" */
+  .acc { background: var(--surface); box-shadow: none; }
+  html[data-accounts="soon"] .acc { border-style: dashed; }
+  html[data-accounts="soon"] .acc .acc-form { opacity: 0.6; }
+  html[data-accounts="on"] .acc .soon-only { display: none; }
+  html[data-accounts="soon"] .acc .on-only { display: none; }
+  .tabs { margin-top: var(--space-5); display: inline-flex; padding: 3px; gap: 2px; background: var(--surface-sunken); border-radius: var(--radius-sm); }
+  .tabs button { border: 0; background: transparent; padding: var(--space-1) var(--space-3); border-radius: var(--radius-xs); font-size: var(--fs-sm); color: var(--text-muted); cursor: pointer; }
+  .tabs button[aria-selected="true"] { background: var(--surface-raised); color: var(--text); box-shadow: var(--shadow-1); }
+  .tabs button:disabled { cursor: not-allowed; }
+  .acc-form { margin-top: var(--space-4); display: grid; gap: var(--space-3); }
+  .field { display: grid; gap: var(--space-1); font-size: var(--fs-sm); }
+  .field input {
+    height: var(--control-h); padding: 0 var(--space-3);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface-raised);
+  }
+  .field input::placeholder { color: var(--text-faint); }
+  .field input:disabled { background: var(--surface-sunken); cursor: not-allowed; }
+  .acc .soon-note { margin-top: var(--space-4); font-size: var(--fs-sm); color: var(--text-muted); }
+  .acc .soon-badge { position: absolute; top: var(--space-5); right: var(--space-5); }
+  .perks { margin: var(--space-4) 0 0; padding: 0; list-style: none; display: grid; gap: var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); }
+  .perks li::before { content: "+ "; color: var(--accent-text); font-family: var(--font-mono); }
+
+  /* the quiet third way */
+  .own {
+    margin-top: var(--space-6);
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); align-items: baseline;
+    font-size: var(--fs-sm); color: var(--text-muted);
+  }
+  .own .ico { transform: translateY(3px); color: var(--text-faint); }
+  .foot { margin-top: var(--space-4); display: flex; gap: var(--space-2); align-items: center; font-size: var(--fs-xs); color: var(--text-muted); }
+
+  /* entrances: rise once, never block input */
+  .enter { animation: m-rise var(--dur-slow) var(--ease-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
+  .swap { animation: m-fade var(--dur-base) var(--ease-standard) both; }
+  .check-draw path { stroke-dasharray: 1 1; animation: m-ink var(--dur-slow) var(--ease-out) both; }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="brand enter" style="--i:0">
+    <span class="wordmark">isocode<span>/</span></span>
+    <svg class="flourish" viewBox="0 0 240 56" aria-hidden="true">
+      <path class="ink m-ink" pathLength="1" d="M4 44 C 22 14, 54 8, 66 26 C 76 42, 52 50, 48 36 C 44 22, 70 18, 96 26 C 124 34, 150 40, 178 26"/>
+      <path class="slash m-ink" style="--i:6" pathLength="1" d="M186 52 L 206 8"/>
+      <path class="ink m-ink" style="--i:9" pathLength="1" d="M214 22 C 222 18, 230 20, 236 24"/>
+    </svg>
+  </div>
+
+  <header class="head enter" style="--i:1">
+    <p class="t-label">подключение модели</p>
+    <h1 class="t-title t-balance">Откуда брать модель</h1>
+    <p class="lead t-pretty">Гостем можно начать прямо сейчас. Свой ключ или аккаунт понадобятся, когда захочется больше.</p>
+  </header>
+
+  <div class="grid">
+    <!-- ============ guest ============ -->
+    <section class="card guest enter" style="--i:2" aria-labelledby="g-title" id="guest">
+      <div class="card-head">
+        <span class="tile" id="g-tile" aria-hidden="true">
+          <svg viewBox="0 0 24 24" class="ico" data-show="idle busy connected unconfigured"><path d="M15 4 9 20"/></svg>
+          <svg viewBox="0 0 24 24" class="ico check-draw" data-show="success"><path pathLength="1" d="M5 12.5 10 17 19 7"/></svg>
+          <svg viewBox="0 0 24 24" class="ico" data-show="error total"><path d="M7 7l10 10M17 7 7 17"/></svg>
+          <svg viewBox="0 0 24 24" class="ico" data-show="daily ip"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>
+        </span>
+        <div>
+          <p class="t-label" data-show="idle busy error unconfigured daily total ip">гость · бесплатно</p>
+          <p class="t-label" data-show="success connected"><span style="color:var(--success)">✓</span> гость подключён</p>
+          <h2 id="g-title" class="t-heading">
+            <span data-show="idle busy error unconfigured ip">Продолжить как гость</span>
+            <span data-show="success">Готово, квота твоя</span>
+            <span data-show="connected">Ты уже гость</span>
+            <span data-show="daily">На сегодня всё</span>
+            <span data-show="total">Гостевая квота закончилась</span>
+          </h2>
+        </div>
+      </div>
+
+      <p class="lead" data-show="idle busy">Ничего вводить не надо. Квота на часть моделей, привязана к этому устройству и сети.</p>
+
+      <ul class="facts" data-show="idle">
+        <li><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 8 8h-8z"/></svg><span>до <b>250 000</b> токенов всего</span></li>
+        <li><svg class="ico" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span>до <b>50 000</b> в день, новая порция в 03:00</span></li>
+        <li><svg class="ico" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M9 20h6M12 16v4"/></svg><span>одна квота на устройство, без почты и пароля</span></li>
+      </ul>
+
+      <div class="quota q-skel-wrap" data-show="busy" aria-hidden="true">
+        <span class="ring"><svg viewBox="0 0 36 36"><circle class="track" cx="18" cy="18" r="15.9"/></svg></span>
+        <div class="q-skel">
+          <span class="m-shimmer" style="width:70%"></span>
+          <span class="m-shimmer" style="width:40%"></span>
+          <span class="m-shimmer" style="width:90%"></span>
+        </div>
+      </div>
+
+      <div class="quota" id="quota" data-show="success connected daily total">
+        <div class="ring" id="ring" role="meter" aria-label="осталось от всей гостевой квоты" aria-valuemin="0" aria-valuemax="100">
+          <svg viewBox="0 0 36 36" aria-hidden="true">
+            <circle class="track" cx="18" cy="18" r="15.9"/>
+            <circle class="fill" id="ring-fill" cx="18" cy="18" r="15.9" pathLength="100" stroke-dashoffset="100"/>
+            <circle class="ticks" cx="18" cy="18" r="15.9" pathLength="100"/>
+          </svg>
+          <div class="ring-c" aria-hidden="true"><b id="ring-pct">0%</b><small>всего</small></div>
+        </div>
+        <div class="q-main">
+          <span class="q-level" id="q-level"></span>
+          <div class="q-big">
+            <span class="odo" id="odo-rem"></span>
+            <span class="of">из <span class="num" id="q-total">250 000</span> токенов</span>
+          </div>
+          <div class="q-day">
+            <div class="q-day-row"><span>сегодня</span><span>ещё <b id="q-day">0</b> из <span class="num" id="q-daytotal">50 000</span></span></div>
+            <div class="bar" id="bar" role="meter" aria-label="осталось на сегодня" aria-valuemin="0"><i id="bar-fill"></i></div>
+            <span class="q-reset" id="q-reset">новая порция в 03:00, через 5 ч 12 мин</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- notices, one per state; role=status so screen readers hear the change -->
+      <div role="status" aria-live="polite">
+        <div class="notice busy" data-show="busy">
+          <svg class="spin m-spin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>
+          <span class="n-title">Подключаем гостя…</span>
+          <span class="n-body">Регистрируем устройство в сервисе IsoCode. Обычно пара секунд.</span>
+        </div>
+        <div class="notice ok swap" data-show="success">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17 19 7"/></svg>
+          <span class="n-title">Квота выдана, можно работать</span>
+          <span class="n-body">Она привязана к этому устройству. Остаток виден здесь и в настройках.</span>
+        </div>
+        <div class="notice err swap" data-show="error">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>
+          <span class="n-title">Не получилось подключиться</span>
+          <code>сервис IsoCode недоступен</code>
+          <span class="n-body">Проверь интернет и повтори. Или работай без сервиса: со своим ключом или локальной моделью.</span>
+        </div>
+        <div class="notice warn swap" data-show="unconfigured">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 21 19H3z"/><path d="M12 10v4M12 16.5v.5"/></svg>
+          <span class="n-title">Гостевой вход в этой сборке выключен</span>
+          <code>адрес сервиса IsoCode не задан</code>
+          <span class="n-body">Без адреса сервиса гостя не подключить. Свой ключ и локальная модель работают как обычно.</span>
+        </div>
+        <div class="notice warn swap" data-show="daily">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>
+          <span class="n-title">Дневная порция кончилась</span>
+          <span class="n-body">Следующая придёт в 03:00, через 5 ч 12 мин. Ждать не хочется: подключи свой ключ, а аккаунт с квотой побольше скоро появится.</span>
+        </div>
+        <div class="notice err swap" data-show="total">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M8 12h8"/></svg>
+          <span class="n-title">Все 250 000 токенов потрачены</span>
+          <span class="n-body">Новой порции у гостя не будет. Дальше свой ключ или локальная модель, а скоро и аккаунт.</span>
+        </div>
+        <div class="notice warn swap" data-show="ip">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>
+          <span class="n-title">С этой сети сегодня гостей уже хватит</span>
+          <code>лимит гостевых квот для этого IP на сегодня исчерпан</code>
+          <span class="n-body">Сервис выдаёт несколько гостевых квот на один адрес в день. Попробуй после 03:00 или подключи свой ключ.</span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <span data-show="idle" style="display:contents">
+          <button class="btn btn-primary btn-lg m-press" id="go-guest" type="button" onclick="mockGo('busy')">Продолжить как гость</button>
+          <span class="hint"><span class="kbd">↵</span> подключит сразу</span>
+        </span>
+        <span data-show="busy" style="display:contents">
+          <button class="btn btn-primary btn-lg" type="button" disabled aria-busy="true">
+            <svg class="spin m-spin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>Подключаем…
+          </button>
+          <button class="btn btn-ghost m-press" type="button" onclick="mockGo('idle')">Отмена</button>
+        </span>
+        <span data-show="success" style="display:contents">
+          <button class="btn btn-primary btn-lg m-press" type="button">Перейти к работе <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+        </span>
+        <span data-show="error" style="display:contents">
+          <button class="btn btn-primary m-press" type="button" onclick="mockGo('busy')">Повторить</button>
+          <button class="btn m-press" type="button">Свой ключ</button>
+          <button class="btn m-press" type="button">Локальная модель</button>
+        </span>
+        <span data-show="unconfigured total ip" style="display:contents">
+          <button class="btn btn-primary m-press" type="button">Подключить свой ключ</button>
+          <button class="btn m-press" type="button">Локальная модель</button>
+        </span>
+        <span data-show="ip" style="display:contents">
+          <button class="btn btn-ghost m-press" type="button" onclick="mockGo('busy')">Проверить ещё раз</button>
+        </span>
+        <span data-show="daily" style="display:contents">
+          <button class="btn btn-primary m-press" type="button">Подключить свой ключ</button>
+          <button class="btn m-press" type="button">В рабочее место</button>
+        </span>
+        <span data-show="connected" style="display:contents">
+          <button class="btn btn-primary btn-lg m-press" type="button">Продолжить</button>
+          <button class="btn m-press" type="button">Сменить способ</button>
+          <button class="btn btn-ghost m-press" type="button">Выйти из гостя</button>
+        </span>
+      </div>
+
+      <p class="meta" data-show="connected success">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M9 20h6M12 16v4"/></svg>
+        <span data-show="connected">гость с 12 октября · квота привязана к этому устройству</span>
+        <span data-show="success">квота привязана к этому устройству</span>
+      </p>
+    </section>
+
+    <!-- ============ account ============ -->
+    <section class="card acc enter" style="--i:3" aria-labelledby="a-title">
+      <span class="pill soon-badge soon-only">скоро</span>
+      <div class="card-head">
+        <span class="tile" aria-hidden="true"><svg viewBox="0 0 24 24" class="ico"><circle cx="12" cy="9" r="3.5"/><path d="M5 20c1.2-3.6 4-5 7-5s5.8 1.4 7 5"/></svg></span>
+        <div>
+          <p class="t-label">аккаунт</p>
+          <h2 id="a-title" class="t-heading">Почта и пароль</h2>
+        </div>
+      </div>
+      <ul class="perks">
+        <li>квота больше, чем у гостя</li>
+        <li>не привязан к устройству и сети</li>
+      </ul>
+
+      <div class="tabs" role="tablist" aria-label="вход или регистрация">
+        <button role="tab" type="button" aria-selected="true" id="tab-in" class="acc-ctl">Войти</button>
+        <button role="tab" type="button" aria-selected="false" id="tab-up" class="acc-ctl">Создать аккаунт</button>
+      </div>
+      <form class="acc-form" onsubmit="return false" aria-describedby="soon-note">
+        <label class="field">Почта <input class="acc-ctl" type="email" autocomplete="email" placeholder="name@example.com"></label>
+        <label class="field">Пароль <input class="acc-ctl" type="password" autocomplete="current-password" placeholder="не короче 10 символов"></label>
+        <div><button class="btn btn-primary acc-ctl" type="submit">Войти</button></div>
+      </form>
+      <p class="soon-note soon-only" id="soon-note">Аккаунты появятся в одной из следующих версий. Пока можно начать гостем: перенесём на аккаунт, когда он будет.</p>
+    </section>
+  </div>
+
+  <!-- ============ own key, quiet ============ -->
+  <div class="own enter" style="--i:4">
+    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/></svg>
+    <button type="button" class="link">У меня свой ключ</button>
+    <span>Ручная настройка провайдера: свой адрес API, модель и ключ, или локальная модель.</span>
+  </div>
+  <p class="foot"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Ключи остаются на этом компьютере</p>
+</main>
+
+<script>
+  window.MOCK_STATES = [
+    { id: 'idle', label: 'ожидание' },
+    { id: 'busy', label: 'подключаем' },
+    { id: 'success', label: 'успех' },
+    { id: 'error', label: 'нет сети' },
+    { id: 'unconfigured', label: 'не настроен' },
+    { id: 'daily', label: 'день кончился' },
+    { id: 'total', label: 'квота кончилась' },
+    { id: 'connected', label: 'уже гость' },
+    { id: 'ip', label: 'лимит IP' },
+  ];
+  window.MOCK_EXTRA = '<button type="button" id="acc-toggle" aria-pressed="false">аккаунты включены</button>';
+
+  // what the core would send for each state (see SPEC.md, quota.*)
+  const Q = {
+    success:   { total: 250000, remaining: 250000, day_total: 50000, day_remaining: 50000, resets: 'новая порция в 03:00, через 5 ч 12 мин' },
+    connected: { total: 250000, remaining: 184300, day_total: 50000, day_remaining: 41800, resets: 'новая порция в 03:00, через 5 ч 12 мин' },
+    daily:     { total: 250000, remaining: 131500, day_total: 50000, day_remaining: 0, resets: 'новая порция в 03:00, через 5 ч 12 мин' },
+    total:     { total: 250000, remaining: 0, day_total: 50000, day_remaining: 0, resets: 'новых порций не будет' },
+  };
+
+  const nf = new Intl.NumberFormat('ru-RU');
+  const fmt = (n) => nf.format(n).replace(/\s/g, ' ');
+
+  function odo(el, value) {
+    const s = fmt(value);
+    if (el.dataset.len !== String(s.length)) {
+      el.innerHTML = '';
+      [...s].forEach((ch) => {
+        if (/\d/.test(ch)) {
+          const d = document.createElement('span');
+          d.className = 'odo-d';
+          d.innerHTML = '<span class="odo-col">' + '0123456789'.split('').map((x) => `<span>${x}</span>`).join('') + '</span>';
+          el.append(d);
+        } else {
+          const sep = document.createElement('span');
+          sep.className = 'odo-sep';
+          el.append(sep);
+        }
+      });
+      el.dataset.len = String(s.length);
+    }
+    el.setAttribute('aria-label', s + ' токенов');
+    const digits = [...s].filter((c) => /\d/.test(c));
+    el.querySelectorAll('.odo-col').forEach((col, i) => {
+      col.setAttribute('aria-hidden', 'true');
+      col.style.transitionDelay = `calc(${i} * var(--stagger))`;
+      col.style.transform = `translateY(-${Number(digits[i]) * 10}%)`;
+    });
+  }
+
+  function setQuota(q, fromZero) {
+    const pct = q.total ? Math.round((q.remaining / q.total) * 100) : 0;
+    const dayV = q.day_total ? q.day_remaining / q.day_total : 0;
+    const level = q.remaining === 0 ? 'empty' : pct <= 10 ? 'low' : 'ok';
+    const box = document.getElementById('quota');
+    box.dataset.level = level;
+    document.getElementById('q-level').textContent =
+      level === 'empty' ? '○ ничего не осталось' : level === 'low' ? '◔ осталось мало' : 'осталось';
+    const ring = document.getElementById('ring');
+    ring.setAttribute('aria-valuenow', pct);
+    ring.setAttribute('aria-valuetext', `${pct}%, ${fmt(q.remaining)} из ${fmt(q.total)} токенов`);
+    const bar = document.getElementById('bar');
+    bar.setAttribute('aria-valuemax', q.day_total);
+    bar.setAttribute('aria-valuenow', q.day_remaining);
+    bar.setAttribute('aria-valuetext', `сегодня ещё ${fmt(q.day_remaining)} из ${fmt(q.day_total)}`);
+    bar.dataset.level = q.day_remaining === 0 ? 'empty' : 'ok';
+    document.getElementById('q-total').textContent = fmt(q.total);
+    document.getElementById('q-daytotal').textContent = fmt(q.day_total);
+    document.getElementById('q-day').textContent = fmt(q.day_remaining);
+    document.getElementById('q-reset').textContent = q.resets;
+    const apply = () => {
+      document.getElementById('ring-fill').style.strokeDashoffset = String(100 - pct);
+      document.getElementById('ring-fill').style.visibility = pct ? 'visible' : 'hidden';
+      document.getElementById('ring-pct').textContent = pct + '%';
+      document.getElementById('bar-fill').style.setProperty('--v', dayV);
+      odo(document.getElementById('odo-rem'), q.remaining);
+    };
+    if (fromZero) {
+      document.getElementById('ring-fill').style.strokeDashoffset = '100';
+      document.getElementById('bar-fill').style.setProperty('--v', 0);
+      odo(document.getElementById('odo-rem'), 0);
+      requestAnimationFrame(() => requestAnimationFrame(apply));
+    } else apply();
+  }
+
+  window.onMockState = (id) => {
+    const tile = document.getElementById('g-tile');
+    tile.className = 'tile' + ({ success: ' ok', connected: ' ok', error: ' err', total: ' err', daily: ' warn', ip: ' warn', unconfigured: ' warn' }[id] || '');
+    if (Q[id]) setQuota(Q[id], id === 'success');
+    if (id === 'idle') document.getElementById('go-guest')?.focus({ preventScroll: true });
+  };
+
+  function syncAccounts() {
+    const on = document.documentElement.dataset.accounts === 'on';
+    document.querySelectorAll('.acc-ctl').forEach((el) => (el.disabled = !on));
+    document.getElementById('acc-toggle')?.setAttribute('aria-pressed', String(on));
+  }
+  document.addEventListener('click', (e) => {
+    if (e.target.id === 'acc-toggle') {
+      const r = document.documentElement;
+      r.dataset.accounts = r.dataset.accounts === 'on' ? 'soon' : 'on';
+      syncAccounts();
+    }
+    const tab = e.target.closest('[role="tab"]');
+    if (tab) document.querySelectorAll('[role="tab"]').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+  });
+</script>
+<script src="kit.js"></script>
+<script>syncAccounts();</script>
+</body>
+</html>

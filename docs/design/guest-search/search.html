@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>поиск и фильтры</title>
+<link rel="stylesheet" href="../../../ui/src/styles/tokens.css">
+<link rel="stylesheet" href="../../../ui/src/styles/motion.css">
+<link rel="stylesheet" href="../../../ui/src/styles/type.css">
+<link rel="stylesheet" href="proposed-tokens.css">
+<link rel="stylesheet" href="kit.css">
+<style>
+  body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  .ws { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--sidebar-w) 1fr var(--panel-w); position: relative; }
+
+  /* ---------------- sidebar ---------------- */
+  .side { display: flex; flex-direction: column; min-height: 0; padding: var(--space-5) var(--space-4) var(--space-4); background: var(--surface); border-right: 1px solid var(--border); }
+  .logo { font: 400 var(--fs-xl) / 1 var(--font-display); letter-spacing: var(--tracking-display); padding: 0 var(--space-1); }
+  .logo span { color: var(--accent); }
+  .side .new { margin-top: var(--space-5); justify-content: flex-start; width: 100%; }
+  .find {
+    margin-top: var(--space-2); width: 100%;
+    display: flex; align-items: center; gap: var(--space-2);
+    height: var(--control-h); padding: 0 var(--space-3);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--surface-sunken); color: var(--text-muted); cursor: pointer; font-size: var(--fs-sm);
+  }
+  .find:hover { border-color: var(--border-strong); color: var(--text); }
+  .find .kbds { margin-left: auto; display: inline-flex; gap: 2px; }
+  .sec { margin-top: var(--space-5); display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 0 var(--space-1); }
+  .row { display: flex; gap: var(--space-3); align-items: center; padding: var(--space-2); border-radius: var(--radius-md); }
+  .row.on { background: var(--accent-soft); }
+  .mt { width: 2rem; height: 2rem; flex: none; display: grid; place-items: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--mark-accent); box-shadow: var(--shadow-1); }
+  .mt svg { width: 1rem; height: 1rem; }
+  .row .tx { min-width: 0; flex: 1; display: grid; }
+  .row .tx b { font-weight: 400; font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .tx small { font: 400 var(--fs-xs) / 1.4 var(--font-mono); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* filter trigger */
+  .ftrig {
+    display: inline-flex; align-items: center; gap: var(--space-1);
+    height: 1.5rem; padding: 0 var(--space-2);
+    border: 1px solid transparent; border-radius: var(--radius-pill);
+    background: transparent; color: var(--text-muted); cursor: pointer; font-size: var(--fs-xs);
+  }
+  .ftrig:hover, .ftrig[aria-expanded="true"] { border-color: var(--border); color: var(--text); background: var(--surface-raised); }
+  .ftrig .ico { width: 0.875rem; height: 0.875rem; }
+  .ftrig .cnt { min-width: 1.1rem; height: 1.1rem; padding: 0 4px; display: inline-grid; place-items: center; border-radius: var(--radius-pill); background: var(--text); color: var(--text-inverse); font: 600 var(--fs-2xs) / 1 var(--font-sans); }
+
+  /* filter panel */
+  .fpanel { margin-top: var(--space-2); padding: var(--space-3); display: grid; gap: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-1); animation: m-rise var(--dur-base) var(--ease-out) both; }
+  .fgroup { display: grid; gap: var(--space-1); border: 0; margin: 0; padding: 0; }
+  .fgroup legend { padding: 0; margin-bottom: var(--space-1); }
+  .tog { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  .tog button {
+    display: inline-flex; align-items: center; gap: var(--space-1);
+    height: var(--chip-h); padding: 0 var(--space-2);
+    border: 1px solid var(--border); border-radius: var(--radius-pill);
+    background: var(--surface); color: var(--text-muted); font-size: var(--fs-xs); cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+  }
+  .tog button:hover { border-color: var(--border-strong); color: var(--text); }
+  .tog button[aria-pressed="true"], .tog button[aria-checked="true"] { background: var(--text); border-color: var(--text); color: var(--text-inverse); }
+  .tog button[aria-pressed="true"]::before, .tog button[aria-checked="true"]::before { content: "✓"; font-size: var(--fs-2xs); }
+  .seg { display: flex; padding: 2px; gap: 2px; border-radius: var(--radius-sm); background: var(--surface-sunken); }
+  .seg button { flex: 1 1 auto; white-space: nowrap; padding: 0 var(--space-1); height: calc(var(--chip-h) - 2px); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-muted); font-size: var(--fs-xs); cursor: pointer; }
+  .seg button[aria-checked="true"] { background: var(--surface-raised); color: var(--text); box-shadow: var(--shadow-1); font-weight: 600; }
+
+  /* active chips */
+  .chips { margin-top: var(--space-2); display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  .chip {
+    display: inline-flex; align-items: center; gap: 2px;
+    height: var(--chip-h); padding: 0 2px 0 var(--space-2);
+    border: 1px solid color-mix(in oklab, var(--accent-strong) 35%, transparent); border-radius: var(--radius-pill);
+    background: var(--accent-soft); color: var(--text); font-size: var(--fs-xs);
+    animation: m-pop var(--dur-base) var(--ease-spring) both; animation-delay: calc(var(--i, 0) * var(--stagger));
+  }
+  .chip small { color: var(--text-muted); font-size: var(--fs-2xs); }
+  .chip button { width: 1.25rem; height: 1.25rem; display: grid; place-items: center; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-muted); cursor: pointer; }
+  .chip button:hover { background: var(--surface-raised); color: var(--text); }
+  .chip button .ico { width: 0.75rem; height: 0.75rem; }
+  .fsum { margin-top: var(--space-2); display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); padding: 0 var(--space-1); font-size: var(--fs-xs); color: var(--text-muted); }
+  .fsum b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .tasks { margin-top: var(--space-2); flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: 2px; margin-inline: calc(var(--space-1) * -1); padding-inline: var(--space-1); }
+  .task .tx small { display: flex; gap: var(--space-2); }
+  .task .tx small span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .st { flex: none; display: inline-flex; align-items: center; gap: 3px; font-family: var(--font-sans); }
+  .st.run { color: var(--accent-text); }
+  .st.review { color: var(--info); }
+  .st.merged { color: var(--success); }
+  .st.fail { color: var(--danger); }
+  .st .ico { width: 0.75rem; height: 0.75rem; }
+  .more { padding: var(--space-2); font-size: var(--fs-xs); }
+  .fempty { margin-top: var(--space-3); padding: var(--space-4); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); display: grid; gap: var(--space-2); justify-items: start; font-size: var(--fs-sm); animation: m-fade var(--dur-base) var(--ease-standard) both; }
+  .fempty p { color: var(--text-muted); font-size: var(--fs-xs); }
+  .side-foot { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); font-size: var(--fs-xs); color: var(--text-muted); display: grid; gap: var(--space-1); padding-inline: var(--space-1); }
+
+  /* ---------------- center ---------------- */
+  .main { min-width: 0; display: flex; flex-direction: column; }
+  .mhead { padding: var(--space-5) var(--space-6) var(--space-4); border-bottom: 1px solid var(--border); }
+  .mhead h1 { font: 400 var(--fs-2xl) / 1.1 var(--font-display); letter-spacing: var(--tracking-tight); }
+  .mhead p { margin-top: var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); }
+  .mhead code { font: var(--fs-sm) var(--font-mono); color: var(--text); }
+  .chat { flex: 1; overflow: hidden; padding: var(--space-5) var(--space-6); display: grid; align-content: start; gap: var(--space-4); max-width: calc(var(--chat-max) + var(--space-9)); }
+  .blk { background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-4) var(--space-5); box-shadow: var(--shadow-1); }
+  .stages { margin-top: var(--space-3); display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-3); }
+  .stages span { padding-top: var(--space-2); border-top: 3px solid var(--border); font-size: var(--fs-2xs); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); }
+  .stages .done { border-color: var(--success); }
+  .stages .cur { border-image: linear-gradient(90deg, var(--accent-strong) 55%, var(--border) 55%) 1; color: var(--text); }
+  .msg { display: flex; gap: var(--space-3); font-size: var(--fs-sm); }
+  .msg .who { font-weight: 600; }
+  .msg .who small { margin-left: var(--space-2); font-weight: 500; font-size: var(--fs-2xs); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); }
+  .msg p { color: var(--text-muted); }
+  .term { border-radius: var(--radius-md); background: var(--term-bg); color: var(--term-fg); border: 1px solid var(--term-border); font: var(--fs-sm) / 1.6 var(--font-mono); overflow: hidden; }
+  .term div { padding: var(--space-2) var(--space-4); display: flex; gap: var(--space-3); }
+  .term .bar { background: var(--term-bar); border-bottom: 1px solid var(--term-border); }
+  .term .p { color: var(--term-prompt); }
+  .term .ok { color: var(--term-ok); }
+  .term .dim { color: var(--term-dim); margin-left: auto; }
+  .composer { margin: 0 var(--space-6) var(--space-5); padding: var(--space-4) var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-raised); color: var(--text-faint); box-shadow: var(--shadow-1); max-width: var(--chat-max); }
+
+  /* ---------------- right panel ---------------- */
+  .panel { border-left: 1px solid var(--border); background: var(--surface); padding: var(--space-5); display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
+  .file { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); font: var(--fs-xs) var(--font-mono); }
+  .file span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .add { color: var(--diff-add); } .del { color: var(--diff-del); }
+  .diff { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; font: var(--fs-xs) / 1.7 var(--font-mono); }
+  .diff div { padding: 0 var(--space-3); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+  .diff .a { background: var(--diff-add-bg); color: var(--text); }
+  .diff .d { background: var(--diff-del-bg); color: var(--text); }
+  .diff .c { background: var(--surface-raised); color: var(--text-muted); }
+
+  /* ---------------- palette ---------------- */
+  .scrim { position: fixed; inset: 0; z-index: var(--z-modal); background: var(--overlay); animation: m-fade var(--dur-base) var(--ease-standard) both; }
+  .palette {
+    position: fixed; z-index: var(--z-modal); left: 50%; top: var(--palette-top);
+    width: min(var(--palette-w), 100% - var(--space-6)); max-height: var(--palette-max-h);
+    translate: -50% 0;
+    display: flex; flex-direction: column;
+    background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-3);
+    overflow: hidden;
+    animation: m-scale var(--dur-base) var(--ease-out) both;
+    transform-origin: 50% 0;
+  }
+  .p-in { flex: none; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-4); height: calc(var(--control-h) + var(--space-5)); border-bottom: 1px solid var(--border); }
+  .p-in > .ico { color: var(--text-muted); width: 1.125rem; height: 1.125rem; }
+  .p-in input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; font-size: var(--fs-lg); }
+  .p-in input:focus-visible { box-shadow: none; }
+  .p-in input::placeholder { color: var(--text-faint); }
+  .p-in:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
+  .p-in .spin { color: var(--accent-strong); }
+  .p-body { flex: 1; min-height: 0; overflow: auto; padding: var(--space-2); scroll-padding: var(--space-6) 0 var(--space-2); }
+  .grp { padding: var(--space-3) var(--space-3) var(--space-1); display: flex; justify-content: space-between; align-items: baseline; position: sticky; top: calc(var(--space-2) * -1); background: var(--surface-raised); z-index: 1; }
+  .grp .t-label { color: var(--text-muted); }
+  .grp small { font-size: var(--fs-2xs); color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  .opt {
+    position: relative;
+    display: grid; grid-template-columns: auto 1fr auto; gap: var(--space-3); align-items: center;
+    min-height: var(--result-h); padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm); cursor: pointer;
+    transition: background-color var(--dur-instant) var(--ease-standard);
+  }
+  .opt:hover { background: var(--surface); }
+  .opt[aria-selected="true"] { background: var(--accent-soft); }
+  .opt[aria-selected="true"]::before { content: ""; position: absolute; left: 0; top: var(--space-2); bottom: var(--space-2); width: 3px; border-radius: var(--radius-pill); background: var(--accent-strong); }
+  .opt .enter-k { visibility: hidden; }
+  .opt[aria-selected="true"] .enter-k { visibility: visible; }
+  .ki { width: 1.75rem; height: 1.75rem; display: grid; place-items: center; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); }
+  .ki .ico { width: 0.875rem; height: 0.875rem; }
+  .ki.task { color: var(--mark-accent); }
+  .ki.cmd { background: var(--term-bg); border-color: var(--term-border); color: var(--term-prompt); font: 600 var(--fs-xs) / 1 var(--font-mono); }
+  .o-tx { min-width: 0; display: grid; gap: 1px; }
+  .o-t { font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .o-t.code { font: var(--fs-sm) var(--font-mono); }
+  .o-s { font-size: var(--fs-xs); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .o-m { display: inline-flex; gap: var(--space-2); align-items: center; font: var(--fs-xs) var(--font-mono); color: var(--text-muted); }
+  .path { display: flex; min-width: 0; font: var(--fs-sm) var(--font-mono); }
+  .path .dir { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+  .path .name { flex: none; white-space: nowrap; }
+  mark { background: var(--accent-soft); color: var(--text); font-weight: 600; border-radius: 2px; box-shadow: inset 0 -2px 0 var(--accent); padding: 0 1px; }
+  .opt[aria-selected="true"] mark { background: var(--surface-raised); }
+  .exit { padding: 1px var(--space-1); border-radius: var(--radius-xs); background: var(--success-soft); color: var(--success); }
+  .exit.bad { background: var(--danger-soft); color: var(--danger); }
+  .opt.more-row { min-height: calc(var(--result-h) - var(--space-3)); grid-template-columns: auto 1fr auto; color: var(--accent-text); font-size: var(--fs-sm); }
+  .opt.more-row .ki { border-style: dashed; background: transparent; color: var(--accent-text); }
+  .skel { display: grid; grid-template-columns: auto 1fr; gap: var(--space-3); align-items: center; min-height: var(--result-h); padding: var(--space-2) var(--space-3); }
+  .skel i { display: block; width: 1.75rem; height: 1.75rem; border-radius: var(--radius-sm); }
+  .skel span { display: grid; gap: var(--space-1); }
+  .skel b { display: block; height: 0.6rem; border-radius: var(--radius-xs); }
+  .p-note { margin: var(--space-1) var(--space-3) var(--space-2); padding: var(--space-3); display: grid; grid-template-columns: auto 1fr auto; gap: var(--space-1) var(--space-3); align-items: start; border: 1px solid var(--border); border-left: 3px solid var(--danger); border-radius: var(--radius-sm); background: var(--danger-soft); font-size: var(--fs-sm); }
+  .p-note > .ico { color: var(--danger); margin-top: 2px; }
+  .p-note code { grid-column: 2; justify-self: start; font: var(--fs-xs) var(--font-mono); padding: 2px var(--space-2); border-radius: var(--radius-xs); background: var(--surface-raised); }
+  .p-note .btn { grid-row: 1 / span 2; grid-column: 3; }
+  .p-empty { padding: var(--space-6) var(--space-5); display: grid; justify-items: center; text-align: center; gap: var(--space-2); }
+  .p-empty .t-heading { font-size: var(--fs-lg); }
+  .p-empty p { max-width: 28rem; font-size: var(--fs-sm); color: var(--text-muted); }
+  .p-empty .sugg { margin-top: var(--space-2); }
+  .hints { margin: var(--space-2) var(--space-3) var(--space-3); padding: var(--space-3); border-radius: var(--radius-sm); background: var(--surface); display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); font-size: var(--fs-xs); color: var(--text-muted); }
+  .hints .kbd { font-family: var(--font-mono); }
+  .p-foot { flex: none; display: flex; align-items: center; gap: var(--space-4); padding: var(--space-2) var(--space-4); border-top: 1px solid var(--border); background: var(--surface); font-size: var(--fs-xs); color: var(--text-muted); }
+  .dest { flex: 1; min-width: 0; display: flex; gap: var(--space-1); align-items: center; white-space: nowrap; overflow: hidden; }
+  .dest span { overflow: hidden; text-overflow: ellipsis; }
+  .dest b { color: var(--text); font-weight: 500; }
+  .keys { display: inline-flex; gap: var(--space-3); align-items: center; flex: none; }
+  .keys span { display: inline-flex; gap: 3px; align-items: center; }
+
+  .toast { position: fixed; z-index: var(--z-toast); left: 50%; bottom: var(--space-6); translate: -50% 0; padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill); background: var(--text); color: var(--text-inverse); font-size: var(--fs-sm); box-shadow: var(--shadow-2); animation: m-rise var(--dur-base) var(--ease-out) both; }
+</style>
+</head>
+<body>
+<div class="ws" id="ws">
+  <!-- ======================= sidebar ======================= -->
+  <aside class="side" aria-label="задачи и диалоги">
+    <div class="logo">isocode<span>/</span></div>
+    <button class="btn new m-press" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Новая задача</button>
+    <button class="find m-press" type="button" id="open-find" aria-keyshortcuts="Meta+K Control+K">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>Поиск
+      <span class="kbds"><span class="kbd">⌘</span><span class="kbd">K</span></span>
+    </button>
+
+    <div class="sec"><span class="t-label">диалог</span></div>
+    <div class="row on" style="margin-top:var(--space-2)">
+      <span class="mt" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24"><path d="M15 4 9 20"/></svg></span>
+      <span class="tx"><b>Оркестратор</b><small>проект isocode · main</small></span>
+    </div>
+
+    <div class="sec">
+      <span class="t-label" id="tasks-h">задачи</span>
+      <button class="ftrig" type="button" id="ftrig" aria-expanded="false" aria-controls="fpanel">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+        <span>фильтр</span><span class="cnt" id="fcnt" hidden></span>
+      </button>
+    </div>
+
+    <div class="fpanel" id="fpanel" hidden>
+      <fieldset class="fgroup">
+        <legend class="t-label">статус</legend>
+        <div class="tog" data-k="status">
+          <button type="button" data-v="run">в работе</button>
+          <button type="button" data-v="review">на ревью</button>
+          <button type="button" data-v="merged">влито</button>
+          <button type="button" data-v="fail">упало</button>
+        </div>
+      </fieldset>
+      <fieldset class="fgroup">
+        <legend class="t-label">роль агента</legend>
+        <div class="tog" data-k="role">
+          <button type="button" data-v="worker">исполнитель</button>
+          <button type="button" data-v="reviewer">ревьюер</button>
+        </div>
+      </fieldset>
+      <fieldset class="fgroup">
+        <legend class="t-label">период</legend>
+        <div class="seg" role="radiogroup" aria-label="период" data-k="period">
+          <button type="button" role="radio" data-v="today">сегодня</button>
+          <button type="button" role="radio" data-v="week">неделя</button>
+          <button type="button" role="radio" data-v="all">всё время</button>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="chips" id="chips" aria-label="активные фильтры" role="group"></div>
+    <div class="fsum" id="fsum" role="status" aria-live="polite"></div>
+    <div class="tasks" id="tasks" aria-labelledby="tasks-h"></div>
+
+    <div class="side-foot">
+      <span>настройка</span><span>дизайн-система</span>
+    </div>
+  </aside>
+
+  <!-- ======================= center ======================= -->
+  <main class="main" aria-label="диалог">
+    <header class="mhead">
+      <h1>Оркестратор</h1>
+      <p>проект <code>isocode</code> · ветка <code>main</code> · задача bf8c3483</p>
+    </header>
+    <div class="chat">
+      <section class="blk">
+        <p class="t-label">задача bf8c3483</p>
+        <h2 class="t-heading" style="margin-top:var(--space-1)">Refresh токена</h2>
+        <div class="stages"><span class="done">уточнение</span><span class="done">песочница</span><span class="cur">рецензия</span><span>слияние</span></div>
+      </section>
+      <div class="msg"><span class="mt" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24"><path d="M15 4 9 20"/></svg></span>
+        <div><div class="who">Исполнитель<small>субагент</small></div><p>refresh теперь под мьютексом, второй запрос ждёт первый и берёт его токен</p></div></div>
+      <div class="term">
+        <div class="bar"><span class="ok">✓</span><span class="p">$</span><span>cargo test auth::refresh</span><span class="dim">2.4с · exit 0</span></div>
+        <div><span class="ok">test auth::refresh::concurrent_refresh_waits ... ok</span></div>
+      </div>
+      <div class="blk" style="padding:var(--space-3) var(--space-4)">
+        <div class="file" style="border:0;background:none;padding:0"><span><span class="t-label">изменения</span> task/bf8c3483-refresh</span><span class="add">+49</span><span class="del">−7</span></div>
+      </div>
+    </div>
+    <div class="composer">Опишите задачу или задайте вопрос</div>
+  </main>
+
+  <!-- ======================= right panel ======================= -->
+  <aside class="panel" aria-label="изменения">
+    <p class="t-label">изменения · 3 файла</p>
+    <div class="file"><span>src/auth/refresh.rs</span><span class="add">+42</span><span class="del">−7</span></div>
+    <div class="file"><span>tests/auth/test_refresh_race.py</span><span class="add">+6</span><span class="del">−0</span></div>
+    <div class="file"><span>.harness/worker/t1.md</span><span class="add">+1</span><span class="del">−0</span></div>
+    <div class="diff">
+      <div class="c">@@ -18,7 +18,11 @@ impl TokenStore {</div>
+      <div class="d">-    let t = self.fetch().await?;</div>
+      <div class="a">+    let _guard = self.refresh_lock.lock().await;</div>
+      <div class="a">+    if let Some(t) = self.fresh() { return Ok(t); }</div>
+      <div class="a">+    let t = self.fetch().await?;</div>
+      <div class="c">     self.store(t.clone());</div>
+    </div>
+  </aside>
+</div>
+
+<!-- ======================= palette ======================= -->
+<div class="scrim" id="scrim" hidden></div>
+<div class="palette" id="palette" role="dialog" aria-modal="true" aria-label="поиск" hidden>
+  <div class="p-in">
+    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>
+    <input id="q" type="text" role="combobox" aria-expanded="true" aria-controls="plist" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Задачи, реплики, файлы из diff, команды">
+    <svg class="spin m-spin" id="qspin" viewBox="0 0 24 24" aria-hidden="true" hidden><circle cx="12" cy="12" r="9"/></svg>
+    <span class="kbd">esc</span>
+  </div>
+  <div class="p-body" id="plist" role="listbox" aria-label="результаты"></div>
+  <div class="p-foot">
+    <div class="dest" id="dest"></div>
+    <div class="keys" aria-hidden="true"><span><span class="kbd">↑</span><span class="kbd">↓</span> выбрать</span><span><span class="kbd">↵</span> открыть</span></div>
+  </div>
+  <p class="sr" role="status" aria-live="polite" id="plive"></p>
+</div>
+
+<script>
+  window.MOCK_STATES = [
+    { id: 'ws', label: 'рабочее место' },
+    { id: 'filters-open', label: 'фильтры: выбор' },
+    { id: 'filters', label: 'фильтры: активны' },
+    { id: 'filters-empty', label: 'фильтры: пусто' },
+    { id: 'p-empty', label: '⌘K: пустой ввод' },
+    { id: 'p-results', label: '⌘K: результаты' },
+    { id: 'p-loading', label: '⌘K: ищем' },
+    { id: 'p-none', label: '⌘K: ничего' },
+    { id: 'p-error', label: '⌘K: ошибка' },
+    { id: 'p-long', label: '⌘K: длинный список' },
+  ];
+
+  const I = {
+    slash: '<svg class="ico" viewBox="0 0 24 24"><path d="M15 4 9 20"/></svg>',
+    msg: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 5h14v10H10l-4 4v-4H5z"/></svg>',
+    file: '<svg class="ico" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/></svg>',
+    more: '<svg class="ico" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg>',
+    x: '<svg class="ico" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg>',
+    clock: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>',
+    err: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16v.01"/></svg>',
+    search: '<svg class="ico" viewBox="0 0 24 24" style="width:1.5rem;height:1.5rem;color:var(--text-faint)"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>',
+  };
+  const ST = {
+    run: { l: 'в работе', i: '<svg class="ico" viewBox="0 0 24 24"><path d="M15 4 9 20"/></svg>' },
+    review: { l: 'на ревью', i: '<svg class="ico" viewBox="0 0 24 24"><path d="M10 7h10M10 12h10M10 17h10M4 9l3-5"/></svg>' },
+    merged: { l: 'влито', i: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>' },
+    fail: { l: 'упало', i: '<svg class="ico" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg>' },
+  };
+  const ROLE = { worker: 'исполнитель', reviewer: 'ревьюер' };
+  const PERIOD = { today: 'сегодня', week: 'неделя', all: 'всё время' };
+  const RANK = { today: 0, week: 1, all: 2 };
+
+  const TASKS = [
+    { t: 'Refresh токена', b: 'task/bf8c3483-refresh', s: 'review', r: 'reviewer', p: 'today' },
+    { t: 'Миграция sessions на sqlite WAL', b: 'task/7a2d10ce-sessions-wal', s: 'run', r: 'worker', p: 'today' },
+    { t: 'Флаки тест test_gitbus_merge', b: 'task/e91f5530-gitbus-flaky', s: 'fail', r: 'worker', p: 'today' },
+    { t: 'Перенести обработку событий ревьюера из оркестратора в отдельный модуль с повторными попытками и бэкоффом', b: 'task/4c1e9a02-move-reviewer-events-into-separate-module-with-retries', s: 'review', r: 'reviewer', p: 'week' },
+    { t: 'Логи песочницы в отдельный поток', b: 'task/0b77e2f1-sandbox-logs', s: 'merged', r: 'worker', p: 'week' },
+    { t: 'Ограничить параллельные запросы к провайдеру', b: 'task/58c0aa19-provider-limit', s: 'review', r: 'reviewer', p: 'week' },
+    { t: 'wasm-бэкенд песочницы', b: 'task/c3e8d4b2-wasm-backend', s: 'fail', r: 'worker', p: 'all' },
+    { t: 'README: раздел «ограничения»', b: 'task/9f1a6b03-readme-limits', s: 'merged', r: 'worker', p: 'all' },
+  ];
+  const TOTAL = 24;
+
+  const FILTERS = {
+    'filters-open': { open: true, status: ['review'], role: ['reviewer'], period: 'week' },
+    filters: { open: false, status: ['review'], role: ['reviewer'], period: 'week' },
+    'filters-empty': { open: false, status: ['fail'], role: ['reviewer'], period: 'today' },
+  };
+  let F = { open: false, status: [], role: [], period: 'all' };
+  const active = () => F.status.length + F.role.length + (F.period !== 'all' ? 1 : 0);
+  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  function renderSide() {
+    const n = active();
+    const panel = document.getElementById('fpanel');
+    panel.toggleAttribute('hidden', !F.open);
+    const trig = document.getElementById('ftrig');
+    trig.setAttribute('aria-expanded', String(F.open));
+    const cnt = document.getElementById('fcnt');
+    cnt.toggleAttribute('hidden', n === 0);
+    cnt.textContent = n;
+    trig.setAttribute('aria-label', n ? `фильтр, активно ${n}` : 'фильтр');
+    panel.querySelectorAll('.tog button').forEach((b) => b.setAttribute('aria-pressed', String(F[b.parentElement.dataset.k].includes(b.dataset.v))));
+    panel.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-checked', String(F.period === b.dataset.v)));
+
+    const chips = [
+      ...F.status.map((v) => ({ k: 'status', v, g: 'статус', l: ST[v].l })),
+      ...F.role.map((v) => ({ k: 'role', v, g: 'роль', l: ROLE[v] })),
+      ...(F.period !== 'all' ? [{ k: 'period', v: F.period, g: 'период', l: PERIOD[F.period] }] : []),
+    ];
+    document.getElementById('chips').innerHTML = chips.map((c, i) =>
+      `<span class="chip" style="--i:${i}"><span class="sr">${c.g}: </span>${c.l}<button type="button" data-rm="${c.k}:${c.v}" aria-label="убрать фильтр ${c.g}: ${c.l}">${I.x}</button></span>`).join('');
+
+    const list = TASKS.filter((t) =>
+      (!F.status.length || F.status.includes(t.s)) && (!F.role.length || F.role.includes(t.r)) && RANK[t.p] <= RANK[F.period]);
+    const found = n ? list.length : TOTAL;
+    document.getElementById('fsum').innerHTML = n
+      ? `<span>найдено <b>${found}</b> из ${TOTAL}</span><button class="link" type="button" data-reset>сбросить все</button>`
+      : '';
+    const box = document.getElementById('tasks');
+    if (n && !list.length) {
+      box.innerHTML = `<div class="fempty"><b>Под эти фильтры ничего не попало</b><p>Упавших задач ревьюера сегодня не было. Можно расширить период или убрать фильтр.</p>
+        <div style="display:flex;gap:var(--space-2);flex-wrap:wrap"><button class="btn btn-sm" type="button" data-period="all">за всё время</button><button class="btn btn-sm btn-ghost" type="button" data-reset>сбросить все</button></div></div>`;
+      return;
+    }
+    box.innerHTML = list.map((t, i) =>
+      `<div class="row task${i === 0 && !n ? ' on' : ''}" tabindex="0" title="${esc(t.t)}"><span class="mt" aria-hidden="true">${I.slash}</span>
+        <span class="tx"><b>${esc(t.t)}</b><small><span>${t.b}</span><span class="st ${t.s}">${ST[t.s].i}${ST[t.s].l}</span></small></span></div>`).join('') +
+      (n ? '' : `<button class="link more" type="button">ещё ${TOTAL - TASKS.length} задач</button>`);
+  }
+
+  document.querySelector('.side').addEventListener('click', (e) => {
+    const t = e.target.closest('button');
+    if (!t) return;
+    if (t.id === 'ftrig') F.open = !F.open;
+    else if (t.dataset.rm) { const [k, v] = t.dataset.rm.split(':'); if (k === 'period') F.period = 'all'; else F[k] = F[k].filter((x) => x !== v); }
+    else if ('reset' in t.dataset) F = { open: F.open, status: [], role: [], period: 'all' };
+    else if (t.dataset.period) F.period = t.dataset.period;
+    else if (t.closest('.tog')) { const k = t.parentElement.dataset.k, v = t.dataset.v; F[k] = F[k].includes(v) ? F[k].filter((x) => x !== v) : [...F[k], v]; }
+    else if (t.closest('.seg')) F.period = t.dataset.v;
+    else if (t.id === 'open-find') { mockGo('p-empty'); return; }
+    else return;
+    renderSide();
+  });
+
+  /* ---------------- palette content ---------------- */
+  const opt = (o) => `<div class="opt${o.cls || ''}" role="option" id="${o.id}" data-dest="${esc(o.dest)}" aria-selected="false">
+      <span class="ki ${o.k}" aria-hidden="true">${o.icon}</span>
+      <span class="o-tx"><span class="o-t${o.code ? ' code' : ''}">${o.t}</span>${o.s ? `<span class="o-s">${o.s}</span>` : ''}</span>
+      <span class="o-m">${o.m || ''}<span class="kbd enter-k" aria-hidden="true">↵</span></span></div>`;
+  const grp = (label, count, shown, body) =>
+    `<div role="group" aria-label="${label}, ${count}"><div class="grp" aria-hidden="true"><span class="t-label">${label}</span><small>${shown && shown < count ? `${shown} из ${count}` : count}</small></div>${body}</div>`;
+  const path = (dir, name) => `<span class="path"><span class="dir">${dir}</span><span class="name">${name}</span></span>`;
+  const skel = (n) => Array.from({ length: n }, () => `<div class="skel" aria-hidden="true"><i class="m-shimmer"></i><span><b class="m-shimmer" style="width:72%"></b><b class="m-shimmer" style="width:44%"></b></span></div>`).join('');
+  const more = (id, n, what, dest) => opt({ id, cls: ' more-row', k: '', icon: I.more, t: `Показать ещё ${n} ${what}`, dest });
+
+  const R = {
+    tasks: () => grp('задачи', 2, 0,
+      opt({ id: 'o1', k: 'task', icon: I.slash, t: '<mark>Refresh</mark> токена', s: 'task/bf8c3483-<mark>refresh</mark> · на ревью', m: '14:05', dest: 'Refresh токена › диалог' }) +
+      opt({ id: 'o2', k: 'task', icon: I.slash, t: 'Ограничить параллельные запросы к провайдеру', s: '…ретраи после <mark>refresh</mark> не считаются… · на ревью', m: 'пн', dest: 'Ограничить параллельные запросы › диалог' })),
+    dialogs: () => grp('диалоги', 3, 0,
+      opt({ id: 'o3', k: '', icon: I.msg, t: '<b>Ты:</b> сделай атомарный <mark>refresh</mark> токена и покрой гонку тестом', s: 'Refresh токена · 14:02', dest: 'Refresh токена › диалог › твоя реплика, 14:02' }) +
+      opt({ id: 'o4', k: '', icon: I.msg, t: '<b>Исполнитель:</b> <mark>refresh</mark> теперь под мьютексом, второй запрос ждёт первый', s: 'Refresh токена · 14:05', dest: 'Refresh токена › диалог › исполнитель, 14:05' }) +
+      opt({ id: 'o5', k: '', icon: I.msg, t: '<b>Ревьюер:</b> …гонка между <mark>refresh</mark> и logout не покрыта, остальное ок', s: 'Refresh токена · вердикт ревью · 14:11', dest: 'Refresh токена › вердикт ревью' })),
+    files: () => grp('файлы из diff', 2, 0,
+      opt({ id: 'o6', k: '', icon: I.file, t: path('src/auth/', '<mark>refresh</mark>.rs'), s: 'Refresh токена', m: '<span class="add">+42</span><span class="del">−7</span>', dest: 'Refresh токена › изменения › src/auth/refresh.rs' }) +
+      opt({ id: 'o7', k: '', icon: I.file, t: path('tests/auth/', 'test_<mark>refresh</mark>_race.py'), s: 'Refresh токена', m: '<span class="add">+6</span><span class="del">−0</span>', dest: 'Refresh токена › изменения › tests/auth/test_refresh_race.py' })),
+    cmds: () => grp('команды', 1, 0,
+      opt({ id: 'o8', k: 'cmd', icon: '$', code: true, t: 'cargo test auth::<mark>refresh</mark>', s: 'Исполнитель · Refresh токена · 2.4 с', m: '<span class="exit">exit 0</span>', dest: 'Refresh токена › терминал › cargo test, 14:04' })),
+  };
+
+  const P = {
+    'p-empty': {
+      q: '', live: 'недавнее: 3',
+      html: () => grp('недавнее', 3, 0,
+        opt({ id: 'r1', k: 'task', icon: I.slash, t: 'Refresh токена', s: 'task/bf8c3483-refresh · открыто 2 мин назад', dest: 'Refresh токена › диалог' }) +
+        opt({ id: 'r2', k: '', icon: I.file, t: path('src/auth/', 'refresh.rs'), s: 'Refresh токена · изменения', dest: 'Refresh токена › изменения › src/auth/refresh.rs' }) +
+        opt({ id: 'r3', k: 'cmd', icon: '$', code: true, t: 'cargo test auth::refresh', s: 'Исполнитель · 14:04', m: '<span class="exit">exit 0</span>', dest: 'Refresh токена › терминал' })) +
+        `<div class="hints"><span class="kbd">#</span><span>только задачи</span><span class="kbd">@</span><span>только файлы из diff</span><span class="kbd">$</span><span>только команды терминала</span><span class="kbd">"…"</span><span>точная фраза в репликах</span></div>`,
+    },
+    'p-results': { q: 'refresh', live: 'найдено 8: задачи 2, диалоги 3, файлы 2, команды 1', html: () => R.tasks() + R.dialogs() + R.files() + R.cmds(), sel: 'o4' },
+    'p-loading': {
+      q: 'миграц', spin: true, live: 'ищем в диалогах, файлах и командах',
+      html: () => grp('задачи', 1, 0, opt({ id: 'l1', k: 'task', icon: I.slash, t: '<mark>Миграц</mark>ия sessions на sqlite WAL', s: 'task/7a2d10ce-sessions-wal · в работе', m: '13:40', dest: 'Миграция sessions на sqlite WAL › диалог' })) +
+        `<div class="grp"><span class="t-label">диалоги, файлы, команды</span><small>ищем…</small></div>` + skel(3),
+    },
+    'p-none': {
+      q: 'куакуыр ещлут', live: 'ничего не найдено',
+      html: () => `<div class="p-empty">${I.search}<p class="t-heading">По «куакуыр ещлут» ничего</p>
+        <p>Искали в 24 задачах, 1 318 репликах, 96 файлах из diff и 412 командах. Файлы вне diff и вывод команд не ищутся.</p>
+        <div class="sugg" style="display:flex;gap:var(--space-2);flex-wrap:wrap;justify-content:center">
+          <button class="btn btn-sm" type="button">Похоже на раскладку: искать «refresh token»</button></div></div>`,
+    },
+    'p-error': {
+      q: 'sessions', live: 'поиск по диалогам не сработал, остальное найдено',
+      html: () => grp('задачи', 1, 0, opt({ id: 'e1', k: 'task', icon: I.slash, t: 'Миграция <mark>sessions</mark> на sqlite WAL', s: 'task/7a2d10ce-<mark>sessions</mark>-wal · в работе', m: '13:40', dest: 'Миграция sessions на sqlite WAL › диалог' })) +
+        `<div class="grp"><span class="t-label">диалоги</span><small>ошибка</small></div>
+         <div class="p-note" role="alert">${I.err}<b>Не получилось поискать в диалогах</b><code>search index is busy, retry later</code><button class="btn btn-sm" type="button">Повторить</button></div>` +
+        grp('файлы из diff', 1, 0, opt({ id: 'e2', k: '', icon: I.file, t: path('src/harness/store/', '<mark>sessions</mark>.rs'), s: 'Миграция sessions на sqlite WAL', m: '<span class="add">+88</span><span class="del">−31</span>', dest: 'Миграция sessions › изменения › src/harness/store/sessions.rs' })),
+    },
+    'p-long': {
+      q: 'test', live: 'найдено 126, показано 15',
+      html: () =>
+        grp('задачи', 3, 0,
+          opt({ id: 'g1', k: 'task', icon: I.slash, t: 'Флаки <mark>test</mark>_gitbus_merge', s: 'task/e91f5530-gitbus-flaky · упало', m: '11:12', dest: 'Флаки test_gitbus_merge › диалог' }) +
+          opt({ id: 'g2', k: 'task', icon: I.slash, t: 'Перенести обработку событий ревьюера из оркестратора в отдельный модуль с повторными попытками и бэкоффом, плюс <mark>test</mark>ы на каждый тип события', s: 'task/4c1e9a02-move-reviewer-events-into-separate-module-with-retries · на ревью', m: 'вчера', dest: 'Перенести обработку событий ревьюера из оркестратора в отдельный модуль… › диалог' }) +
+          opt({ id: 'g3', k: 'task', icon: I.slash, t: 'Refresh токена', s: '…покрой гонку <mark>test</mark>ом… · на ревью', m: '14:05', dest: 'Refresh токена › диалог' })) +
+        grp('диалоги', 64, 3,
+          opt({ id: 'g4', k: '', icon: I.msg, t: '<b>Исполнитель:</b> добавил <mark>test</mark>_concurrent_refresh_waits, он падал до правки и проходит после', s: 'Refresh токена · 14:04', dest: 'Refresh токена › диалог › исполнитель, 14:04' }) +
+          opt({ id: 'g5', k: '', icon: I.msg, t: '<b>Ревьюер:</b> <mark>test</mark>_gitbus_merge флакует на macOS из-за порядка fsync, это не про эту ветку', s: 'Флаки test_gitbus_merge · 11:20', dest: 'Флаки test_gitbus_merge › вердикт ревью' }) +
+          opt({ id: 'g6', k: '', icon: I.msg, t: '<b>Ты:</b> прогони <mark>test</mark>ы целиком, не только auth', s: 'Refresh токена · 14:06', dest: 'Refresh токена › диалог › твоя реплика, 14:06' }) +
+          more('g7', 61, 'реплика', 'все 64 реплики с «test»')) +
+        grp('файлы из diff', 16, 3,
+          opt({ id: 'g8', k: '', icon: I.file, t: path('src/harness/sandbox/backends/wasm/runtime/lifecycle/', '<mark>test</mark>_wasm_runtime_teardown_after_panic.rs'), s: 'wasm-бэкенд песочницы', m: '<span class="add">+212</span><span class="del">−0</span>', dest: 'wasm-бэкенд › изменения › src/harness/sandbox/backends/wasm/runtime/lifecycle/test_wasm_runtime_teardown_after_panic.rs' }) +
+          opt({ id: 'g9', k: '', icon: I.file, t: path('tests/auth/', '<mark>test</mark>_refresh_race.py'), s: 'Refresh токена', m: '<span class="add">+6</span><span class="del">−0</span>', dest: 'Refresh токена › изменения › tests/auth/test_refresh_race.py' }) +
+          opt({ id: 'g10', k: '', icon: I.file, t: path('src/gitbus/', 'merge_<mark>test</mark>s.rs'), s: 'Флаки test_gitbus_merge', m: '<span class="add">+3</span><span class="del">−1</span>', dest: 'Флаки test_gitbus_merge › изменения › src/gitbus/merge_tests.rs' }) +
+          more('g11', 13, 'файлов', 'все 16 файлов с «test»')) +
+        grp('команды', 42, 5,
+          ['cargo <mark>test</mark> auth::refresh|Refresh токена · 2.4 с|0', 'cargo <mark>test</mark> gitbus::merge -- --test-threads=1|Флаки test_gitbus_merge · 31 с|1', 'python -m py<mark>test</mark> -q tests/auth|Refresh токена · 0.9 с|0', 'cargo <mark>test</mark> --workspace --all-features --no-fail-fast -- --include-ignored sandbox::wasm|wasm-бэкенд · 4 мин 12 с|101', 'npm run <mark>test</mark>:events|Логи песочницы · 3.1 с|0']
+            .map((c, i) => { const [t, s, x] = c.split('|'); return opt({ id: 'gc' + i, k: 'cmd', icon: '$', code: true, t, s, m: `<span class="exit${x !== '0' ? ' bad' : ''}">exit ${x}</span>`, dest: s.split(' · ')[0] + ' › терминал' }); }).join('') +
+          more('g12', 37, 'команд', 'все 42 команды с «test»')),
+    },
+  };
+
+  let opts = [];
+  let cur = -1;
+  function select(i) {
+    if (!opts.length) { document.getElementById('dest').innerHTML = ''; return; }
+    cur = (i + opts.length) % opts.length;
+    opts.forEach((o, j) => o.setAttribute('aria-selected', String(j === cur)));
+    const o = opts[cur];
+    document.getElementById('q').setAttribute('aria-activedescendant', o.id);
+    o.scrollIntoView({ block: 'nearest' });
+    document.getElementById('dest').innerHTML = `<span aria-hidden="true">→</span><span>откроется: <b>${o.dataset.dest}</b></span>`;
+  }
+  function renderPalette(id) {
+    const p = P[id];
+    const q = document.getElementById('q');
+    q.value = p.q;
+    document.getElementById('qspin').toggleAttribute('hidden', !p.spin);
+    const list = document.getElementById('plist');
+    list.innerHTML = p.html();
+    list.setAttribute('aria-busy', String(!!p.spin));
+    document.getElementById('plive').textContent = p.live;
+    opts = [...list.querySelectorAll('[role="option"]')];
+    const s = p.sel ? opts.findIndex((o) => o.id === p.sel) : 0;
+    list.scrollTop = 0;
+    select(s < 0 ? 0 : s);
+    if (!opts.length) q.removeAttribute('aria-activedescendant');
+    if (id === 'p-none') document.getElementById('dest').innerHTML = '<span>Esc закроет, ⌫ поправит запрос</span>';
+    requestAnimationFrame(() => q.focus({ preventScroll: true }));
+  }
+  function toast(t) {
+    document.querySelector('.toast')?.remove();
+    const el = document.createElement('div');
+    el.className = 'toast'; el.setAttribute('role', 'status'); el.textContent = t;
+    document.body.append(el);
+    setTimeout(() => el.remove(), 1800);
+  }
+
+  document.getElementById('q').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); select(cur + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); select(cur - 1); }
+    else if (e.key === 'Enter' && opts[cur]) { e.preventDefault(); toast('Открываем: ' + opts[cur].dataset.dest); mockGo('ws'); }
+  });
+  document.getElementById('plist').addEventListener('click', (e) => {
+    const o = e.target.closest('[role="option"]');
+    if (o) { select(opts.indexOf(o)); toast('Открываем: ' + o.dataset.dest); mockGo('ws'); }
+  });
+  document.getElementById('scrim').addEventListener('click', () => mockGo('ws'));
+  let lastFocus = null;
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); lastFocus = document.activeElement; mockGo(document.documentElement.dataset.state.startsWith('p-') ? 'ws' : 'p-empty'); }
+    else if (e.key === 'Escape' && document.documentElement.dataset.state.startsWith('p-')) { e.preventDefault(); mockGo('ws'); (lastFocus || document.getElementById('open-find')).focus(); }
+    else if (e.key === 'Tab' && document.documentElement.dataset.state.startsWith('p-')) {
+      // focus trap: input and the in-list buttons only
+      const f = [...document.getElementById('palette').querySelectorAll('input, button')];
+      const i = f.indexOf(document.activeElement);
+      e.preventDefault();
+      f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+    }
+  });
+
+  window.onMockState = (id) => {
+    const isP = id.startsWith('p-');
+    document.getElementById('scrim').toggleAttribute('hidden', !isP);
+    document.getElementById('palette').toggleAttribute('hidden', !isP);
+    document.getElementById('ws').toggleAttribute('inert', isP);
+    F = FILTERS[id] ? structuredClone(FILTERS[id]) : { open: false, status: [], role: [], period: 'all' };
+    renderSide();
+    if (isP) renderPalette(id);
+  };
+</script>
+<script src="kit.js"></script>
+</body>
+</html>

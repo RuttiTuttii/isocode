@@ -41,7 +41,7 @@
     bar.querySelector('[data-t="dark"]').setAttribute('aria-pressed', String(opts.dark));
     bar.querySelector('[data-t="still"]').setAttribute('aria-pressed', String(opts.still));
     document.querySelectorAll('[data-show]').forEach((el) => {
-      el.hidden = !el.dataset.show.split(' ').includes(opts.state);
+      el.toggleAttribute("hidden", !el.dataset.show.split(" ").includes(opts.state));
     });
     if (window.onMockState) window.onMockState(opts.state);
   }
@@ -54,6 +54,8 @@
   });
   window.addEventListener('hashchange', () => { read(); render(); });
   window.mockGo = (id) => { opts.state = id; write(); };
+  root.classList.add('boot');
   read();
   render();
+  setTimeout(() => root.classList.remove('boot'), 120);
 })();

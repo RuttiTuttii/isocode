@@ -5,7 +5,7 @@
   /* sign-in screen */
   --login-w: 980px;          /* the whole composition, two cards side by side */
   --quota-ring: 104px;       /* guest quota ring diameter */
-  --quota-ring-stroke: 7px;  /* ring track and fill width */
+  --quota-ring-stroke: 3.2;  /* ring track and fill width, in svg viewBox units (viewBox is 36) */
 
   /* search palette (cmd+k) */
   --palette-w: 680px;
