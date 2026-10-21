@@ -53,11 +53,13 @@
   );
 
   const recentItems = $derived.by(() => {
-    const refs = recent.length ? recent : latestRefs(corpus);
-    return refs.flatMap((ref) => {
+    // what was opened lately, topped up to three with the newest things when the history is short
+    const items: SearchItem[] = [];
+    for (const ref of [...recent, ...latestRefs(corpus)]) {
       const item = plainItem(corpus, ref);
-      return item ? [item] : [];
-    });
+      if (item && items.length < 3 && !items.some((i) => i.kind === item.kind && i.id === item.id)) items.push(item);
+    }
+    return items;
   });
 
   interface Row { key: string; item?: SearchItem; more?: { kind: GroupKind; rest: number; total: number } }
