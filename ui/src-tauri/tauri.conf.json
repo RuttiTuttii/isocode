@@ -36,6 +36,11 @@
     ],
     "resources": {
       "../../build/wasi-assets/": "wasi/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   }
 }
