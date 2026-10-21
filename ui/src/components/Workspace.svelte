@@ -25,6 +25,7 @@
   import { activeCount, emptyFilters, filterTasks, parseFilters, parseRecent, pushRecent, type Corpus, type Filters, type ItemRef, type SearchItem, type TaskEntry, type TaskStatus } from "../lib/search";
   import { corpusFromTurns, findBlock } from "../lib/searchCorpus";
   import { localSource, withDebug } from "../lib/searchSource";
+  import UpdateBar from "./UpdateBar.svelte";
 
   let turns = $state<Turn[]>([]);
   let mark = $state<MarkState>("idle");
@@ -551,6 +552,7 @@
       <Toggle label="без анимаций" checked={preferences.motion === "off"} onchange={(on) => preferences.setMotion(on ? "off" : "full")} />
       <a class="ds" href="#/login">гость и квота</a>
       <a class="ds" href="#/setup">настройка</a>
+      <UpdateBar />
       {#if import.meta.env.DEV}<a class="ds" href="#/design">дизайн-система</a>{/if}
     </div>
   </aside>
