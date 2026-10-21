@@ -62,6 +62,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+      # artifacts keep their bundle sub-folders (dmg/, nsis/), so pass the files, not dist/*
+      - run: gh release create "$GITHUB_REF_NAME" $(find dist -type f \( -name '*.exe' -o -name '*.dmg' \)) --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease
         env:
           GH_TOKEN: ${{ github.token }}
