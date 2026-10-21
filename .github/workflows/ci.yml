@@ -36,7 +36,7 @@ jobs:
             3.10
             3.11
       - run: python3.11 -m pip install -e . pytest
-      - run: python3.11 -m pytest -q tests/test_cloud.py tests/test_guest.py tests/test_fallback.py
+      - run: python3.11 -m pytest -q tests/test_cloud.py tests/test_guest.py tests/test_fallback.py tests/test_updates.py
       - name: gateway on the server python (3.10)
         run: |
           python3.10 -m pip install httpx==0.28.1
