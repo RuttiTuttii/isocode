@@ -270,3 +270,27 @@ def test_init_command_is_untouched(tmp_path, capsys):
     assert main(["init", "--root", str(repo), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["tables"] == 13
     assert ".harness/" in (repo / ".gitignore").read_text(encoding="utf-8")
+
+
+def test_new_project_inherits_the_model_chosen_on_first_run(home, capsys):
+    # first run has no project yet: provider and key go to the user's own folder, a new project is seeded from it
+    user = projects.user_root()
+    stdin_key = "sk-test-123\n"
+    import io
+
+    sys.stdin = io.StringIO(stdin_key)
+    try:
+        assert main(["provider", "add", "--root", str(user), "--name", "openai", "--base-url", "https://api.openai.com",
+                     "--protocol", "openai", "--model", "m1", "--key-stdin", "--json"]) == 0
+    finally:
+        sys.stdin = sys.__stdin__
+    capsys.readouterr()
+    project = projects.create("seeded", None, True)
+    from harness.config import load_config, read_secrets
+
+    config = load_config(Path(project["path"]) / "config.yaml")
+    assert [p.name for p in config.providers] == ["openai"] and config.providers[0].default_model == "m1"
+    assert config.providers[0].api_key == "sk-test-123"
+    assert read_secrets(Path(project["path"]))["OPENAI_API_KEY"] == "sk-test-123"
+    assert _git(Path(project["path"]), "status", "--porcelain") == ""
+    assert projects.list_projects()["user_root"] == str(user)

@@ -1,0 +1,150 @@
+/* first run (two steps), projects in the workspace. size tokens proposed by docs/design/settings-projects/proposed-tokens.css
+   plus the small shared kit those screens use (k-* classes, tokens only, no raw colors). tokens.css stays untouched. */
+
+:root {
+  /* first run: one centered column */
+  --setup-w: 720px;
+
+  /* modal dialog (new project) */
+  --dialog-w: 560px;
+  --dialog-top: 12vh;
+
+  /* project switcher popover in the sidebar */
+  --switcher-w: 340px;
+  --switcher-max-h: min(440px, 64vh);
+}
+
+/* ---- buttons ----------------------------------------------------------------------------------------------- */
+.k-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  height: var(--control-h); padding: 0 var(--space-4);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--surface-raised); color: var(--text);
+  font: 500 var(--fs-sm) / 1 var(--font-sans); white-space: nowrap; cursor: pointer; text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+.k-btn:hover:not(:disabled) { border-color: var(--text-faint); }
+.k-btn:focus-visible { box-shadow: var(--ring); }
+.k-btn:disabled { cursor: not-allowed; opacity: 0.55; }
+.k-btn[aria-busy="true"] { cursor: progress; }
+.k-primary { background: var(--text); border-color: var(--text); color: var(--text-inverse); }
+.k-primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-inverse); }
+.k-ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
+.k-ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border); }
+.k-lg { height: calc(var(--control-h) + var(--space-3)); padding: 0 var(--space-5); border-radius: var(--radius-md); font-size: var(--fs-md); }
+.k-sm { height: calc(var(--control-h) - var(--space-2)); padding: 0 var(--space-3); font-size: var(--fs-xs); }
+.k-btn .k-ico { width: 1em; height: 1em; }
+
+.k-link {
+  padding: 0; border: 0; background: none; cursor: pointer; font: inherit;
+  color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in oklab, var(--accent-text) 40%, transparent);
+}
+.k-link:hover { text-decoration-color: currentColor; }
+.k-link:focus-visible { box-shadow: var(--ring); }
+
+.k-kbd {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 1.5em; height: 1.5em; padding: 0 var(--space-1);
+  font: 500 var(--fs-2xs) / 1 var(--font-sans); color: var(--text-muted);
+  background: var(--surface); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: var(--radius-xs);
+}
+.k-kbds { display: inline-flex; gap: 2px; }
+.k-btn .k-kbd { background: transparent; color: inherit; border-color: currentColor; opacity: 0.6; }
+
+/* ---- icons and marks ----------------------------------------------------------------------------------------- */
+.k-ico { width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.k-spin { width: 1rem; height: 1rem; flex: none; animation: m-spin 0.9s linear infinite; }
+.k-spin circle { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 22 60; }
+:root[data-motion="off"] .k-spin { animation: none; }
+@media (prefers-reduced-motion: reduce) { .k-spin { animation: none; } }
+
+.k-tile {
+  width: 2.5rem; height: 2.5rem; flex: none; display: grid; place-items: center;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-1); color: var(--mark-accent);
+}
+.k-tile .k-ico { width: 55%; height: 55%; }
+.k-tile.ok { color: var(--mark-ok); }
+.k-tile.err { color: var(--mark-err); }
+.k-tile.warn { color: var(--mark-warn); }
+.k-tile.info { color: var(--mark-info); }
+.k-tile.quiet { box-shadow: none; }
+
+.k-mt {
+  width: 2rem; height: 2rem; flex: none; display: grid; place-items: center;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--mark-accent); box-shadow: var(--shadow-1);
+}
+.k-mt .k-ico { width: 1rem; height: 1rem; }
+.k-mt.warn { color: var(--mark-warn); box-shadow: none; }
+.k-mt.faint { color: var(--text-faint); box-shadow: none; background: var(--surface); }
+
+/* a path trimmed from the start: the folder name at the end matters most (the full path is in title) */
+.k-path { display: block; font: 400 var(--fs-xs) / 1.4 var(--font-mono); color: var(--text-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.k-path > bdi { direction: ltr; unicode-bidi: isolate; }
+
+/* ---- notices: icon + title + text, never color alone ----------------------------------------------------------- */
+.k-notice {
+  padding: var(--space-3) var(--space-4); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-3);
+  border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--radius-sm); background: var(--surface); font-size: var(--fs-sm);
+}
+.k-notice > .k-ico, .k-notice > .k-spin { margin-top: 3px; }
+.k-notice .n-title { font-weight: 600; }
+.k-notice .n-body { grid-column: 2; color: var(--text-muted); margin: 0; }
+.k-notice .n-act { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
+.k-notice code.core {
+  grid-column: 2; justify-self: start; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap;
+  font: 400 var(--fs-xs) / 1.45 var(--font-mono); padding: 2px var(--space-2); border-radius: var(--radius-xs); background: var(--surface-raised); color: var(--text);
+}
+.k-notice code { font: 400 0.92em var(--font-mono); color: var(--text); }
+.k-notice.ok { border-color: color-mix(in oklab, var(--success) 40%, transparent); border-left-color: var(--success); background: var(--success-soft); }
+.k-notice.ok > .k-ico { color: var(--success); }
+.k-notice.err { border-color: color-mix(in oklab, var(--danger) 40%, transparent); border-left-color: var(--danger); background: var(--danger-soft); }
+.k-notice.err > .k-ico { color: var(--danger); }
+.k-notice.warn { border-color: color-mix(in oklab, var(--warning) 40%, transparent); border-left-color: var(--warning); background: var(--warning-soft); }
+.k-notice.warn > .k-ico { color: var(--warning); }
+.k-notice.busy { border-left-color: var(--accent); }
+.k-notice.busy > .k-spin { color: var(--accent-strong); }
+
+/* ---- fields ----------------------------------------------------------------------------------------------------- */
+.k-field { display: grid; gap: var(--space-1); font-size: var(--fs-sm); min-width: 0; align-content: start; }
+.k-field > .lbl { font-weight: 500; }
+.k-field .hint { font-size: var(--fs-xs); color: var(--text-muted); }
+.k-input {
+  width: 100%; min-width: 0; height: var(--control-h); padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text); outline: none;
+  transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+.k-input:hover:not(:disabled) { border-color: var(--text-faint); }
+.k-input:focus-visible { border-color: var(--accent-strong); box-shadow: var(--ring); }
+.k-input::placeholder { color: var(--text-faint); }
+.k-input:disabled { background: var(--surface-sunken); color: var(--text-muted); }
+.k-input.mono { font: 400 var(--fs-sm) / 1 var(--font-mono); }
+.k-input[aria-invalid="true"] { border-color: var(--danger); }
+.k-field .err-line { display: flex; gap: var(--space-1); align-items: flex-start; font-size: var(--fs-xs); color: var(--danger); }
+.k-field .err-line .k-ico { width: 0.875rem; height: 0.875rem; margin-top: 2px; }
+
+.k-check { display: flex; gap: var(--space-3); align-items: flex-start; font-size: var(--fs-sm); cursor: pointer; }
+.k-check input { appearance: none; margin: 3px 0 0; flex: none; width: 1rem; height: 1rem; border: 1px solid var(--border-strong); border-radius: var(--radius-xs); background: var(--surface-raised); display: grid; place-items: center; cursor: pointer; }
+.k-check input:checked { background: var(--text); border-color: var(--text); }
+.k-check input:checked::after { content: ""; width: 0.55rem; height: 0.3rem; border: 2px solid var(--text-inverse); border-top: 0; border-right: 0; transform: translateY(-1px) rotate(-45deg); }
+.k-check input:disabled { opacity: 0.55; cursor: not-allowed; }
+.k-check input:focus-visible { box-shadow: var(--ring); }
+.k-check small { display: block; color: var(--text-muted); font-size: var(--fs-xs); }
+
+/* ---- progress ----------------------------------------------------------------------------------------------------- */
+.k-progress { position: relative; height: 6px; border-radius: var(--radius-pill); background: var(--surface-sunken); overflow: hidden; }
+.k-progress i { position: absolute; inset: 0; border-radius: inherit; background: var(--accent-strong); transform-origin: left center; transform: scaleX(var(--v, 0)); transition: transform var(--dur-slow) var(--ease-out); }
+.k-progress.indet i { width: 35%; animation: k-indet 1.4s var(--ease-in-out) infinite; transform: none; }
+@keyframes k-indet { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+/* an endless bar is decoration: reduced and off show a still, half-faded full bar instead */
+:root[data-motion="off"] .k-progress.indet i { animation: none; width: 100%; opacity: 0.4; }
+@media (prefers-reduced-motion: reduce) { .k-progress.indet i { animation: none; width: 100%; opacity: 0.4; } }
+
+/* ---- inline status: icon + word ----------------------------------------------------------------------------------- */
+.k-stat { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-xs); font-weight: 500; white-space: nowrap; }
+.k-stat .k-ico { width: 0.875rem; height: 0.875rem; }
+.k-stat.ok { color: var(--success); }
+.k-stat.warn { color: var(--warning); }
+.k-stat.err { color: var(--danger); }
+.k-stat.muted { color: var(--text-muted); }
+
+.k-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

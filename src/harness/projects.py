@@ -91,6 +91,7 @@ def suggest(name: str) -> dict:
         "path": str(projects_dir() / folder),
         "projects_dir": str(projects_dir()),
         "home": str(Path.home()),
+        "user_root": str(user_root()),
     }
 
 
@@ -349,6 +350,40 @@ def _exclude_harness_files(folder: Path) -> None:
         pass
 
 
+def user_root() -> Path:
+    # the model and the guest token are chosen once, on first run, before any project exists: they live here
+    return gitprovision.harness_home()
+
+
+def _seed_from_user_config(config_path: Path, folder: Path) -> None:
+    """A new project starts with the providers (and their keys) the person set up on first run."""
+    import yaml
+
+    from harness.config import read_secrets, write_secret
+
+    home = user_root()
+    source = home / "config.yaml"
+    if not source.is_file() or home.resolve() == folder.resolve():
+        return
+    try:
+        user = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return
+    providers = [p for p in user.get("providers", []) if isinstance(p, dict)] if isinstance(user, dict) else []
+    if not providers:
+        return
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    data["providers"] = providers
+    if isinstance(user.get("cloud"), dict):
+        data["cloud"] = user["cloud"]
+    config_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    secrets = read_secrets(home)
+    for provider in providers:
+        match = re.fullmatch(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}", str(provider.get("api_key", "")))
+        if match and match.group(1) in secrets:
+            write_secret(folder, match.group(1), secrets[match.group(1)])
+
+
 def bootstrap(folder: Path) -> dict:
     """config.yaml and the local database, the same files `harness init` writes, without touching .gitignore."""
     from harness.cli import _find_example_config, write_default_config
@@ -363,6 +398,7 @@ def bootstrap(folder: Path) -> dict:
                 shutil.copyfile(example, config_path)
             else:
                 write_default_config(config_path)
+            _seed_from_user_config(config_path, folder)
         config = load_config(config_path)
     except Exception as exc:  # a foreign or broken config.yaml: say so instead of failing somewhere deeper
         if isinstance(exc, OSError):
@@ -412,7 +448,7 @@ def list_projects() -> dict:
     entries, warning = _read_registry()
     entries.sort(key=lambda e: e.get("last_opened_at", ""), reverse=True)
     items = [_project_view(e) for e in entries]
-    data = {"projects": items, "last_id": items[0]["id"] if items else "", "projects_dir": str(projects_dir()), "home": str(Path.home()), "git_found": _git_exe() is not None}
+    data = {"projects": items, "last_id": items[0]["id"] if items else "", "projects_dir": str(projects_dir()), "home": str(Path.home()), "user_root": str(user_root()), "git_found": _git_exe() is not None}
     if warning:
         data["warning"] = warning
     return data
