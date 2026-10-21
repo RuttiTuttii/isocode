@@ -83,6 +83,22 @@ export function guestReason(report: PreflightReport | null): string {
   return row.status === "ok" ? "" : row.detail + (row.hint ? `. ${row.hint}` : "");
 }
 
+// whether the provider step should connect the guest by itself on the very first pass of the wizard.
+// every "no" is a person's or an earlier run's decision that must stand: a provider already saved, a finished setup,
+// a deep link (#/setup?step=provider), a card the user picked, an attempt already made in this wizard session
+export interface AutoGuestContext {
+  available: boolean;
+  savedProvider?: string;
+  done?: boolean;
+  direct: boolean;
+  userPicked: boolean;
+  attempted: boolean;
+}
+
+export function shouldAutoGuest(c: AutoGuestContext): boolean {
+  return c.available && !c.savedProvider && !c.done && !c.direct && !c.userPicked && !c.attempted;
+}
+
 // ---- providers ------------------------------------------------------------------------------------------
 
 export interface ProviderPreset {

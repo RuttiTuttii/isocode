@@ -8,7 +8,7 @@
   import { isFailure, type FailureEnvelope } from "../lib/types";
   import {
     activeSandbox, attentionChecks, blockingChecks, checkById, formatBytes, guestAvailable, guestReason, loadSetup,
-    providerIdFor, providerPresets, rowState, saveSetup, steps, type PreflightReport, type StepId,
+    providerIdFor, providerPresets, rowState, saveSetup, shouldAutoGuest, steps, type PreflightReport, type StepId,
   } from "../lib/setup";
   import type { MarkState } from "../lib/marks";
   import AgentMark from "./ui/AgentMark.svelte";
@@ -46,6 +46,12 @@
   let busy = $state(false);
   let error = $state("");
   let note = $state("");
+  // the guest connects by itself once per wizard session when the service answers (see shouldAutoGuest);
+  // `auto` is true while that attempt is on screen, `guestRun` lets a cancel outlive the call that is still in flight
+  let auto = $state(false);
+  let autoTried = false;
+  let userPicked = false;
+  let guestRun = 0;
   // the two preflight reports: this computer (step "system") and the project on it (step "environment")
   let system = $state<PreflightReport | null>(null);
   let project = $state<PreflightReport | null>(null);
@@ -81,6 +87,27 @@
     if (error === URL_INVALID || error === KEY_MISSING || error.startsWith(GUEST_OFF)) error = "";
   }
 
+  // a card the person clicked: from now on the wizard never decides for them
+  function pick(id: string) {
+    userPicked = true;
+    choose(id);
+  }
+
+  function cancelAuto() {
+    if (!auto) return;
+    guestRun++;
+    auto = false;
+    busy = false;
+    error = "";
+  }
+
+  function onkey(e: KeyboardEvent) {
+    if (auto && e.key === "Escape") {
+      e.preventDefault();
+      cancelAuto();
+    }
+  }
+
   function go(to: StepId) {
     dir = steps.findIndex((s) => s.id === to) >= index ? 1 : -1;
     error = "";
@@ -90,6 +117,12 @@
     if (to === "system") void checkSystem();
     // a remembered guest choice only stands while the service answers
     if (to === "provider" && preset.kind === "guest" && !guestOk) choose(providerPresets[0]!.id);
+    if (to === "provider" && shouldAutoGuest({ available: guestOk, savedProvider: saved.provider, done: saved.done, direct, userPicked, attempted: autoTried })) {
+      autoTried = true;
+      choose("guest");
+      auto = true;
+      void saveProvider();
+    }
     if (to === "environment") void checkEnvironment();
     if (to === "sandbox" && activeSandbox(project ?? system) !== "wasi") void checkImage();
   }
@@ -147,12 +180,16 @@
         error = `${GUEST_OFF}: ${guestReason(system) || "сервис не сообщил адрес"}`;
         return;
       }
+      const run = ++guestRun;
       busy = true;
       error = "";
       // the guest door has no key and no address to type: the core registers the device and keeps the token itself,
       // the service address comes from the system check. a spent quota still counts as connected, #/login shows it
       const result = await runGuestLogin(rootPath, { url: guestUrl });
+      // cancelled while the call was in flight: the person already went another way
+      if (run !== guestRun) return;
       busy = false;
+      auto = false;
       if (!result.ok) error = `не удалось подключить гостевой режим: ${result.error}`;
       else go("environment");
       return;
@@ -256,7 +293,9 @@
     sandbox: "Проверяю образ песочницы",
   };
   const announce = $derived(
-    busy
+    auto
+      ? "Подключаем гостя… Чтобы выбрать другой способ, нажмите Escape."
+      : busy
       ? `${pulling ? "Загружаю образ" : (busyText[step] ?? "Работаю")}…`
       : report && !critical
         ? `Шаг: ${steps[index]?.title ?? ""}. ${allGood ? "Всё в порядке." : `Предупреждений: ${warnings.length}.`}`
@@ -311,6 +350,8 @@
     {/each}
   {/if}
 {/snippet}
+
+<svelte:window onkeydown={onkey} />
 
 <div class="setup">
   <StepRail {index} {mark} {reentry} />
@@ -392,7 +433,7 @@
                   {@const locked = p.kind === "guest" && !guestOk}
                   <div class="card" class:on class:locked>
                     <label class="head m-press">
-                      <input type="radio" name="preset" value={p.id} checked={on} disabled={locked} onchange={() => choose(p.id)} aria-describedby={locked ? `note-${p.id} reason-${p.id}` : `note-${p.id}`} data-autofocus={on ? "" : undefined} />
+                      <input type="radio" name="preset" value={p.id} checked={on} disabled={locked} onchange={() => pick(p.id)} aria-describedby={locked ? `note-${p.id} reason-${p.id}` : `note-${p.id}`} data-autofocus={on ? "" : undefined} />
                       <span class="pick" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
                       <span class="txt">
                         <b>{p.label}</b>
@@ -415,6 +456,7 @@
                       </p>
                     {:else if on && p.kind === "guest"}
                       <div class="fields m-rise">
+                        {#if auto}<p class="hint auto"><AgentMark state="calling" size={14} label="подключаем" /> Подключаем гостя…</p>{/if}
                         <p class="hint">Ни адреса, ни ключа: подключу сервис IsoCode{#if guestUrl} <code>{guestUrl}</code>{/if}. Квоту можно увеличить, войдя в аккаунт позже.</p>
                       </div>
                     {:else if on}
@@ -475,6 +517,7 @@
               <datalist id="models">{#each preset.models as m (m)}<option value={m}></option>{/each}</datalist>
               <div class="actions in" style="--i:4">
                 <button class="ghost m-press" type="button" disabled={busy} onclick={back}>Назад</button>
+                {#if auto}<button class="ghost m-press" type="button" data-autofocus onclick={cancelAuto}>Выбрать другой способ</button>{/if}
                 <button class="primary m-press end" type="submit" disabled={busy} aria-busy={busy}>
                   {#if busy}<span class="spin" aria-hidden="true"><AgentMark state="calling" size={16} /></span>{/if}
                   {busy ? (preset.kind === "guest" ? "Подключаю…" : "Сохраняю…") : preset.kind === "guest" ? "Продолжить как гость" : "Сохранить"}
@@ -684,6 +727,7 @@
   .summary dd { margin: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 
   .hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.5; }
+  .hint.auto { display: flex; align-items: center; gap: 8px; color: var(--text); }
 
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
   .end { margin-left: auto; }
