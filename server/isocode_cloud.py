@@ -74,6 +74,10 @@ class Settings:
     global_daily: int = 3_000_000       # all guests together per day, protects the upstream balance
     signups_per_ip_day: int = 30        # new devices per ip per day
     trust_proxy: bool = False           # read the client ip from x-forwarded-for (behind nginx only)
+    admin_token: str = ""               # lets the release workflow upload updates; empty switches uploads off
+    updates_dir: str = ""               # default: "updates" next to the database
+    public_url: str = ""                # https://host/isocode/api, used to build download links for the updater
+    max_update_mb: int = 300
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -94,10 +98,36 @@ class Settings:
             global_daily=int(env("ISOCODE_GLOBAL_DAILY", cls.global_daily)),
             signups_per_ip_day=int(env("ISOCODE_SIGNUPS_PER_IP_DAY", cls.signups_per_ip_day)),
             trust_proxy=env("ISOCODE_TRUST_PROXY", "0") == "1",
+            admin_token=env("ISOCODE_ADMIN_TOKEN", ""),
+            updates_dir=env("ISOCODE_UPDATES_DIR", ""),
+            public_url=env("ISOCODE_PUBLIC_URL", "").rstrip("/"),
         )
 
 
 DEVICE_ID = re.compile(r"[A-Za-z0-9-]{16,64}")
+FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+PLATFORM = re.compile(r"(windows|darwin|linux)-(x86_64|aarch64|i686|armv7)")
+
+
+def parse_version(text: str) -> tuple[tuple[int, int, int], tuple]:
+    # semver with prerelease: 0.1.4-alpha < 0.1.4 ; numeric identifiers compare as numbers, the rest as text
+    core, _, pre = text.strip().lstrip("v").partition("+")[0].partition("-")
+    nums = [int(x) for x in core.split(".")[:3]]
+    nums += [0] * (3 - len(nums))
+    ids = tuple((0, int(i)) if i.isdigit() else (1, i) for i in pre.split(".")) if pre else ()
+    return (nums[0], nums[1], nums[2]), ids
+
+
+def is_newer(candidate: str, current: str) -> bool:
+    try:
+        (c_core, c_pre), (u_core, u_pre) = parse_version(candidate), parse_version(current)
+    except ValueError:
+        return False
+    if c_core != u_core:
+        return c_core > u_core
+    if bool(c_pre) != bool(u_pre):
+        return not c_pre          # a release is newer than its own prerelease
+    return c_pre > u_pre
 
 
 def _today() -> str:
@@ -249,6 +279,8 @@ class Gateway:
         self.settings = settings
         self.store = store
         self.slots = threading.BoundedSemaphore(settings.concurrency)
+        base = settings.updates_dir or os.path.join(os.path.dirname(os.path.abspath(settings.db_path)), "updates")
+        self.updates = base
 
     def resolve_model(self, requested: str) -> str | None:
         allowed = self.settings.models
@@ -325,12 +357,127 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             elif self.path == "/v1/models":
                 names = gw.settings.models or ("default",)
                 self._send(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in names]})
+            elif self.path.startswith("/v1/updates/files/"):
+                self._serve_update_file(self.path[len("/v1/updates/files/"):])
+            elif self.path.startswith("/v1/updates/"):
+                self._update_check(self.path[len("/v1/updates/"):])
             elif self.path == "/v1/quota":
                 row = self._auth()
                 if row:
                     self._send(200, self._quota_view(row))
             else:
                 self._error(404, "not_found", "unknown path")
+
+        def do_PUT(self) -> None:
+            if self.path.startswith("/v1/admin/updates/files/"):
+                self._admin_put_file(self.path[len("/v1/admin/updates/files/"):])
+            elif self.path == "/v1/admin/updates/manifest":
+                self._admin_put_manifest()
+            else:
+                self._error(404, "not_found", "unknown path")
+
+        # ---- auto-update: the app asks, the release workflow uploads ----
+        def _manifest(self) -> dict | None:
+            try:
+                with open(os.path.join(gw.updates, "manifest.json"), encoding="utf-8") as fh:
+                    data = json.load(fh)
+                return data if isinstance(data, dict) else None
+            except (OSError, ValueError):
+                return None
+
+        def _update_check(self, rest: str) -> None:
+            # /v1/updates/<target>/<arch>/<current_version>; tauri wants 204 for "up to date", 200 + json for "newer exists"
+            parts = rest.split("/")
+            if len(parts) != 3:
+                return self._error(404, "not_found", "expected /v1/updates/<target>/<arch>/<version>")
+            platform = f"{parts[0]}-{parts[1]}"
+            manifest = self._manifest()
+            table = (manifest or {}).get("platforms")
+            entry = table.get(platform) if isinstance(table, dict) and PLATFORM.fullmatch(platform) else None
+            if not manifest or not entry or not is_newer(str(manifest.get("version", "")), parts[2]):
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            base = gw.settings.public_url or f"http://{self.headers.get('Host', '')}"
+            self._send(200, {
+                "version": manifest["version"], "notes": manifest.get("notes", ""), "pub_date": manifest.get("pub_date", ""),
+                "url": f"{base}/v1/updates/files/{entry['file']}", "signature": entry["signature"],
+            })
+
+        def _serve_update_file(self, name: str) -> None:
+            path = os.path.join(gw.updates, "files", name)
+            if not FILE_NAME.fullmatch(name) or not os.path.isfile(path):
+                return self._error(404, "not_found", "no such update file")
+            size = os.path.getsize(path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            with open(path, "rb") as fh:
+                while chunk := fh.read(1 << 20):
+                    self.wfile.write(chunk)
+
+        def _admin_ok(self) -> bool:
+            token = gw.settings.admin_token
+            header = self.headers.get("Authorization", "")
+            given = header[7:].strip() if header.lower().startswith("bearer ") else ""
+            if not token or not hmac.compare_digest(given.encode(), token.encode()):
+                self._error(403, "forbidden", "admin token missing or wrong")
+                return False
+            return True
+
+        def _admin_put_file(self, name: str) -> None:
+            if not self._admin_ok():
+                return
+            if not FILE_NAME.fullmatch(name):
+                return self._error(400, "bad_request", "bad file name")
+            try:
+                size = int(self.headers.get("Content-Length", "-1"))
+            except ValueError:
+                size = -1
+            if size <= 0 or size > gw.settings.max_update_mb * 1_048_576:
+                return self._error(413, "too_large", f"Content-Length must be 1..{gw.settings.max_update_mb} MB")
+            folder = os.path.join(gw.updates, "files")
+            os.makedirs(folder, exist_ok=True)
+            tmp = os.path.join(folder, f".{name}.part")
+            left = size
+            with open(tmp, "wb") as fh:
+                while left > 0:
+                    chunk = self.rfile.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    left -= len(chunk)
+            if left:
+                os.remove(tmp)
+                return self._error(400, "bad_request", "body shorter than Content-Length")
+            os.replace(tmp, os.path.join(folder, name))   # atomic: a download never sees half a file
+            log("update_file", name=name, bytes=size)
+            self._send(200, {"ok": True, "file": name, "bytes": size})
+
+        def _admin_put_manifest(self) -> None:
+            if not self._admin_ok():
+                return
+            body = self._body()
+            if body is None:
+                return
+            platforms = body.get("platforms")
+            ok = isinstance(body.get("version"), str) and isinstance(platforms, dict) and platforms and all(
+                PLATFORM.fullmatch(k) and isinstance(v, dict) and FILE_NAME.fullmatch(str(v.get("file", "")))
+                and isinstance(v.get("signature"), str) and v["signature"]
+                and os.path.isfile(os.path.join(gw.updates, "files", v["file"]))   # manifest goes last: files must exist
+                for k, v in platforms.items()
+            )
+            if not ok:
+                return self._error(400, "bad_manifest", "need version, platforms{<os>-<arch>:{file,signature}} with uploaded files")
+            os.makedirs(gw.updates, exist_ok=True)
+            tmp = os.path.join(gw.updates, ".manifest.part")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(body, fh, ensure_ascii=False)
+            os.replace(tmp, os.path.join(gw.updates, "manifest.json"))
+            log("update_manifest", version=body["version"], platforms=sorted(platforms))
+            self._send(200, {"ok": True, "version": body["version"]})
 
         def do_POST(self) -> None:
             if self.path == "/v1/chat/completions":
