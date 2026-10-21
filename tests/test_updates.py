@@ -103,3 +103,21 @@ def test_manifest_must_point_at_uploaded_files_and_valid_names(gw):
 def test_upload_size_limit(gw):
     assert httpx.put(f"{gw}/v1/admin/updates/files/big.exe", content=b"x" * (2 * 1_048_576), headers=ADMIN).status_code == 413
     assert httpx.put(f"{gw}/v1/admin/updates/files/empty.exe", content=b"", headers=ADMIN).status_code == 413
+
+
+def test_assets_are_published_and_resolved_with_their_checksum(gw):
+    payload = b"zipbytes" * 10
+    sha = __import__("hashlib").sha256(payload).hexdigest()
+    entry = {"version": "2.56.0.2", "file": "MinGit-2.56.0.2-64-bit.zip", "sha256": sha, "size": len(payload)}
+    assert httpx.get(f"{gw}/v1/assets/git/windows-x86_64").status_code == 404
+    assert httpx.put(f"{gw}/v1/admin/assets/files/{entry['file']}", content=payload).status_code == 403
+    assert httpx.put(f"{gw}/v1/admin/assets/files/{entry['file']}", content=payload, headers=ADMIN).status_code == 200
+    bad = {"git": {"windows-x86_64": {**entry, "sha256": "zz"}}}
+    assert httpx.put(f"{gw}/v1/admin/assets/manifest", json=bad, headers=ADMIN).status_code == 400
+    assert httpx.put(f"{gw}/v1/admin/assets/manifest", json={"git": {"windows-x86_64": entry}}, headers=ADMIN).status_code == 200
+    info = httpx.get(f"{gw}/v1/assets/git/windows-x86_64").json()
+    assert info["sha256"] == sha and info["version"] == "2.56.0.2"
+    assert info["url"] == "https://example.test/isocode/api/v1/assets/files/MinGit-2.56.0.2-64-bit.zip"
+    assert httpx.get(f"{gw}/v1/assets/files/{entry['file']}").content == payload
+    assert httpx.get(f"{gw}/v1/assets/git/linux-x86_64").status_code == 404
+    assert httpx.get(f"{gw}/v1/assets/files/..%2Fmanifest.json").status_code == 404

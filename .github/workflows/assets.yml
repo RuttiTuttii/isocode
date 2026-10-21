@@ -1,0 +1,44 @@
+name: assets
+# puts downloadable tools for the app on the gateway (portable git for windows machines that have none, no admin needed).
+# push a tag like assets-v1, or bump scripts/mingit.json and tag again. the app fetches them from our host, not from github.
+on:
+  push:
+    tags: ["assets-v*"]
+
+jobs:
+  git:
+    runs-on: ubuntu-latest
+    env:
+      API: https://moscow.fragmentzal.store/isocode/api
+      ADMIN: ${{ secrets.ISOCODE_ADMIN_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch the pinned MinGit from git-for-windows and check its checksum
+        run: |
+          set -euo pipefail
+          tag=$(jq -r .tag scripts/mingit.json); file=$(jq -r .file scripts/mingit.json)
+          gh release download "$tag" --repo git-for-windows/git --pattern "$file" --dir dl
+          got=$(sha256sum "dl/$file" | cut -d' ' -f1)
+          want=$(jq -r .sha256 scripts/mingit.json)
+          [ "$got" = "$want" ] || { echo "checksum mismatch: got $got, pinned $want"; exit 1; }
+          [ "$(stat -c %s "dl/$file")" = "$(jq -r .size scripts/mingit.json)" ] || { echo "size differs from the pinned one"; exit 1; }
+          echo "pinned MinGit verified"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: upload to the gateway, file first and manifest last
+        run: |
+          set -euo pipefail
+          file=$(jq -r .file scripts/mingit.json)
+          curl -fsS --retry 3 --retry-delay 5 --max-time 900 -X PUT -H "Authorization: Bearer $ADMIN" \
+            --data-binary "@dl/$file" "$API/v1/admin/assets/files/$file"; echo
+          jq '{(.tool): {(.platform): {version, file, sha256, size}}}' scripts/mingit.json > manifest.json
+          curl -fsS -X PUT -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+            --data-binary @manifest.json "$API/v1/admin/assets/manifest"; echo
+      - name: verify what the app will download
+        run: |
+          set -euo pipefail
+          info=$(curl -fsS "$API/v1/assets/git/windows-x86_64")
+          echo "$info"
+          curl -fsS "$(echo "$info" | jq -r .url)" -o served.zip
+          [ "$(sha256sum served.zip | cut -d' ' -f1)" = "$(echo "$info" | jq -r .sha256)" ] || { echo "served file differs"; exit 1; }
+          echo "git is live on the gateway"

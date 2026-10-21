@@ -281,6 +281,7 @@ class Gateway:
         self.slots = threading.BoundedSemaphore(settings.concurrency)
         base = settings.updates_dir or os.path.join(os.path.dirname(os.path.abspath(settings.db_path)), "updates")
         self.updates = base
+        self.assets = os.path.join(os.path.dirname(base), "assets")   # static downloads for the app, e.g. portable git
 
     def resolve_model(self, requested: str) -> str | None:
         allowed = self.settings.models
@@ -357,6 +358,10 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             elif self.path == "/v1/models":
                 names = gw.settings.models or ("default",)
                 self._send(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in names]})
+            elif self.path.startswith("/v1/assets/files/"):
+                self._serve_update_file(self.path[len("/v1/assets/files/"):], gw.assets)
+            elif self.path.startswith("/v1/assets/"):
+                self._asset_info(self.path[len("/v1/assets/"):])
             elif self.path.startswith("/v1/updates/files/"):
                 self._serve_update_file(self.path[len("/v1/updates/files/"):])
             elif self.path.startswith("/v1/updates/"):
@@ -369,7 +374,11 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 self._error(404, "not_found", "unknown path")
 
         def do_PUT(self) -> None:
-            if self.path.startswith("/v1/admin/updates/files/"):
+            if self.path.startswith("/v1/admin/assets/files/"):
+                self._admin_put_file(self.path[len("/v1/admin/assets/files/"):], gw.assets)
+            elif self.path == "/v1/admin/assets/manifest":
+                self._admin_put_assets_manifest()
+            elif self.path.startswith("/v1/admin/updates/files/"):
                 self._admin_put_file(self.path[len("/v1/admin/updates/files/"):])
             elif self.path == "/v1/admin/updates/manifest":
                 self._admin_put_manifest()
@@ -405,8 +414,8 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 "url": f"{base}/v1/updates/files/{entry['file']}", "signature": entry["signature"],
             })
 
-        def _serve_update_file(self, name: str) -> None:
-            path = os.path.join(gw.updates, "files", name)
+        def _serve_update_file(self, name: str, base: str | None = None) -> None:
+            path = os.path.join(base or gw.updates, "files", name)
             if not FILE_NAME.fullmatch(name) or not os.path.isfile(path):
                 return self._error(404, "not_found", "no such update file")
             size = os.path.getsize(path)
@@ -427,7 +436,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 return False
             return True
 
-        def _admin_put_file(self, name: str) -> None:
+        def _admin_put_file(self, name: str, base: str | None = None) -> None:
             if not self._admin_ok():
                 return
             if not FILE_NAME.fullmatch(name):
@@ -438,7 +447,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 size = -1
             if size <= 0 or size > gw.settings.max_update_mb * 1_048_576:
                 return self._error(413, "too_large", f"Content-Length must be 1..{gw.settings.max_update_mb} MB")
-            folder = os.path.join(gw.updates, "files")
+            folder = os.path.join(base or gw.updates, "files")
             os.makedirs(folder, exist_ok=True)
             tmp = os.path.join(folder, f".{name}.part")
             left = size
@@ -455,6 +464,43 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             os.replace(tmp, os.path.join(folder, name))   # atomic: a download never sees half a file
             log("update_file", name=name, bytes=size)
             self._send(200, {"ok": True, "file": name, "bytes": size})
+
+        def _asset_info(self, rest: str) -> None:
+            # /v1/assets/<tool>/<platform> -> where to download it, with the sha256 the client must verify
+            parts = rest.split("/")
+            try:
+                with open(os.path.join(gw.assets, "manifest.json"), encoding="utf-8") as fh:
+                    table = json.load(fh)
+                entry = table[parts[0]][parts[1]] if len(parts) == 2 else None
+                base = gw.settings.public_url or f"http://{self.headers.get('Host', '')}"
+                self._send(200, {"version": entry["version"], "sha256": entry["sha256"], "size": entry["size"],
+                                 "url": f"{base}/v1/assets/files/{entry['file']}"})
+            except (OSError, ValueError, KeyError, TypeError):
+                self._error(404, "not_found", "no such asset")
+
+        def _admin_put_assets_manifest(self) -> None:
+            if not self._admin_ok():
+                return
+            body = self._body()
+            if body is None:
+                return
+            ok = bool(body) and all(
+                isinstance(tool, dict) and tool and all(
+                    PLATFORM.fullmatch(plat) and isinstance(e, dict) and FILE_NAME.fullmatch(str(e.get("file", "")))
+                    and isinstance(e.get("version"), str) and re.fullmatch(r"[0-9a-f]{64}", str(e.get("sha256", "")))
+                    and isinstance(e.get("size"), int) and os.path.isfile(os.path.join(gw.assets, "files", e["file"]))
+                    for plat, e in tool.items())
+                for tool in body.values()
+            )
+            if not ok:
+                return self._error(400, "bad_manifest", "need {tool:{<os>-<arch>:{version,file,sha256,size}}} with uploaded files")
+            os.makedirs(gw.assets, exist_ok=True)
+            tmp = os.path.join(gw.assets, ".manifest.part")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(body, fh)
+            os.replace(tmp, os.path.join(gw.assets, "manifest.json"))
+            log("assets_manifest", tools=sorted(body))
+            self._send(200, {"ok": True})
 
         def _admin_put_manifest(self) -> None:
             if not self._admin_ok():

@@ -1,0 +1,9 @@
+{
+  "tool": "git",
+  "platform": "windows-x86_64",
+  "version": "2.56.0.2",
+  "tag": "v2.56.0.windows.2",
+  "file": "MinGit-2.56.0.2-64-bit.zip",
+  "sha256": "da35e72aa21c005a5a0d298cfbae110bc1609a815730ea0dde84b01a1b3cd3be",
+  "size": 39806486
+}
