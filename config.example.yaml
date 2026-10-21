@@ -50,6 +50,10 @@ sandbox:
   network: "none"
   worktrees_dir: ".harness/worktrees"
 
+# the IsoCode service: guest mode (free quota, no key) and later accounts. empty = guest mode is off
+cloud:
+  url: "https://moscow.fragmentzal.store/isocode/api"
+
 # sidecar analyzers, empty command means builtin only (graceful fallback)
 mcp:
   graphify_command: []
