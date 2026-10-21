@@ -121,3 +121,52 @@ def test_assets_are_published_and_resolved_with_their_checksum(gw):
     assert httpx.get(f"{gw}/v1/assets/files/{entry['file']}").content == payload
     assert httpx.get(f"{gw}/v1/assets/git/linux-x86_64").status_code == 404
     assert httpx.get(f"{gw}/v1/assets/files/..%2Fmanifest.json").status_code == 404
+
+
+def test_fetch_is_limited_to_the_allowed_source_and_checks_the_pin(gw):
+    base = {"file": "x.zip", "sha256": "0" * 64, "size": 10}
+    for url in ("https://evil.example/x.zip", "http://github.com/git-for-windows/git/releases/download/x",
+                "https://github.com/other/repo/releases/download/x", "file:///etc/passwd"):
+        assert httpx.post(f"{gw}/v1/admin/assets/fetch", json={**base, "url": url}, headers=ADMIN).status_code == 400
+    ok_url = "https://github.com/git-for-windows/git/releases/download/v1/x.zip"
+    assert httpx.post(f"{gw}/v1/admin/assets/fetch", json={**base, "url": ok_url}).status_code == 403   # no token
+    assert httpx.post(f"{gw}/v1/admin/assets/fetch", json={**base, "url": ok_url, "size": 10**12}, headers=ADMIN).status_code == 400
+
+
+def test_head_reports_the_size_of_a_published_file(gw):
+    publish(gw, b"12345")
+    name = MANIFEST["platforms"]["windows-x86_64"]["file"]
+    head = httpx.head(f"{gw}/v1/updates/files/{name}")
+    assert head.status_code == 200 and head.headers["content-length"] == "5" and head.content == b""
+    assert httpx.head(f"{gw}/v1/updates/files/missing.exe").status_code == 404
+
+
+class _FakeStream:
+    def __init__(self, data: bytes, status: int = 200):
+        self.data, self.status_code = data, status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_bytes(self, n):
+        yield self.data
+
+
+def test_fetch_stores_a_verified_file_and_rejects_a_wrong_one(gw, monkeypatch):
+    import hashlib
+    payload = b"mingit" * 100
+    url = "https://github.com/git-for-windows/git/releases/download/v1/MinGit-x.zip"
+    pin = {"url": url, "file": "MinGit-x.zip", "sha256": hashlib.sha256(payload).hexdigest(), "size": len(payload)}
+    monkeypatch.setattr(cloud.httpx, "stream", lambda *a, **k: _FakeStream(payload))
+    done = httpx.post(f"{gw}/v1/admin/assets/fetch", json=pin, headers=ADMIN)
+    assert done.status_code == 200 and done.json()["bytes"] == len(payload)
+    assert httpx.get(f"{gw}/v1/assets/files/MinGit-x.zip").content == payload
+    monkeypatch.setattr(cloud.httpx, "stream", lambda *a, **k: _FakeStream(payload[:-1] + b"X"))
+    bad = httpx.post(f"{gw}/v1/admin/assets/fetch", json={**pin, "file": "other.zip"}, headers=ADMIN)
+    assert bad.status_code == 502 and "mismatch" in bad.text
+    assert httpx.get(f"{gw}/v1/assets/files/other.zip").status_code == 404            # nothing half-published
+    monkeypatch.setattr(cloud.httpx, "stream", lambda *a, **k: _FakeStream(payload, status=404))
+    assert httpx.post(f"{gw}/v1/admin/assets/fetch", json={**pin, "file": "third.zip"}, headers=ADMIN).status_code == 502

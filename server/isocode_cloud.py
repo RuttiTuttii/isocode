@@ -106,6 +106,7 @@ class Settings:
 
 DEVICE_ID = re.compile(r"[A-Za-z0-9-]{16,64}")
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+FETCH_ALLOWED = ("https://github.com/git-for-windows/git/releases/download/",)
 PLATFORM = re.compile(r"(windows|darwin|linux)-(x86_64|aarch64|i686|armv7)")
 
 
@@ -416,7 +417,14 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 "url": f"{base}/v1/updates/files/{entry['file']}", "signature": entry["signature"],
             })
 
-        def _serve_update_file(self, name: str, base: str | None = None) -> None:
+        def do_HEAD(self) -> None:
+            # lets a checker confirm a download exists and has the right size without fetching it
+            for prefix, base in (("/v1/assets/files/", gw.assets), ("/v1/updates/files/", gw.updates)):
+                if self.path.startswith(prefix):
+                    return self._serve_update_file(self.path[len(prefix):], base, head=True)
+            self._error(404, "not_found", "unknown path")
+
+        def _serve_update_file(self, name: str, base: str | None = None, head: bool = False) -> None:
             path = os.path.join(base or gw.updates, "files", name)
             if not FILE_NAME.fullmatch(name) or not os.path.isfile(path):
                 return self._error(404, "not_found", "no such update file")
@@ -425,6 +433,8 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(size))
             self.end_headers()
+            if head:
+                return
             with open(path, "rb") as fh:
                 while chunk := fh.read(1 << 20):
                     self.wfile.write(chunk)
@@ -466,6 +476,46 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             os.replace(tmp, os.path.join(folder, name))   # atomic: a download never sees half a file
             log("update_file", name=name, bytes=size)
             self._send(200, {"ok": True, "file": name, "bytes": size})
+
+        def _admin_fetch_asset(self) -> None:
+            # the gateway downloads a pinned file itself (its link to github is far faster than a push from a runner),
+            # checks size and sha256 while streaming, and only then publishes it
+            if not self._admin_ok():
+                return
+            body = self._body()
+            if body is None:
+                return
+            url, name, want, size = body.get("url"), body.get("file"), body.get("sha256"), body.get("size")
+            if not (isinstance(url, str) and url.startswith(FETCH_ALLOWED) and isinstance(name, str) and FILE_NAME.fullmatch(name)
+                    and isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)
+                    and isinstance(size, int) and 0 < size <= gw.settings.max_update_mb * 1_048_576):
+                return self._error(400, "bad_request", f"need url under {FETCH_ALLOWED[0]}, file, sha256, size")
+            folder = os.path.join(gw.assets, "files")
+            os.makedirs(folder, exist_ok=True)
+            tmp = os.path.join(folder, f".{name}.fetch")
+            digest, got = hashlib.sha256(), 0
+            try:
+                with httpx.stream("GET", url, follow_redirects=True, timeout=httpx.Timeout(30, read=60)) as resp, open(tmp, "wb") as fh:
+                    if resp.status_code != 200:
+                        raise ValueError(f"source answered http {resp.status_code}")
+                    for chunk in resp.iter_bytes(1 << 20):
+                        got += len(chunk)
+                        if got > size:
+                            raise ValueError("source is larger than the pinned size")
+                        digest.update(chunk)
+                        fh.write(chunk)
+                if got != size or digest.hexdigest() != want:
+                    raise ValueError(f"checksum mismatch: got {got} bytes, sha256 {digest.hexdigest()}")
+            except (httpx.HTTPError, ValueError, OSError) as exc:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                log("asset_fetch_failed", name=name, error=str(exc)[:200])
+                return self._error(502, "fetch_failed", str(exc)[:200])
+            os.replace(tmp, os.path.join(folder, name))
+            log("asset_fetched", name=name, bytes=got)
+            self._send(200, {"ok": True, "file": name, "bytes": got})
 
         def _asset_info(self, rest: str) -> None:
             # /v1/assets/<tool>/<platform> -> where to download it, with the sha256 the client must verify
@@ -532,6 +582,8 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 self._chat()
             elif self.path == "/v1/guest":
                 self._signup()
+            elif self.path == "/v1/admin/assets/fetch":
+                self._admin_fetch_asset()
             else:
                 self._error(404, "not_found", "unknown path")
 
