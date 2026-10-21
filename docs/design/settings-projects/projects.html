@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>проекты</title>
+<link rel="stylesheet" href="../../../ui/src/styles/tokens.css">
+<link rel="stylesheet" href="../../../ui/src/styles/motion.css">
+<link rel="stylesheet" href="../../../ui/src/styles/type.css">
+<link rel="stylesheet" href="proposed-tokens.css">
+<link rel="stylesheet" href="kit.css">
+<style>
+  body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+  /* ---------- project switcher (sidebar) ---------- */
+  .proj {
+    margin-top: var(--space-5); width: 100%;
+    display: flex; align-items: center; gap: var(--space-3);
+    padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: var(--surface-raised); box-shadow: var(--shadow-1); cursor: pointer; text-align: left;
+    transition: border-color var(--dur-fast) var(--ease-standard);
+  }
+  .proj:hover, .proj[aria-expanded="true"] { border-color: var(--border-strong); }
+  .proj .tx { min-width: 0; flex: 1; display: grid; }
+  .proj .tx b { font-weight: 500; font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .proj .chev { color: var(--text-muted); }
+  .proj.none { border-style: dashed; box-shadow: none; background: transparent; }
+  .proj.none .mt { color: var(--text-faint); box-shadow: none; background: var(--surface); }
+  .proj.none b { color: var(--text-muted); }
+  .proj.gone .mt { color: var(--mark-warn); }
+  .side .new { margin-top: var(--space-2); justify-content: flex-start; width: 100%; }
+  .tasks { margin-top: var(--space-2); display: grid; gap: 2px; }
+  .side-empty { margin-top: var(--space-3); padding: var(--space-3); font-size: var(--fs-xs); color: var(--text-muted); border: 1px dashed var(--border); border-radius: var(--radius-md); }
+
+  /* switcher popover */
+  .pop {
+    position: absolute; z-index: var(--z-popover); top: calc(var(--space-5) + 6.25rem); left: var(--space-4);
+    width: var(--switcher-w); max-height: var(--switcher-max-h);
+    display: flex; flex-direction: column;
+    background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-3);
+    animation: m-scale var(--dur-fast) var(--ease-out) both; transform-origin: top left;
+  }
+  .pop .q { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+  .pop .q input { flex: 1; border: 0; background: transparent; height: var(--control-h); outline: none; font-size: var(--fs-sm); }
+  .pop .q input::placeholder { color: var(--text-faint); }
+  .pop .q .ico { color: var(--text-muted); }
+  .pop ul { list-style: none; margin: 0; padding: var(--space-1); overflow: auto; display: grid; gap: 1px; }
+  .pop li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: var(--space-3); padding: var(--space-2); border-radius: var(--radius-sm); cursor: pointer; }
+  .pop li .tx { min-width: 0; display: grid; }
+  .pop li b { font-weight: 400; font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pop li[aria-selected="true"] { background: var(--accent-soft); }
+  .pop li.active-row { box-shadow: inset 2px 0 0 var(--accent-strong); background: var(--surface); }
+  .pop li .cur { color: var(--accent-text); }
+  .pop li.gone b { color: var(--text-muted); }
+  .pop li.gone .mt { color: var(--mark-warn); box-shadow: none; }
+  .pop .grp { padding: var(--space-2) var(--space-2) var(--space-1); }
+  .pop .acts { border-top: 1px solid var(--border); padding: var(--space-1); display: grid; }
+  .pop .acts button { display: flex; align-items: center; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; font-size: var(--fs-sm); cursor: pointer; text-align: left; }
+  .pop .acts button:hover { background: var(--surface); }
+  .pop .acts .kbds { margin-left: auto; display: inline-flex; gap: 2px; }
+
+  /* ---------- main ---------- */
+  .mhead { padding: var(--space-5) var(--space-6) var(--space-4); border-bottom: 1px solid var(--border); }
+  .mhead h1 { font: 400 var(--fs-2xl) / 1.1 var(--font-display); letter-spacing: var(--tracking-tight); }
+  .mhead p { margin-top: var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); }
+  .mhead code { color: var(--text); }
+  .chat { flex: 1; overflow: hidden; padding: var(--space-5) var(--space-6); display: grid; align-content: start; gap: var(--space-4); max-width: calc(var(--chat-max) + var(--space-9)); }
+  .blk { background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-4) var(--space-5); box-shadow: var(--shadow-1); font-size: var(--fs-sm); }
+  .blk .sk { display: block; height: 0.7rem; border-radius: var(--radius-xs); background: var(--surface-sunken); margin-top: var(--space-2); }
+
+  /* empty state */
+  .empty { flex: 1; display: grid; place-items: center; padding: var(--space-6); }
+  .empty-in { width: min(40rem, 100%); display: grid; gap: var(--space-4); justify-items: start; }
+  .empty-in .art { width: 9rem; height: 4.5rem; overflow: visible; }
+  .empty-in .art path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .empty-in .art .ink { stroke: var(--text); stroke-width: 2; }
+  .empty-in .art .slash { stroke: var(--accent); stroke-width: 3; }
+  .empty-in .art .dash { stroke: var(--border-strong); stroke-width: 1.5; stroke-dasharray: 4 5; }
+  .empty-in p { color: var(--text-muted); }
+  .empty-in .row-btns { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+  .empty-in .row-btns .hint { font-size: var(--fs-xs); color: var(--text-muted); display: inline-flex; gap: 2px; align-items: center; margin-left: var(--space-2); }
+  .empty-in .where { font-size: var(--fs-xs); color: var(--text-muted); }
+  .empty-in .where code { color: var(--text); }
+
+  /* missing project */
+  .missing { width: min(36rem, 100%); }
+  .missing .card { display: grid; gap: var(--space-3); }
+  .missing h2 { font: 400 var(--fs-xl) / var(--lh-snug) var(--font-display); letter-spacing: var(--tracking-tight); }
+  .missing .pathbox { padding: var(--space-2) var(--space-3); border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); font: 400 var(--fs-sm) / 1.4 var(--font-mono); overflow-wrap: anywhere; text-decoration: line-through; text-decoration-color: var(--text-faint); color: var(--text-muted); }
+  .missing .btns { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+  /* ---------- new project dialog ---------- */
+  .where-box { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+  .where-line { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+  .where-line .ico { color: var(--text-muted); }
+  .where-line .path { flex: 1; font-size: var(--fs-sm); color: var(--text); }
+  .where-line .tag { font-size: var(--fs-xs); color: var(--text-muted); white-space: nowrap; }
+  .where-line .default { font-size: var(--fs-2xs); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
+  .where-box.bad { border-color: var(--danger); }
+  .where-err { display: flex; gap: var(--space-2); font-size: var(--fs-xs); color: var(--danger); align-items: flex-start; }
+  .where-err .ico { width: 0.875rem; height: 0.875rem; margin-top: 2px; }
+  .gitopt { padding-top: var(--space-1); }
+  .repo-note { display: flex; gap: var(--space-2); align-items: flex-start; font-size: var(--fs-sm); color: var(--text-muted); }
+  .repo-note .ico { color: var(--success); margin-top: 3px; }
+  .repo-note b { color: var(--text); font-weight: 500; }
+  .count { font-size: var(--fs-xs); color: var(--text-muted); justify-self: end; font-variant-numeric: tabular-nums; }
+  .name-row { display: grid; gap: var(--space-1); }
+  .name-row .top { display: flex; justify-content: space-between; align-items: baseline; }
+
+  .steps { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-2); font-size: var(--fs-sm); }
+  .steps li { display: flex; gap: var(--space-3); align-items: center; }
+  .steps li .ico.ok { color: var(--success); }
+  .steps li .spin { color: var(--accent-strong); }
+  .steps li .wait { width: 1rem; height: 1rem; border: 1px dashed var(--border-strong); border-radius: 50%; flex: none; }
+  .steps li.pending { color: var(--text-muted); }
+  .steps code { color: var(--text-muted); font-size: var(--fs-xs); margin-left: auto; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- ================= sidebar ================= -->
+  <aside class="side" aria-label="навигация">
+    <div class="logo" aria-label="IsoCode">isocode<span>/</span></div>
+
+    <!-- switcher button: none / normal / long / gone -->
+    <button class="proj none" type="button" aria-haspopup="listbox" aria-expanded="false" data-show="empty new new-busy new-error new-notempty new-noperm new-nogit new-open">
+      <span class="mt"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg></span>
+      <span class="tx"><b>Нет проекта</b><small>создай или открой папку</small></span>
+    </button>
+    <button class="proj" type="button" aria-haspopup="listbox" aria-expanded="true" data-show="switcher">
+      <span class="mt"><svg viewBox="0 0 24 24" class="ico"><path d="M15 4 9 20"/></svg></span>
+      <span class="tx"><b>isocode</b><small class="path"><bdi>~/code/isocode</bdi></small></span>
+      <svg class="ico chev" viewBox="0 0 24 24"><path d="m8 10 4-4 4 4M8 14l4 4 4-4"/></svg>
+    </button>
+    <button class="proj" type="button" aria-haspopup="listbox" aria-expanded="false" data-show="long">
+      <span class="mt"><svg viewBox="0 0 24 24" class="ico"><path d="M15 4 9 20"/></svg></span>
+      <span class="tx"><b title="Внутренний сервис платежей и выставления счетов для партнёров (вторая версия)">Внутренний сервис платежей и выставления счетов для партнёров (вторая версия)</b><small class="path"><bdi>D:\work\clients\northwind\finance\internal-billing-and-invoicing-service-v2</bdi></small></span>
+      <svg class="ico chev" viewBox="0 0 24 24"><path d="m8 10 4-4 4 4M8 14l4 4 4-4"/></svg>
+    </button>
+    <button class="proj gone" type="button" aria-haspopup="listbox" aria-expanded="false" data-show="missing" aria-describedby="gone-d">
+      <span class="mt"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.01"/></svg></span>
+      <span class="tx"><b>landing-page</b><small id="gone-d">папка не найдена</small></span>
+      <svg class="ico chev" viewBox="0 0 24 24"><path d="m8 10 4-4 4 4M8 14l4 4 4-4"/></svg>
+    </button>
+
+    <button class="btn new" type="button" disabled data-show="empty new new-busy new-error new-notempty new-noperm new-nogit new-open missing"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Новая задача</button>
+    <button class="btn new" type="button" data-show="switcher long"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Новая задача</button>
+
+    <p class="side-empty" data-show="empty new new-busy new-error new-notempty new-noperm new-nogit new-open">Задачи появятся, когда будет проект.</p>
+    <p class="side-empty" data-show="missing">Задачи этого проекта сохранены, но запускать их нельзя, пока папка не найдена.</p>
+
+    <div data-show="switcher long">
+      <div class="sec"><span class="t-label">задачи</span></div>
+      <div class="tasks">
+        <div class="row on"><span class="mt"><svg viewBox="0 0 24 24" class="ico"><path d="M15 4 9 20"/></svg></span><span class="tx"><b>Refresh токена</b><small>task/bf8c3483-refresh</small></span></div>
+        <div class="row"><span class="mt"><svg viewBox="0 0 24 24" class="ico"><path d="M15 4 9 20"/></svg></span><span class="tx"><b>Вынести настройки в отдельный экран</b><small>task/a71e09c2-settings</small></span></div>
+      </div>
+    </div>
+
+    <div class="side-foot">
+      <button class="side-link" type="button"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Настройки<span class="kbds"><span class="kbd">⌘</span><span class="kbd">,</span></span></button>
+    </div>
+
+    <!-- switcher popover -->
+    <div class="pop" role="dialog" aria-label="проекты" data-show="switcher">
+      <div class="q"><svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg><input placeholder="Найти проект" aria-label="найти проект" role="combobox" aria-expanded="true" aria-controls="plist" aria-activedescendant="p2"><span class="kbd">esc</span></div>
+      <ul id="plist" role="listbox" aria-label="недавние проекты">
+        <li role="option" id="p1" class="active-row" aria-current="true">
+          <span class="mt"><svg viewBox="0 0 24 24" class="ico"><path d="M15 4 9 20"/></svg></span>
+          <span class="tx"><b>isocode</b><span class="path"><bdi>~/code/isocode</bdi></span></span>
+          <span class="cur stat"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>открыт</span>
+        </li>
+        <li role="option" id="p2" aria-selected="true">
+          <span class="mt"><svg viewBox="0 0 24 24" class="ico"><path d="M15 4 9 20"/></svg></span>
+          <span class="tx"><b title="Внутренний сервис платежей и выставления счетов для партнёров (вторая версия)">Внутренний сервис платежей и выставления счетов для партнёров (вторая версия)</b><span class="path"><bdi>D:\work\clients\northwind\finance\internal-billing-and-invoicing-service-v2</bdi></span></span>
+          <span class="kbd">↵</span>
+        </li>
+        <li role="option" id="p3">
+          <span class="mt"><svg viewBox="0 0 24 24" class="ico"><path d="M15 4 9 20"/></svg></span>
+          <span class="tx"><b>gost-standardizer-mcp</b><span class="path"><bdi>~/IsoCode/gost-standardizer-mcp</bdi></span></span>
+          <span></span>
+        </li>
+        <li role="option" id="p4" class="gone" aria-describedby="p4d">
+          <span class="mt"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.01"/></svg></span>
+          <span class="tx"><b>landing-page</b><span class="path"><bdi>~/IsoCode/landing-page</bdi></span></span>
+          <span class="stat warn" id="p4d">нет папки</span>
+        </li>
+      </ul>
+      <div class="acts">
+        <button type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Новый проект<span class="kbds"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">N</span></span></button>
+        <button type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>Открыть папку…<span class="kbds"><span class="kbd">⌘</span><span class="kbd">O</span></span></button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ================= main ================= -->
+  <main class="main">
+    <!-- empty: no projects at all -->
+    <div class="empty" data-show="empty new new-busy new-error new-notempty new-noperm new-nogit new-open">
+      <div class="empty-in">
+        <svg class="art" viewBox="0 0 180 90" aria-hidden="true">
+          <path class="dash" d="M8 78 H 172"/>
+          <path class="ink m-ink" pathLength="1" d="M10 70 C 30 40, 60 30, 74 48 C 84 62, 62 70, 58 56 C 54 42, 82 36, 110 46"/>
+          <path class="slash m-ink" style="--i:6" pathLength="1" d="M128 82 L 150 18"/>
+        </svg>
+        <h1 class="t-title">Создайте первый проект</h1>
+        <p>Проект это папка с git-репозиторием. Агенты работают в своих ветках, основная меняется только после «Влить».</p>
+        <div class="row-btns">
+          <button class="btn btn-primary btn-lg m-press" type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Новый проект</button>
+          <button class="btn btn-lg m-press" type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>Открыть папку…</button>
+          <span class="hint"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">N</span></span>
+        </div>
+        <p class="where">Новые проекты ложатся в <code>~/IsoCode</code>. Поменять можно в настройках.</p>
+      </div>
+    </div>
+
+    <!-- workspace with a project -->
+    <div data-show="switcher long" style="display:contents">
+      <header class="mhead">
+        <h1>Оркестратор</h1>
+        <p data-show="switcher">проект <code>isocode</code> · ветка <code>main</code></p>
+        <p data-show="long" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">проект <code>Внутренний сервис платежей и выставления счетов для партнёров (вторая версия)</code> · ветка <code>release/2.0-billing-partners</code></p>
+      </header>
+      <div class="chat">
+        <div class="blk"><span class="t-label">задача bf8c3483</span><div style="font:400 var(--fs-xl)/1.2 var(--font-display);margin-top:var(--space-1)">Refresh токена</div><span class="sk" style="width:80%"></span><span class="sk" style="width:55%"></span></div>
+        <div class="blk"><span class="sk" style="width:70%;margin-top:0"></span><span class="sk" style="width:90%"></span><span class="sk" style="width:40%"></span></div>
+      </div>
+    </div>
+
+    <!-- project unavailable -->
+    <div class="empty" data-show="missing">
+      <div class="missing">
+        <div class="card enter" role="alert">
+          <span class="tile warn"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/><path d="M9 13l6 4M15 13l-6 4"/></svg></span>
+          <h2>Папка проекта не найдена</h2>
+          <div class="pathbox">~/IsoCode/landing-page</div>
+          <p class="t-small">Её переместили, переименовали или удалили. История задач осталась в IsoCode: укажите новое место, и всё продолжится.</p>
+          <div class="btns">
+            <button class="btn btn-primary m-press" type="button"><svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>Найти папку…</button>
+            <button class="btn m-press" type="button">Убрать из списка</button>
+            <button class="btn btn-ghost" type="button">Открыть другой проект</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ================= new project dialog ================= -->
+  <div class="scrim" data-show="new new-busy new-error new-notempty new-noperm new-nogit new-open long-new" aria-hidden="true"></div>
+  <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-h" data-show="new new-busy new-error new-notempty new-noperm new-nogit new-open long-new">
+    <header>
+      <span class="tile"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/><path d="M12 11v6M9 14h6"/></svg></span>
+      <div>
+        <h2 id="dlg-h" data-show="new new-busy new-error new-notempty new-noperm new-nogit long-new">Новый проект</h2>
+        <h2 data-show="new-open">Открыть проект</h2>
+        <p data-show="new new-busy new-error new-noperm new-nogit long-new">Папка и git-репозиторий, где будут работать агенты.</p>
+        <p data-show="new-open new-notempty">Эта папка уже существует.</p>
+      </div>
+      <button class="icon-btn" type="button" aria-label="закрыть"><svg class="ico" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg></button>
+    </header>
+
+    <div class="body">
+      <!-- no git: comes first, it blocks -->
+      <div class="notice warn" role="alert" data-show="new-nogit">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.01"/></svg>
+        <span class="n-title">Git не найден</span>
+        <span class="n-body">Без него проект не создать. Портативный Git ставится в папку приложения, без прав администратора.</span>
+        <div class="n-act"><button class="btn btn-primary btn-sm m-press" type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Скачать Git</button><span class="t-small num">58 МБ</span><button class="link" type="button" style="font-size:var(--fs-xs);margin-left:auto">Указать путь к git…</button></div>
+      </div>
+
+      <!-- name -->
+      <label class="name-row field">
+        <span class="top"><span class="lbl">Название</span><span class="count" data-show="long-new">78 / 120</span></span>
+        <input class="input" value="landing-page" data-show="new new-busy new-error new-noperm new-nogit" autofocus>
+        <input class="input" value="northwind-portal" data-show="new-open new-notempty">
+        <input class="input" value="Внутренний сервис платежей и выставления счетов для партнёров (вторая версия)" data-show="long-new">
+        <span class="hint" data-show="new new-nogit">Буквы, цифры, пробел, «-» и «_». Из названия получится имя папки.</span>
+        <span class="hint" data-show="new-open new-notempty">Взято из имени папки, можно поменять: папка не переименуется.</span>
+        <span class="hint" data-show="long-new">Имя папки укорочено до 64 символов.</span>
+      </label>
+
+      <!-- where -->
+      <div class="field">
+        <span class="lbl">Папка</span>
+        <div class="where-box" data-show="new new-busy new-error new-nogit">
+          <div class="where-line"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg><span class="path"><bdi>~/IsoCode/landing-page</bdi></span><span class="default">по умолчанию</span></div>
+          <div class="where-line"><span class="tag">новая папка, будет создана</span><button class="btn btn-sm" type="button" style="margin-left:auto" data-show="new new-error new-nogit">Выбрать другую…</button></div>
+        </div>
+        <div class="where-box" data-show="long-new">
+          <div class="where-line"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg><span class="path" title="D:\work\clients\northwind\finance\внутренний-сервис-платежей-и-выставления-счетов-для-партнёров"><bdi>D:\work\clients\northwind\finance\внутренний-сервис-платежей-и-выставления-счетов-для-партнёров</bdi></span></div>
+          <div class="where-line"><span class="tag">новая папка, будет создана</span><button class="btn btn-sm" type="button" style="margin-left:auto">Выбрать другую…</button></div>
+        </div>
+        <div class="where-box" data-show="new-open">
+          <div class="where-line"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg><span class="path"><bdi>~/code/northwind-portal</bdi></span></div>
+          <div class="where-line"><span class="tag">существующая папка</span><button class="btn btn-sm" type="button" style="margin-left:auto">Выбрать другую…</button></div>
+        </div>
+        <div class="where-box" data-show="new-notempty">
+          <div class="where-line"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg><span class="path"><bdi>~/Downloads/northwind-portal</bdi></span></div>
+          <div class="where-line"><span class="tag num">37 файлов, git нет</span><button class="btn btn-sm" type="button" style="margin-left:auto">Выбрать другую…</button></div>
+        </div>
+        <div class="where-box bad" data-show="new-noperm">
+          <div class="where-line"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg><span class="path"><bdi>C:\Program Files\landing-page</bdi></span></div>
+          <div class="where-line"><span class="tag">новая папка</span><button class="btn btn-sm" type="button" style="margin-left:auto">Выбрать другую…</button></div>
+        </div>
+        <div class="where-err" id="perm-err" data-show="new-noperm" role="alert">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+          <span>Нет прав на запись в <code>C:\Program Files</code>. Выберите папку в своём профиле, например <code>~/IsoCode</code>.<br><code>create_dir: Access is denied. (os error 5)</code></span>
+        </div>
+      </div>
+
+      <!-- git option -->
+      <div class="gitopt" data-show="new new-error new-noperm long-new">
+        <label class="check"><input type="checkbox" checked><span>Инициализировать git<small>создадим репозиторий, ветку <code>main</code> и первый пустой коммит</small></span></label>
+      </div>
+      <div class="gitopt" data-show="new-nogit">
+        <label class="check"><input type="checkbox" checked disabled><span>Инициализировать git<small>станет доступно, когда git будет установлен</small></span></label>
+      </div>
+      <p class="repo-note" data-show="new-open"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg><span>В папке уже есть git-репозиторий: ветка <b>main</b>, <b class="num">214</b> коммитов, рабочая копия чистая.</span></p>
+      <div class="notice warn" data-show="new-notempty">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.01"/></svg>
+        <span class="n-title">Папка не пуста</span>
+        <span class="n-body">В ней 37 файлов и нет git. Можно открыть её как проект: создадим репозиторий и первым коммитом сохраним то, что есть. Файлы не трогаются.</span>
+      </div>
+
+      <!-- busy -->
+      <div class="notice busy" role="status" aria-live="polite" data-show="new-busy">
+        <svg class="spin m-spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>
+        <span class="n-title">Создаём проект…</span>
+        <ul class="steps n-body">
+          <li><svg class="ico ok" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>Папка создана</li>
+          <li><svg class="ico ok" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>git init<code>main</code></li>
+          <li><svg class="spin m-spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>Первый коммит</li>
+          <li class="pending"><span class="wait"></span>Открываем рабочее место</li>
+        </ul>
+      </div>
+
+      <!-- error from core, verbatim -->
+      <div class="notice err" role="alert" data-show="new-error">
+        <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16v.01"/></svg>
+        <span class="n-title">Проект не создан</span>
+        <code class="core">project create: git commit: exit status 128: Author identity unknown *** Please tell me who you are. fatal: unable to auto-detect email address (got 'anna@DESKTOP-7K2Q.(none)')</code>
+        <span class="n-body">Папка <code>~/IsoCode/landing-page</code> осталась, повтор её подхватит.</span>
+        <div class="n-act"><button class="btn btn-sm" type="button">Указать имя и e-mail</button><button class="link" type="button" style="font-size:var(--fs-xs)">Скопировать текст ошибки</button></div>
+      </div>
+    </div>
+
+    <footer>
+      <span class="hint"><span class="kbd">esc</span> закрыть</span>
+      <button class="btn btn-ghost" type="button">Отмена</button>
+      <button class="btn btn-primary m-press" type="button" data-show="new long-new"><span>Создать проект</span><span class="kbd" style="background:transparent;color:inherit;border-color:currentColor;opacity:.6">↵</span></button>
+      <button class="btn btn-primary m-press" type="button" disabled data-show="new-nogit new-noperm">Создать проект</button>
+      <button class="btn btn-primary m-press" type="button" disabled data-show="new-busy"><svg class="spin m-spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>Создаём…</button>
+      <button class="btn btn-primary m-press" type="button" data-show="new-error">Повторить</button>
+      <button class="btn btn-primary m-press" type="button" data-show="new-open new-notempty">Открыть проект</button>
+    </footer>
+  </section>
+</div>
+
+<script>
+  window.MOCK_STATES = [
+    { id: 'empty', label: 'нет проектов' },
+    { id: 'new', label: 'новый: ожидание' },
+    { id: 'new-busy', label: 'новый: создаём' },
+    { id: 'new-error', label: 'новый: ошибка ядра' },
+    { id: 'new-notempty', label: 'папка не пуста' },
+    { id: 'new-open', label: 'папка с репозиторием' },
+    { id: 'new-noperm', label: 'нет прав' },
+    { id: 'new-nogit', label: 'нет git' },
+    { id: 'long-new', label: 'длинное: диалог' },
+    { id: 'switcher', label: 'переключатель' },
+    { id: 'long', label: 'длинное: рабочее место' },
+    { id: 'missing', label: 'проект недоступен' },
+  ];
+  // the long-new dialog sits over the empty workspace too
+  window.onMockState = (id) => {
+    if (id === 'long-new') document.querySelectorAll('[data-show~="empty"]').forEach((el) => el.hidden = false);
+  };
+</script>
+<script src="kit.js"></script>
+</body>
+</html>

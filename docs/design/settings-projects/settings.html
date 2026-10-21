@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>настройки</title>
+<link rel="stylesheet" href="../../../ui/src/styles/tokens.css">
+<link rel="stylesheet" href="../../../ui/src/styles/motion.css">
+<link rel="stylesheet" href="../../../ui/src/styles/type.css">
+<link rel="stylesheet" href="proposed-tokens.css">
+<link rel="stylesheet" href="kit.css">
+<style>
+  body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  .app { grid-template-columns: var(--sidebar-w) 1fr; }
+
+  /* left: section nav replaces the workspace sidebar while settings are open */
+  .snav { padding-top: var(--space-4); }
+  .back { display: inline-flex; align-items: center; gap: var(--space-2); align-self: flex-start; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); font-size: var(--fs-sm); cursor: pointer; }
+  .back:hover { color: var(--text); border-color: var(--border); background: var(--surface-raised); }
+  .snav h1 { margin-top: var(--space-4); padding: 0 var(--space-2); font: 400 var(--fs-2xl) / 1.1 var(--font-display); letter-spacing: var(--tracking-tight); }
+  .snav ul { list-style: none; margin: var(--space-4) 0 0; padding: 0; display: grid; gap: 1px; }
+  .snav a {
+    display: flex; align-items: center; gap: var(--space-3);
+    height: var(--control-h); padding: 0 var(--space-2);
+    border-radius: var(--radius-sm); color: var(--text-muted); text-decoration: none; font-size: var(--fs-sm);
+    position: relative;
+    transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+  }
+  .snav a:hover { color: var(--text); background: var(--surface-raised); }
+  .snav a[aria-current="true"] { color: var(--text); background: var(--accent-soft); font-weight: 500; }
+  .snav a[aria-current="true"]::before { content: ""; position: absolute; left: 0; top: 25%; bottom: 25%; width: 2px; border-radius: 2px; background: var(--accent-strong); }
+  .snav a .badge { margin-left: auto; }
+  .snav .ver { margin-top: auto; padding: var(--space-3) var(--space-2) 0; border-top: 1px solid var(--border); font-size: var(--fs-xs); color: var(--text-muted); display: flex; justify-content: space-between; }
+
+  /* right: one long page, anchors per section */
+  .scroll { flex: 1; overflow: auto; scroll-behavior: smooth; scroll-padding-top: var(--space-5); }
+  @media (prefers-reduced-motion: reduce) { .scroll { scroll-behavior: auto; } }
+  :root[data-motion="off"] .scroll { scroll-behavior: auto; }
+  .page { width: min(calc(var(--settings-label-w) + var(--settings-w)), 100% - var(--space-7)); margin: 0 auto; padding: var(--space-6) 0 40vh; display: grid; gap: var(--space-7); }
+
+  .sect { display: grid; gap: var(--space-2); scroll-margin-top: var(--space-5); }
+  .sect > h2 { font: 400 var(--fs-xl) / var(--lh-snug) var(--font-display); letter-spacing: var(--tracking-tight); display: flex; align-items: baseline; gap: var(--space-3); }
+  .sect > h2 a { opacity: 0; font: 400 var(--fs-sm) / 1 var(--font-sans); color: var(--text-faint); text-decoration: none; }
+  .sect > h2:hover a, .sect > h2 a:focus-visible { opacity: 1; }
+  .sect > p.lead { font-size: var(--fs-sm); color: var(--text-muted); }
+  .rows { margin-top: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-1); }
+  .set { display: grid; grid-template-columns: var(--settings-label-w) 1fr; gap: var(--space-2) var(--space-5); padding: var(--space-4) var(--space-5); }
+  .set + .set { border-top: 1px solid var(--border); }
+  .set-l { display: grid; gap: 2px; align-content: start; padding-top: var(--space-1); }
+  .set-name { font-weight: 600; font-size: var(--fs-sm); }
+  .set-hint { font-size: var(--fs-xs); color: var(--text-muted); }
+  .set-c { min-width: 0; display: grid; gap: var(--space-2); align-content: start; }
+  .set-c .line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .set-c .desc { font-size: var(--fs-xs); color: var(--text-muted); }
+  .set.full { grid-template-columns: 1fr; }
+
+  /* default vs modified: a filled dot + word "изменено" + reset; default shows a hollow dot + "по умолчанию" */
+  .src { display: inline-flex; align-items: center; gap: var(--space-1); margin-top: var(--space-1); font-size: var(--fs-2xs); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); }
+  .src::before { content: ""; width: 6px; height: 6px; border-radius: 50%; border: 1px solid var(--text-faint); }
+  .src.mod { color: var(--accent-text); }
+  .src.mod::before { background: var(--accent-strong); border-color: var(--accent-strong); }
+  .src .link { text-transform: none; letter-spacing: 0; font-size: var(--fs-xs); margin-left: var(--space-1); }
+
+  /* inline save status, right after the control */
+  .saved { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-xs); color: var(--success); animation: m-fade var(--dur-base) var(--ease-standard) both; }
+  .saved .ico { width: 0.875rem; height: 0.875rem; }
+
+  /* live preview of appearance */
+  .preview { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); background: var(--bg); }
+  .preview-h { display: flex; align-items: center; justify-content: space-between; }
+  .pv { display: grid; gap: var(--space-3); padding: var(--space-4); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-1); }
+  .pv-top { display: flex; gap: var(--space-3); align-items: center; }
+  .pv-top b { font: 400 var(--fs-lg) / 1.2 var(--font-display); }
+  .pv-top .stat { margin-left: auto; }
+  .pv-stages { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-2); }
+  .pv-stages i { height: 3px; border-radius: 2px; background: var(--border); }
+  .pv-stages i.done { background: var(--success); }
+  .pv-stages i.now { background: linear-gradient(90deg, var(--accent-strong) 55%, var(--border) 55%); }
+  .pv-row { display: flex; gap: var(--space-2); align-items: center; font: 400 var(--fs-xs) / 1 var(--font-mono); color: var(--text-muted); }
+  .pv-row .add { color: var(--diff-add); } .pv-row .del { color: var(--diff-del); }
+  .pv-row .btn { margin-left: auto; font-family: var(--font-sans); }
+  .pv svg.pen { width: 8rem; height: 1.5rem; overflow: visible; }
+  .pv svg.pen path { fill: none; stroke: var(--accent-strong); stroke-width: 2.2; stroke-linecap: round; }
+  .motion-say { font-size: var(--fs-xs); color: var(--text-muted); }
+
+  /* model */
+  .method { display: flex; align-items: flex-start; gap: var(--space-3); }
+  .method > div { flex: 1; display: grid; gap: 2px; min-width: 0; }
+  .method b { font-weight: 600; font-size: var(--fs-sm); }
+  .method small { font-size: var(--fs-xs); color: var(--text-muted); }
+  .quota { display: grid; gap: var(--space-2); }
+  .q-row { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--fs-xs); color: var(--text-muted); }
+  .q-row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  /* lists: recent projects */
+  .list { list-style: none; margin: 0; padding: 0; display: grid; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .list li { display: grid; grid-template-columns: 1fr auto; gap: var(--space-3); align-items: center; padding: var(--space-2) var(--space-3); }
+  .list li + li { border-top: 1px solid var(--border); }
+  .list .tx { min-width: 0; display: grid; }
+  .list .tx b { font-weight: 400; font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list li.gone b { color: var(--text-muted); }
+
+  /* sandbox backends as radio cards with status */
+  .backs { display: grid; gap: var(--space-1); }
+  .back-opt { display: grid; grid-template-columns: auto 1fr auto; gap: var(--space-3); align-items: center; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; font-size: var(--fs-sm); }
+  .back-opt[aria-checked="true"] { border-color: var(--accent-strong); background: var(--accent-soft); }
+  .back-opt .dot { width: 1rem; height: 1rem; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--surface-raised); display: grid; place-items: center; }
+  .back-opt[aria-checked="true"] .dot::after { content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--accent-strong); }
+  .back-opt small { display: block; font-size: var(--fs-xs); color: var(--text-muted); }
+  .back-opt[aria-disabled="true"] { cursor: not-allowed; color: var(--text-muted); }
+
+  .report { margin: 0; padding: var(--space-3); max-height: 9rem; overflow: auto; border-radius: var(--radius-sm); background: var(--surface-sunken); font: 400 var(--fs-xs) / 1.5 var(--font-mono); color: var(--text-muted); white-space: pre-wrap; }
+  .links { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--fs-sm); }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-4); font-size: var(--fs-sm); }
+  .kv dt { color: var(--text-muted); }
+  .kv dd { margin: 0; font-family: var(--font-mono); font-size: var(--fs-xs); align-self: center; }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="side snav" aria-label="разделы настроек">
+    <button class="back" type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>К работе <span class="kbd">esc</span></button>
+    <h1>Настройки</h1>
+    <ul>
+      <li><a href="#s-look" data-sec="look"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 5a7 7 0 0 1 0 14z" fill="currentColor" stroke="none"/></svg>Внешний вид</a></li>
+      <li><a href="#s-model" data-sec="model"><svg class="ico" viewBox="0 0 24 24"><path d="M15 4 9 20"/></svg>Модель</a></li>
+      <li><a href="#s-git" data-sec="git"><svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 8v8M18 11c0 4-6 3-10 6"/></svg>Git<span class="badge stat err" data-show="git-missing git-dl"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16v.01"/></svg><span class="sr">нужно внимание</span></span></a></li>
+      <li><a href="#s-proj" data-sec="proj"><svg class="ico" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>Проекты<span class="badge stat err" data-show="save-error"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16v.01"/></svg><span class="sr">ошибка сохранения</span></span></a></li>
+      <li><a href="#s-upd" data-sec="upd"><svg class="ico" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/></svg>Обновления<span class="badge pill pill-ok" data-show="updates-found">0.9.4</span></a></li>
+      <li><a href="#s-box" data-sec="box"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="12" rx="2"/><path d="M7 7V5h10v2"/></svg>Песочница</a></li>
+      <li><a href="#s-about" data-sec="about"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 11v5M12 8v.01"/></svg>О программе</a></li>
+    </ul>
+    <div class="ver"><span>IsoCode 0.9.3</span><span>⌘ ,</span></div>
+  </nav>
+
+  <main class="main">
+    <div class="scroll" id="scroll">
+      <div class="page">
+
+        <!-- ============ appearance ============ -->
+        <section class="sect" id="s-look" aria-labelledby="h-look">
+          <h2 id="h-look">Внешний вид <a href="#s-look" aria-label="ссылка на раздел">#</a></h2>
+          <p class="lead">Применяется сразу, в этом окне.</p>
+          <div class="rows">
+            <div class="set">
+              <div class="set-l">
+                <span class="set-name" id="l-theme">Тема</span>
+                <span class="set-hint">Цвета интерфейса</span>
+                <span class="src" data-hide="appearance-changed">по умолчанию</span>
+                <span class="src mod" data-show="appearance-changed">изменено <button class="link" type="button">сбросить</button></span>
+              </div>
+              <div class="set-c">
+                <div class="line">
+                  <div class="seg" role="radiogroup" aria-labelledby="l-theme" id="theme-seg">
+                    <button type="button" role="radio" data-v="light" aria-checked="false"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></svg>Светлая</button>
+                    <button type="button" role="radio" data-v="dark" aria-checked="false"><svg class="ico" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>Тёмная</button>
+                    <button type="button" role="radio" data-v="system" aria-checked="true"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Как в системе</button>
+                  </div>
+                  <span class="saved" data-show="appearance-changed" role="status"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>сохранено</span>
+                </div>
+                <span class="desc" id="theme-say">Сейчас в системе светлая.</span>
+              </div>
+            </div>
+
+            <div class="set">
+              <div class="set-l">
+                <span class="set-name" id="l-motion">Анимации</span>
+                <span class="set-hint">Переходы, штрихи пера, индикаторы</span>
+                <span class="src" data-hide="appearance-changed">по умолчанию</span>
+                <span class="src mod" data-show="appearance-changed">изменено <button class="link" type="button">сбросить</button></span>
+              </div>
+              <div class="set-c">
+                <div class="line">
+                  <div class="seg" role="radiogroup" aria-labelledby="l-motion" id="motion-seg">
+                    <button type="button" role="radio" data-v="full" aria-checked="false">Полные</button>
+                    <button type="button" role="radio" data-v="reduced" aria-checked="false">Уменьшенные</button>
+                    <button type="button" role="radio" data-v="off" aria-checked="false">Выключены</button>
+                    <button type="button" role="radio" data-v="system" aria-checked="true">Как в системе</button>
+                  </div>
+                </div>
+                <span class="desc motion-say" id="motion-say">В системе не включено «уменьшение движения», поэтому полные.</span>
+              </div>
+            </div>
+
+            <div class="set full">
+              <div class="preview" aria-label="предпросмотр">
+                <div class="preview-h"><span class="t-label">предпросмотр</span><button class="btn btn-sm" type="button" id="replay"><svg class="ico" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>Повторить анимацию</button></div>
+                <div class="pv" id="pv">
+                  <div class="pv-top m-rise" style="--i:0"><span class="tile"><svg class="ico" viewBox="0 0 24 24"><path d="M15 4 9 20"/></svg></span><b>Refresh токена</b><span class="stat ok"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>проверено</span></div>
+                  <div class="pv-stages m-rise" style="--i:1"><i class="done"></i><i class="done"></i><i class="now"></i><i></i></div>
+                  <svg class="pen" viewBox="0 0 160 24" aria-hidden="true"><path class="m-ink" pathLength="1" d="M2 18 C 30 2, 50 2, 62 14 S 100 22, 158 8"/></svg>
+                  <div class="pv-row m-rise" style="--i:2"><span class="add">+5</span><span class="del">−0</span><span>task/bf8c3483-refresh</span><button class="btn btn-primary btn-sm" type="button">Влить</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ model ============ -->
+        <section class="sect" id="s-model" aria-labelledby="h-model">
+          <h2 id="h-model">Модель <a href="#s-model" aria-label="ссылка на раздел">#</a></h2>
+          <div class="rows">
+            <div class="set">
+              <div class="set-l"><span class="set-name">Способ</span><span class="set-hint">Откуда приложение берёт модель</span></div>
+              <div class="set-c">
+                <div data-hide="model-key" class="set-c">
+                  <div class="method"><span class="tile"><svg class="ico" viewBox="0 0 24 24"><path d="M15 4 9 20"/></svg></span><div><b>Гость</b><small>бесплатная квота на это устройство</small></div><span class="pill pill-ok">подключён</span></div>
+                  <div class="quota">
+                    <div class="q-row"><span>Осталось всего</span><b>184 300 из 250 000</b></div>
+                    <div class="progress" role="meter" aria-label="квота гостя" aria-valuemin="0" aria-valuemax="250000" aria-valuenow="184300" aria-valuetext="74%, 184 300 из 250 000 токенов"><i style="--v:0.74"></i></div>
+                    <div class="q-row"><span>Сегодня</span><b>32 000 из 50 000</b></div>
+                    <div class="progress" role="meter" aria-label="квота на сегодня" aria-valuemin="0" aria-valuemax="50000" aria-valuenow="32000" aria-valuetext="64%, 32 000 из 50 000"><i style="--v:0.64"></i></div>
+                    <div class="q-row"><span>Новая порция в 03:00</span></div>
+                  </div>
+                  <div class="line"><button class="btn" type="button">Сменить способ</button></div>
+                </div>
+                <div data-show="model-key" class="set-c">
+                  <div class="method"><span class="tile"><svg class="ico" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l3 3"/></svg></span><div><b>Свой ключ · Anthropic</b><small class="mono">claude-sonnet-4-5 · https://api.anthropic.com</small></div><span class="pill pill-ok">отвечает</span></div>
+                  <dl class="kv">
+                    <dt>Ключ</dt><dd>sk-ant-…7Qa2 · в связке ключей Windows</dd>
+                    <dt>Проверен</dt><dd>сегодня 10:12 · 340 мс</dd>
+                  </dl>
+                  <div class="line"><button class="btn" type="button">Проверить</button><button class="btn" type="button">Сменить способ</button><button class="btn btn-ghost btn-danger" type="button">Удалить ключ</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ git ============ -->
+        <section class="sect" id="s-git" aria-labelledby="h-git">
+          <h2 id="h-git">Git <a href="#s-git" aria-label="ссылка на раздел">#</a></h2>
+          <div class="rows">
+            <div class="set">
+              <div class="set-l"><span class="set-name">Где git</span><span class="set-hint">Ищем в PATH, потом в папке приложения</span></div>
+              <div class="set-c">
+                <div data-hide="git-portable git-missing git-dl" class="set-c">
+                  <div class="line"><span class="stat ok"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>системный</span><code>git version 2.45.1.windows.1</code></div>
+                  <span class="path"><bdi>C:\Program Files\Git\cmd\git.exe</bdi></span>
+                  <div class="line"><button class="btn btn-sm" type="button">Указать другой…</button></div>
+                </div>
+                <div data-show="git-portable" class="set-c">
+                  <div class="line"><span class="stat ok"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>портативный</span><code>git version 2.47.0.windows.1</code></div>
+                  <span class="path"><bdi>C:\Users\anna\AppData\Local\IsoCode\git\cmd\git.exe</bdi></span>
+                  <span class="desc">Ставили из IsoCode, работает только для приложения. Git в терминале это не меняет.</span>
+                  <div class="line"><button class="btn btn-sm" type="button">Проверить обновление</button><button class="btn btn-sm" type="button">Указать другой…</button></div>
+                </div>
+                <div data-show="git-missing" class="set-c">
+                  <div class="line"><span class="stat err"><svg class="ico" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg>не найден</span></div>
+                  <span class="desc">Без git не создать проект. Портативный ставится в папку приложения, права администратора не нужны.</span>
+                  <div class="line"><button class="btn btn-primary btn-sm m-press" type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Скачать Git</button><span class="desc num">58 МБ</span><button class="btn btn-sm btn-ghost" type="button">Указать путь…</button></div>
+                </div>
+                <div data-show="git-dl" class="set-c" role="status" aria-live="polite">
+                  <div class="line"><span class="stat muted"><svg class="spin m-spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>скачиваем портативный Git 2.47.0</span></div>
+                  <div class="progress" role="progressbar" aria-label="загрузка git" aria-valuemin="0" aria-valuemax="100" aria-valuenow="71" aria-valuetext="41 из 58 мегабайт"><i style="--v:0.71"></i></div>
+                  <div class="line" style="justify-content:space-between"><span class="desc num">41 из 58 МБ · около 10 с</span><button class="link" type="button" style="font-size:var(--fs-xs)">Отменить</button></div>
+                </div>
+              </div>
+            </div>
+            <div class="set">
+              <div class="set-l"><span class="set-name">Подпись коммитов</span><span class="set-hint">user.name и user.email</span><span class="src">из ~/.gitconfig</span></div>
+              <div class="set-c">
+                <label class="field"><span class="lbl">Имя</span><input class="input" value="Анна Петрова"></label>
+                <label class="field"><span class="lbl">E-mail</span><input class="input" type="email" value="anna@example.com"></label>
+                <label class="check"><input type="checkbox"><span>Только для проектов IsoCode<small>сейчас пишется в глобальный <code>~/.gitconfig</code>, его же видит git в терминале</small></span></label>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ projects ============ -->
+        <section class="sect" id="s-proj" aria-labelledby="h-proj">
+          <h2 id="h-proj">Проекты <a href="#s-proj" aria-label="ссылка на раздел">#</a></h2>
+          <div class="rows">
+            <div class="set">
+              <div class="set-l">
+                <span class="set-name">Папка для новых</span><span class="set-hint">Сюда ложатся проекты из «Новый проект»</span>
+                <span class="src" data-hide="save-error">по умолчанию</span>
+                <span class="src mod" data-show="save-error">изменено, не сохранено</span>
+              </div>
+              <div class="set-c">
+                <div class="input-row" data-hide="save-error"><input class="input mono" value="~/IsoCode" readonly aria-label="папка для новых проектов"><button class="btn" type="button">Выбрать…</button></div>
+                <div class="input-row" data-show="save-error"><input class="input mono" value="D:\projects" readonly aria-invalid="true" aria-describedby="save-err" aria-label="папка для новых проектов"><button class="btn" type="button">Выбрать…</button></div>
+                <div class="notice err" id="save-err" role="alert" data-show="save-error">
+                  <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16v.01"/></svg>
+                  <span class="n-title">Не сохранилось</span>
+                  <code class="core">settings save: write C:\Users\anna\AppData\Roaming\IsoCode\settings.json: The process cannot access the file because it is being used by another process. (os error 32)</code>
+                  <span class="n-body">Пока действует прежнее значение <code>~/IsoCode</code>.</span>
+                  <div class="n-act"><button class="btn btn-sm btn-primary" type="button">Повторить</button><button class="btn btn-sm btn-ghost" type="button">Вернуть как было</button></div>
+                </div>
+              </div>
+            </div>
+            <div class="set">
+              <div class="set-l"><span class="set-name">Недавние</span><span class="set-hint">«Забыть» убирает из списка, папка остаётся на диске</span></div>
+              <div class="set-c">
+                <ul class="list">
+                  <li><span class="tx"><b>isocode</b><span class="path"><bdi>~/code/isocode</bdi></span></span><button class="btn btn-sm btn-ghost" type="button">Забыть</button></li>
+                  <li><span class="tx"><b title="Внутренний сервис платежей и выставления счетов для партнёров (вторая версия)">Внутренний сервис платежей и выставления счетов для партнёров (вторая версия)</b><span class="path"><bdi>D:\work\clients\northwind\finance\internal-billing-and-invoicing-service-v2</bdi></span></span><button class="btn btn-sm btn-ghost" type="button">Забыть</button></li>
+                  <li><span class="tx"><b>gost-standardizer-mcp</b><span class="path"><bdi>~/IsoCode/gost-standardizer-mcp</bdi></span></span><button class="btn btn-sm btn-ghost" type="button">Забыть</button></li>
+                  <li class="gone"><span class="tx"><b>landing-page <span class="stat warn">· папка не найдена</span></b><span class="path"><bdi>~/IsoCode/landing-page</bdi></span></span><button class="btn btn-sm btn-ghost" type="button">Забыть</button></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ updates ============ -->
+        <section class="sect" id="s-upd" aria-labelledby="h-upd">
+          <h2 id="h-upd">Обновления <a href="#s-upd" aria-label="ссылка на раздел">#</a></h2>
+          <div class="rows">
+            <div class="set">
+              <div class="set-l"><span class="set-name">Версия</span><span class="set-hint">Канал stable</span></div>
+              <div class="set-c">
+                <div class="line"><code style="font-size:var(--fs-md)">0.9.3</code>
+                  <span class="stat ok" data-hide="updates-found"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>последняя</span>
+                </div>
+                <span class="desc" data-hide="updates-found">Проверено сегодня в 10:12.</span>
+                <div class="notice ok" data-show="updates-found" role="status">
+                  <svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+                  <span class="n-title">Есть 0.9.4</span>
+                  <span class="n-body">Исправления песочницы и переключателя проектов. 34 МБ, задачи не прервутся: установим при следующем запуске.</span>
+                  <div class="n-act"><button class="btn btn-sm btn-primary" type="button">Установить и перезапустить</button><button class="btn btn-sm btn-ghost" type="button">Что нового</button></div>
+                </div>
+                <div class="line" data-hide="updates-found"><button class="btn btn-sm" type="button">Проверить</button></div>
+              </div>
+            </div>
+            <div class="set">
+              <div class="set-l"><span class="set-name">Проверять автоматически</span><span class="set-hint">При запуске и раз в сутки</span><span class="src">по умолчанию</span></div>
+              <div class="set-c"><div class="switch"><button type="button" role="switch" aria-checked="true" aria-label="проверять обновления автоматически" id="auto-sw"></button><span class="sw-state" id="auto-say">вкл</span></div><span class="desc">Только проверка. Ставится обновление только по кнопке.</span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ sandbox ============ -->
+        <section class="sect" id="s-box" aria-labelledby="h-box">
+          <h2 id="h-box">Песочница <a href="#s-box" aria-label="ссылка на раздел">#</a></h2>
+          <p class="lead">Где выполняются команды агента.</p>
+          <div class="rows">
+            <div class="set">
+              <div class="set-l"><span class="set-name" id="l-back">Бэкенд</span><span class="src">по умолчанию</span></div>
+              <div class="set-c">
+                <div class="backs" role="radiogroup" aria-labelledby="l-back">
+                  <div class="back-opt" role="radio" aria-checked="true" tabindex="0"><span class="dot"></span><span>Автоматически<small>Docker или Podman, если есть, иначе встроенная</small></span><span class="stat muted">сейчас Docker</span></div>
+                  <div class="back-opt" role="radio" aria-checked="false" tabindex="-1"><span class="dot"></span><span>Docker</span><span class="stat ok"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>27.1.1</span></div>
+                  <div class="back-opt" role="radio" aria-checked="false" aria-disabled="true" tabindex="-1"><span class="dot"></span><span>Podman</span><span class="stat muted"><svg class="ico" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg>не найден</span></div>
+                  <div class="back-opt" role="radio" aria-checked="false" tabindex="-1"><span class="dot"></span><span>Встроенная<small>WebAssembly и Python, без полного Linux</small></span><span class="stat ok"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></svg>всегда есть</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="set">
+              <div class="set-l"><span class="set-name">Образ</span><span class="set-hint">Для Docker и Podman</span></div>
+              <div class="set-c">
+                <div class="line"><span class="stat warn"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.01"/></svg>не загружен</span><code>ghcr.io/isocode/sandbox:0.9</code></div>
+                <span class="desc">Пока образа нет, команды идут во встроенную песочницу.</span>
+                <div class="line"><button class="btn btn-sm" type="button"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Загрузить образ</button><span class="desc num">1,2 ГБ</span></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ about ============ -->
+        <section class="sect" id="s-about" aria-labelledby="h-about">
+          <h2 id="h-about">О программе <a href="#s-about" aria-label="ссылка на раздел">#</a></h2>
+          <div class="rows">
+            <div class="set">
+              <div class="set-l"><span class="set-name">IsoCode</span><span class="set-hint">лицензия MIT</span></div>
+              <div class="set-c">
+                <dl class="kv"><dt>Версия</dt><dd>0.9.3 (a1b2c3d, 2026-10-14)</dd><dt>Ядро</dt><dd>harness 0.9.3</dd><dt>Оболочка</dt><dd>Tauri 2.1 · WebView2 130</dd><dt>Система</dt><dd>Windows 11 x64 (26100)</dd></dl>
+                <div class="links"><a class="link" href="#">Исходники</a><a class="link" href="#">Сообщить о проблеме</a><a class="link" href="#">Лицензии зависимостей</a></div>
+              </div>
+            </div>
+            <div class="set">
+              <div class="set-l"><span class="set-name">Диагностика</span><span class="set-hint">Для сообщения о проблеме. Ключей, путей к файлам проектов и текста задач в отчёте нет.</span></div>
+              <div class="set-c">
+                <pre class="report">isocode 0.9.3 a1b2c3d stable
+os windows 11 x64 26100
+git portable 2.47.0
+sandbox docker 27.1.1, image missing
+model guest, quota 74%
+preflight 8/8 ok
+last error -</pre>
+                <div class="line">
+                  <button class="btn btn-sm" type="button" data-hide="about-copied"><svg class="ico" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>Скопировать отчёт</button>
+                  <button class="btn btn-sm" type="button" data-show="about-copied"><svg class="ico check-draw" viewBox="0 0 24 24" style="color:var(--success)"><path pathLength="1" d="M5 12.5 10 17 19 7"/></svg>Скопировано</button>
+                  <span class="saved" role="status" data-show="about-copied">отчёт в буфере обмена</span>
+                  <button class="btn btn-sm btn-ghost" type="button">Открыть папку логов</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <div class="toast err" role="alert" data-show="save-error"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16v.01"/></svg>Настройка не сохранилась<button class="btn btn-sm btn-ghost" type="button">Показать</button></div>
+</div>
+
+<script>
+  window.MOCK_STATES = [
+    { id: 'appearance', label: 'вид: по умолчанию' },
+    { id: 'appearance-changed', label: 'вид: изменено, сохранено' },
+    { id: 'model-guest', label: 'модель: гость' },
+    { id: 'model-key', label: 'модель: свой ключ' },
+    { id: 'git-system', label: 'git: системный' },
+    { id: 'git-portable', label: 'git: портативный' },
+    { id: 'git-missing', label: 'git: не найден' },
+    { id: 'git-dl', label: 'git: скачиваем' },
+    { id: 'projects', label: 'проекты' },
+    { id: 'save-error', label: 'ошибка сохранения' },
+    { id: 'updates', label: 'обновления' },
+    { id: 'updates-found', label: 'есть обновление' },
+    { id: 'sandbox', label: 'песочница' },
+    { id: 'about', label: 'о программе' },
+    { id: 'about-copied', label: 'отчёт скопирован' },
+  ];
+  const SEC = { appearance: 'look', model: 'model', git: 'git', projects: 'proj', save: 'proj', updates: 'upd', sandbox: 'box', about: 'about' };
+  const root = document.documentElement;
+  const sayTheme = () => {
+    const sys = matchMedia('(prefers-color-scheme: dark)').matches ? 'тёмная' : 'светлая';
+    const v = document.querySelector('#theme-seg [aria-checked="true"]').dataset.v;
+    document.getElementById('theme-say').textContent = v === 'system' ? `Сейчас в системе ${sys}.` : 'Не зависит от системы.';
+  };
+  const MOTION_SAY = {
+    full: 'Все переходы и штрихи пера.',
+    reduced: 'Остаются плавные появления и смена цвета. Без сдвигов, без дорисовки штрихов.',
+    off: 'Всё меняется мгновенно. Индикаторы работы стоят на месте.',
+    system: 'В системе не включено «уменьшение движения», поэтому полные.',
+  };
+  function check(seg, v) { seg.querySelectorAll('[role="radio"]').forEach((b) => { b.setAttribute('aria-checked', String(b.dataset.v === v)); b.tabIndex = b.dataset.v === v ? 0 : -1; }); }
+  function setMotion(v) {
+    check(document.getElementById('motion-seg'), v);
+    if (v === 'system') delete root.dataset.motion; else root.dataset.motion = v === 'full' ? 'full' : v;
+    document.getElementById('motion-say').textContent = MOTION_SAY[v];
+  }
+  window.onMockState = (id) => {
+    document.querySelectorAll('[data-hide]').forEach((el) => { el.hidden = el.dataset.hide.split(' ').includes(id); });
+    const changed = id === 'appearance-changed';
+    // the theme radios mirror the mock theme toggle: default = "как в системе", changed = explicit
+    check(document.getElementById('theme-seg'), changed ? root.dataset.theme : 'system');
+    sayTheme();
+    setMotion(changed ? 'reduced' : 'system');
+    if (changed) root.dataset.motion = 'reduced';
+    const sec = SEC[id.split('-')[0]];
+    document.querySelectorAll('.snav a').forEach((a) => a.setAttribute('aria-current', String(a.dataset.sec === sec)));
+    const el = document.getElementById('s-' + sec);
+    const sc = document.getElementById('scroll');
+    sc.style.scrollBehavior = 'auto';
+    sc.scrollTop = el.offsetTop - sc.offsetTop - 24;
+    sc.style.scrollBehavior = '';
+  };
+  // live controls
+  document.getElementById('theme-seg').addEventListener('click', (e) => {
+    const b = e.target.closest('[role="radio"]'); if (!b) return;
+    check(e.currentTarget, b.dataset.v); root.dataset.theme = b.dataset.v; sayTheme();
+  });
+  document.getElementById('motion-seg').addEventListener('click', (e) => {
+    const b = e.target.closest('[role="radio"]'); if (!b) return; setMotion(b.dataset.v); replay();
+  });
+  function replay() { const pv = document.getElementById('pv'); const n = pv.cloneNode(true); pv.replaceWith(n); }
+  document.getElementById('replay').addEventListener('click', replay);
+  document.getElementById('auto-sw').addEventListener('click', (e) => {
+    const on = e.currentTarget.getAttribute('aria-checked') !== 'true';
+    e.currentTarget.setAttribute('aria-checked', String(on)); document.getElementById('auto-say').textContent = on ? 'вкл' : 'выкл';
+  });
+  // arrow keys inside radio groups
+  document.querySelectorAll('[role="radiogroup"]').forEach((g) => g.addEventListener('keydown', (e) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    const items = [...g.querySelectorAll('[role="radio"]:not([aria-disabled="true"])')];
+    const i = items.indexOf(document.activeElement); if (i < 0) return;
+    const n = items[(i + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length];
+    n.focus(); n.click(); e.preventDefault();
+  }));
+</script>
+<script src="kit.js"></script>
+</body>
+</html>
