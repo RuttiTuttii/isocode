@@ -3,6 +3,7 @@
 @import "./styles/type.css";
 @import "./styles/marks.css";
 @import "./styles/login.css";
+@import "./styles/search.css";
 
 *, *::before, *::after { box-sizing: border-box; }
 

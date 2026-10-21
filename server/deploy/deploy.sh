@@ -10,7 +10,9 @@ SHA="${2:?release id}"
 BASE="${BASE:-/opt/isocode-cloud}"
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 UNIT="${UNIT:-isocode-cloud}"
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8787/healthz}"
+# the service may listen on a private interface (wg), so the check follows the same settings as the service
+[ -r /etc/isocode-cloud/env ] && [ -z "${HEALTH_URL:-}" ] && { set -a; . /etc/isocode-cloud/env; set +a; }
+HEALTH_URL="${HEALTH_URL:-http://${ISOCODE_HOST:-127.0.0.1}:${ISOCODE_PORT:-8787}/healthz}"
 KEEP="${KEEP:-5}"
 
 REL="$BASE/releases/$SHA"
