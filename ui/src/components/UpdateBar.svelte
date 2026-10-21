@@ -88,13 +88,13 @@
       {/if}
     </div>
     {#if s.update && s.phase !== "error"}
-      <div class="notice ok" role="status">
+      <div class="snote ok" role="status">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
         <span class="n-title">Есть {s.update.version}</span>
         {#if notes}<span class="n-body">{notes}</span>{/if}
         {#if busy}
           <div class="n-body">
-            <div class="progress" role="progressbar" aria-label="Загрузка обновления" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined} aria-valuetext={progressText(s.downloaded, s.total)}><i style:--v={(percent ?? 100) / 100}></i></div>
+            <div class="sbar" role="progressbar" aria-label="Загрузка обновления" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined} aria-valuetext={progressText(s.downloaded, s.total)}><i style:--v={(percent ?? 100) / 100}></i></div>
             <span class="desc">{s.phase === "installing" ? "Устанавливаю, приложение перезапустится само" : progressText(s.downloaded, s.total)}</span>
           </div>
         {:else}
@@ -102,7 +102,7 @@
         {/if}
       </div>
     {:else if s.phase === "error"}
-      <div class="notice err" role="alert">
+      <div class="snote err" role="alert">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v5M12 16v.01" /></svg>
         <span class="n-title">Обновление не установлено</span>
         <span class="n-body">{s.error}</span>

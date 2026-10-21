@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULTS, KEYS, SECTIONS, buildReport, currentSection, gitWhere, isDefault, motionAttr, motionSay, navBadges, osLine, parseSettingsHash,
-  readMotion, readTheme, redact, saveMotion, saveTheme, sectionHash, smoothScroll, stubReport, stubSection, stubState, themeSay, writeSetting,
+  readMotion, readTheme, redact, saveMotion, saveTheme, sectionHash, smoothScroll, stubReport, stubSection, stubState, stubTheme, themeSay, writeSetting,
   type Store,
 } from "../src/lib/settings.ts";
 import { AUTO_CHECK_KEY, autoCheckEnabled, createUpdater, type FoundUpdate, type UpdaterPort } from "../src/lib/update.ts";
@@ -108,6 +108,12 @@ test("the address: sections, preview states and the aliases of the mockup", () =
   assert.equal(stubSection("git-dl"), "git");
   assert.equal(stubSection("model-key"), "model");
   assert.equal(stubSection("about-copied"), "about");
+});
+
+test("the theme of the changed previews comes from the address", () => {
+  assert.equal(stubTheme("#/settings?state=changed"), "dark");
+  assert.equal(stubTheme("#/settings?state=changed&theme=light"), "light");
+  assert.equal(stubTheme("#/settings"), "dark");
 });
 
 test("the seven sections in the order of the design", () => {

@@ -82,7 +82,7 @@
 <section class="sect" id="about" aria-labelledby="h-about">
   <h2 id="h-about">О программе <a href="#/settings/about" aria-label="ссылка на раздел">#</a></h2>
   <div class="rows">
-    <SettingRow name="IsoCode" hint="Изолированное рабочее место для агентов">
+    <SettingRow name="IsoCode" hint="Платформа оркестрации изолированных мультиагентных систем">
       <dl class="kv">
         <dt>Версия</dt><dd>{version || "—"}</dd>
         <dt>Оболочка</dt><dd>{shell}</dd>
@@ -109,7 +109,7 @@
         {/if}
       </div>
       {#if copyError}
-        <div class="notice err" role="alert">
+        <div class="snote err" role="alert">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v5M12 16v.01" /></svg>
           <span class="n-title">Не скопировалось</span>
           <code class="core">{copyError}</code>

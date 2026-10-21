@@ -77,7 +77,7 @@
     </SettingRow>
     <SettingRow name="Образ" hint="Для Docker и Podman">
       {#if imageError}
-        <div class="notice err" role="alert">
+        <div class="snote err" role="alert">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v5M12 16v.01" /></svg>
           <span class="n-title">Не удалось узнать про образ</span>
           <code class="core">{imageError}</code>
@@ -100,7 +100,7 @@
         </div>
         <span class="desc">Пока образа нет, команды идут во встроенную песочницу.</span>
         {#if pullError}
-          <div class="notice err" role="alert">
+          <div class="snote err" role="alert">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v5M12 16v.01" /></svg>
             <span class="n-title">Образ не загрузился</span>
             <code class="core">{pullError}</code>

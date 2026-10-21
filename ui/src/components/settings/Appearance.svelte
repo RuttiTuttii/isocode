@@ -4,7 +4,7 @@
   import { onMount, untrack } from "svelte";
   import { preferences } from "../../lib/theme.svelte";
   import {
-    DEFAULTS, MOTION_OPTIONS, THEME_OPTIONS, motionSay, themeSay, isDefault,
+    DEFAULTS, MOTION_OPTIONS, THEME_OPTIONS, motionSay, stubTheme, themeSay, isDefault,
     type MotionChoice, type StubState, type ThemeChoice,
   } from "../../lib/settings";
   import Radios from "./Radios.svelte";
@@ -32,9 +32,9 @@
 
   onMount(() => {
     // the browser preview shows a state by values; nothing is written for it
-    if (stub === "changed") preferences.preview("dark", "reduced");
-    else if (stub === "saved") preferences.preview("dark", "system");
-    else if (stub === "error") preferences.preview("dark", "system");
+    const picked = stubTheme(location.hash);
+    if (stub === "changed") preferences.preview(picked, "reduced");
+    else if (stub === "saved" || stub === "error") preferences.preview(picked, "system");
     else if (stub) preferences.preview("system", "system");
     if (stub === "error") onerror?.(failure?.text ?? null);
 
@@ -154,7 +154,7 @@
 </section>
 
 {#snippet failureNotice(f: Failure)}
-  <div class="notice err" role="alert">
+  <div class="snote err" role="alert">
     <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v5M12 16v.01" /></svg>
     <span class="n-title">Не сохранилось</span>
     <code class="core">{f.text}</code>

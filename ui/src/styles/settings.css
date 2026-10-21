@@ -138,6 +138,7 @@ html.no-fade, html.no-fade *, html.no-fade *::before, html.no-fade *::after { tr
 .settings .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text); font: 500 var(--fs-sm) / 1 var(--font-sans); white-space: nowrap; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), transform var(--dur-instant) var(--ease-standard); }
 .settings .btn:active:not(:disabled) { transform: scale(0.97); }
 .settings .btn:hover:not(:disabled) { border-color: var(--text-faint); }
+.settings a.btn { text-decoration: none; }
 .settings .btn-primary { background: var(--text); border-color: var(--text); color: var(--text-inverse); }
 .settings .btn-primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-inverse); }
 .settings .btn-ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
@@ -167,18 +168,18 @@ html.no-fade, html.no-fade *, html.no-fade *::before, html.no-fade *::after { tr
 .settings .stat.err { color: var(--danger); }
 .settings .stat.muted { color: var(--text-muted); }
 
-.settings .notice { padding: var(--space-3) var(--space-4); display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--radius-sm); background: var(--surface); font-size: var(--fs-sm); }
-.settings .notice > .ico, .settings .notice > .spin { margin-top: 3px; }
-.settings .notice .n-title { font-weight: 600; }
-.settings .notice .n-body { grid-column: 2; color: var(--text-muted); }
-.settings .notice .n-act { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
-.settings .notice code.core { grid-column: 2; justify-self: start; max-width: 100%; overflow-wrap: anywhere; font: 400 var(--fs-xs) / 1.45 var(--font-mono); padding: 2px var(--space-2); border-radius: var(--radius-xs); background: var(--surface-raised); color: var(--text); }
-.settings .notice.ok { border-color: color-mix(in oklab, var(--success) 40%, transparent); border-left-color: var(--success); background: var(--success-soft); }
-.settings .notice.ok > .ico { color: var(--success); }
-.settings .notice.err { border-color: color-mix(in oklab, var(--danger) 40%, transparent); border-left-color: var(--danger); background: var(--danger-soft); }
-.settings .notice.err > .ico { color: var(--danger); }
-.settings .notice.warn { border-color: color-mix(in oklab, var(--warning) 40%, transparent); border-left-color: var(--warning); background: var(--warning-soft); }
-.settings .notice.warn > .ico { color: var(--warning); }
+.settings .snote { padding: var(--space-3) var(--space-4); display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--radius-sm); background: var(--surface); font-size: var(--fs-sm); }
+.settings .snote > .ico, .settings .snote > .spin { margin-top: 3px; }
+.settings .snote .n-title { font-weight: 600; }
+.settings .snote .n-body { grid-column: 2; color: var(--text-muted); }
+.settings .snote .n-act { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
+.settings .snote code.core { grid-column: 2; justify-self: start; max-width: 100%; overflow-wrap: anywhere; font: 400 var(--fs-xs) / 1.45 var(--font-mono); padding: 2px var(--space-2); border-radius: var(--radius-xs); background: var(--surface-raised); color: var(--text); }
+.settings .snote.ok { border-color: color-mix(in oklab, var(--success) 40%, transparent); border-left-color: var(--success); background: var(--success-soft); }
+.settings .snote.ok > .ico { color: var(--success); }
+.settings .snote.err { border-color: color-mix(in oklab, var(--danger) 40%, transparent); border-left-color: var(--danger); background: var(--danger-soft); }
+.settings .snote.err > .ico { color: var(--danger); }
+.settings .snote.warn { border-color: color-mix(in oklab, var(--warning) 40%, transparent); border-left-color: var(--warning); background: var(--warning-soft); }
+.settings .snote.warn > .ico { color: var(--warning); }
 
 .settings .path { display: block; font: 400 var(--fs-xs) / 1.4 var(--font-mono); color: var(--text-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .settings .path > bdi { direction: ltr; unicode-bidi: isolate; }
@@ -197,8 +198,8 @@ html.no-fade, html.no-fade *, html.no-fade *::before, html.no-fade *::after { tr
 .settings .seg button[aria-checked="true"] { background: var(--surface-raised); border-color: var(--border); color: var(--text); box-shadow: var(--shadow-1); font-weight: 600; }
 .settings .seg .ico { width: 0.875rem; height: 0.875rem; }
 
-.settings .progress { position: relative; height: 6px; border-radius: var(--radius-pill); background: var(--surface-sunken); overflow: hidden; }
-.settings .progress i { position: absolute; inset: 0; border-radius: inherit; background: var(--accent-strong); transform-origin: left center; transform: scaleX(var(--v, 0)); transition: transform var(--dur-slow) var(--ease-out); }
+.settings .sbar { position: relative; height: 6px; border-radius: var(--radius-pill); background: var(--surface-sunken); overflow: hidden; }
+.settings .sbar i { position: absolute; inset: 0; border-radius: inherit; background: var(--accent-strong); transform-origin: left center; transform: scaleX(var(--v, 0)); transition: transform var(--dur-slow) var(--ease-out); }
 
 .settings .input { width: 100%; min-width: 0; height: var(--control-h); padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-raised); }
 .settings .input[readonly] { background: var(--surface-sunken); color: var(--text-muted); }

@@ -66,6 +66,11 @@ export function parseSettingsHash(hash: string): SettingsRoute {
   return { open: true, section, state };
 }
 
+// #/settings?state=changed&theme=light: which explicit theme the «изменено» previews show (dark when not named)
+export function stubTheme(hash: string): "light" | "dark" {
+  return new URLSearchParams(hash.split("?")[1] ?? "").get("theme") === "light" ? "light" : "dark";
+}
+
 export const sectionHash = (id: SectionId): string => `#/settings/${id}`;
 
 // ---- values and defaults -------------------------------------------------------------------------------

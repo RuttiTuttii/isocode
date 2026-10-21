@@ -79,10 +79,10 @@
         </div>
         <div class="quota">
           <div class="q-row"><span>Осталось всего</span><b>{formatTokens(quota.remaining)} из {formatTokens(quota.total)}</b></div>
-          <div class="progress" role="meter" aria-label="квота гостя" aria-valuemin="0" aria-valuemax={quota.total} aria-valuenow={quota.remaining} aria-valuetext="{quotaPct(quota)}%, {formatTokens(quota.remaining)} из {formatTokens(quota.total)} токенов"><i style:--v={quota.total ? quota.remaining / quota.total : 0}></i></div>
+          <div class="sbar" role="meter" aria-label="квота гостя" aria-valuemin="0" aria-valuemax={quota.total} aria-valuenow={quota.remaining} aria-valuetext="{quotaPct(quota)}%, {formatTokens(quota.remaining)} из {formatTokens(quota.total)} токенов"><i style:--v={quota.total ? quota.remaining / quota.total : 0}></i></div>
           {#if quota.day_remaining !== null}
             <div class="q-row"><span>Сегодня</span><b>{formatTokens(quota.day_remaining)} из {formatTokens(dayTotal(quota))}</b></div>
-            <div class="progress" role="meter" aria-label="квота на сегодня" aria-valuemin="0" aria-valuemax={dayTotal(quota)} aria-valuenow={quota.day_remaining} aria-valuetext="{formatTokens(quota.day_remaining)} из {formatTokens(dayTotal(quota))}"><i style:--v={dayFraction(quota)}></i></div>
+            <div class="sbar" role="meter" aria-label="квота на сегодня" aria-valuemin="0" aria-valuemax={dayTotal(quota)} aria-valuenow={quota.day_remaining} aria-valuetext="{formatTokens(quota.day_remaining)} из {formatTokens(dayTotal(quota))}"><i style:--v={dayFraction(quota)}></i></div>
           {/if}
           <div class="q-row"><span>{resetText}</span></div>
         </div>
@@ -93,7 +93,7 @@
         </div>
         <div class="line"><a class="btn btn-sm btn-primary" href="#/login">Подключить гостя</a></div>
       {:else if failure}
-        <div class="notice err" role="alert">
+        <div class="snote err" role="alert">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v5M12 16v.01" /></svg>
           <span class="n-title">Не удалось узнать, что с гостем</span>
           <code class="core">{failure.error}</code>

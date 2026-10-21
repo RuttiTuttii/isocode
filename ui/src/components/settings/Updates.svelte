@@ -64,7 +64,7 @@
       </div>
       <span class="desc">Только проверка. Ставится обновление только по кнопке.</span>
       {#if error}
-        <div class="notice err" role="alert">
+        <div class="snote err" role="alert">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v5M12 16v.01" /></svg>
           <span class="n-title">Не сохранилось</span>
           <code class="core">{error}</code>
