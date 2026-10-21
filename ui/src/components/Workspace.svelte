@@ -2,7 +2,7 @@
   // main screen. you talk to the orchestrator only; it creates tasks, delegates to subagents, calls MCP tools
   // and brings you the decisions. blocks come from the core's event stream (lib/events.ts, docs/UI_EVENTS.md);
   // the scripted scenario survives as a demo behind #/?demo
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { preferences } from "../lib/theme.svelte";
   import { runScenario, type ScenarioApi } from "../lib/scenario";
   import { createReducer, type ChatHost, type EventReducer } from "../lib/events";
@@ -18,6 +18,13 @@
   import Toggle from "./ui/Toggle.svelte";
   import BlockList from "./chat/BlockList.svelte";
   import Composer from "./chat/Composer.svelte";
+  import CommandPalette from "./search/CommandPalette.svelte";
+  import SearchIcon from "./search/Icon.svelte";
+  import TaskFilters from "./search/TaskFilters.svelte";
+  import TaskList from "./search/TaskList.svelte";
+  import { activeCount, emptyFilters, filterTasks, parseFilters, parseRecent, pushRecent, type Corpus, type Filters, type ItemRef, type SearchItem, type TaskEntry, type TaskStatus } from "../lib/search";
+  import { corpusFromTurns, findBlock } from "../lib/searchCorpus";
+  import { localSource, withDebug } from "../lib/searchSource";
 
   let turns = $state<Turn[]>([]);
   let mark = $state<MarkState>("idle");
@@ -366,14 +373,137 @@
     scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   }
 
+  // ---- search and task filters (components/search, lib/search.ts). palette on cmd+k / ctrl+k from anywhere
+  const filterKey = `harness.filters.${config.root}`;
+  const recentKey = `harness.search.recent.${config.root}`;
+  const readStore = (key: string): unknown => {
+    try {
+      return JSON.parse(localStorage.getItem(key) ?? "null");
+    } catch {
+      return null;
+    }
+  };
+  const writeStore = (key: string, value: unknown) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // storage can be unavailable, the filters then just do not outlive the window
+    }
+  };
+  let filters = $state<Filters>(parseFilters(readStore(filterKey)));
+  let recent = $state<ItemRef[]>(parseRecent(readStore(recentKey)));
+  let paletteOpen = $state(false);
+  let paletteNow = $state(0);
+  let restoreFocus: HTMLElement | null = null;
+  let activeTaskId = $state("");
+  let flashTurn = $state("");
+  let navNote = $state("");
+  // a browser tab has no other tasks: the stand-in history of mocks/search-stub.ts fills the list and the palette
+  let stub = $state<Corpus | null>(null);
+  if (!inTauri()) void import("../mocks/search-stub").then((m) => (stub = m.stubCorpus(Date.now())));
+  const loadedAt = Date.now();
+  const firstSeen = new Map<string, number>();
+  const mac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
+
+  $effect(() => writeStore(filterKey, filters));
+
+  // the status of the open task follows its phase; the older ones in the list come from the demo
+  const phaseStatus = $derived<TaskStatus>(merged || (taskBlock?.phase ?? 0) >= 4 ? "merged" : mark === "error" ? "failed" : (taskBlock?.phase ?? 0) >= 2 ? "review" : "running");
+  const taskEntries = $derived.by((): TaskEntry[] => {
+    const own = tasks.map((t, i): TaskEntry => ({
+      id: t.id,
+      title: t.title,
+      branch: i === 0 && taskBlock ? taskBlock.branch : demo ? (i === 0 ? t.meta : `task/${t.id}`) : t.meta,
+      status: i === 0 ? phaseStatus : "merged",
+      role: i === 0 && activeDelegation?.agent === "reviewer" ? "reviewer" : "worker",
+      createdAt: i === 0 ? loadedAt : loadedAt - i * 86_400_000,
+    }));
+    return [...own, ...(stub?.tasks ?? []).filter((t) => !own.some((o) => o.id === t.id))];
+  });
+  const filtersOn = $derived(activeCount(filters) > 0);
+  const visibleTasks = $derived(filtersOn ? filterTasks(taskEntries, filters, Date.now()) : taskEntries);
+  const corpus = $derived.by((): Corpus => {
+    const live = corpusFromTurns(turns, tasks[0]?.id ?? "dialog", Date.now(), firstSeen);
+    return {
+      tasks: taskEntries,
+      messages: [...live.messages, ...(stub?.messages ?? [])],
+      files: [...live.files, ...(stub?.files ?? [])],
+      commands: [...live.commands, ...(stub?.commands ?? [])],
+    };
+  });
+  const searchSource = withDebug(localSource(() => corpus));
+
+  function openPalette() {
+    restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    paletteNow = Date.now();
+    paletteOpen = true;
+  }
+  function closePalette() {
+    paletteOpen = false;
+    void tick().then(() => restoreFocus?.focus());
+  }
+  function onwindowkey(e: KeyboardEvent) {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || (e.key.toLowerCase() !== "k" && e.code !== "KeyK")) return;
+    e.preventDefault();
+    if (paletteOpen) closePalette();
+    else openPalette();
+  }
+
+  function flash(anchor: string) {
+    const el = scroller?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(anchor)}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: preferences.motion === "off" ? "auto" : "smooth" });
+    flashTurn = anchor;
+    setTimeout(() => flashTurn === anchor && (flashTurn = ""), 1400);
+  }
+
+  // takes the workspace to where a result lives: the reply in the chat, the file or the command in the side panel
+  async function goTo(item: SearchItem) {
+    activeTaskId = item.task.id;
+    const loaded = item.task.id === (tasks[0]?.id ?? "dialog");
+    const anchor = item.target.anchor ?? "";
+    const block = item.target.view === "changes" || item.target.view === "terminal" ? findBlock(turns, anchor) : null;
+    if (!loaded || (item.kind !== "task" && !block && !scroller?.querySelector(`[data-turn="${CSS.escape(anchor)}"]`))) {
+      navNote = `«${item.task.title}»: диалог этой задачи в браузерном режиме не загружается`;
+      setTimeout(() => (navNote = ""), 5000);
+      return;
+    }
+    navNote = "";
+    if (block) {
+      selected = block;
+      await tick();
+      if (block.kind === "diff") document.querySelector(`.panel [data-path="${CSS.escape(item.title)}"]`)?.scrollIntoView({ block: "start" });
+    } else if (item.kind === "task") {
+      atBottom = false;
+      scroller?.scrollTo({ top: 0, behavior: "smooth" });
+    } else flash(anchor);
+  }
+
+  function openResult(item: SearchItem, keepOpen: boolean) {
+    recent = pushRecent(recent, { kind: item.kind, id: item.id });
+    writeStore(recentKey, recent);
+    if (!keepOpen) closePalette();
+    void goTo(item);
+  }
+
+  function openTask(task: TaskEntry) {
+    openResult({ id: task.id, kind: "task", title: task.title, match: [], snippet_match: [], match_in: "title", task: { id: task.id, title: task.title, branch: task.branch, status: task.status }, at: new Date(task.createdAt).toISOString(), target: { task_id: task.id, view: "dialog" } }, true);
+  }
+
   const detailsOpen = $derived(selected !== null);
 </script>
 
-<div class="app" class:with-panel={detailsOpen}>
+<svelte:window onkeydown={onwindowkey} />
+
+<div class="app" class:with-panel={detailsOpen} inert={paletteOpen}>
   <aside class="side">
     <a class="brand" href="#/">isocode<span>/</span></a>
     <button class="new m-press" onclick={() => void start()}>
       <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg> Новая задача
+    </button>
+    <button class="find m-press" type="button" onclick={openPalette} aria-keyshortcuts="Meta+K Control+K">
+      <SearchIcon name="search" size="0.9rem" />Поиск
+      <span class="kbds" aria-hidden="true"><span class="sx-kbd">{mac ? "⌘" : "Ctrl"}</span><span class="sx-kbd">K</span></span>
     </button>
 
     <div class="scroll-side">
@@ -383,17 +513,12 @@
         <span class="rcopy"><b>Оркестратор</b><small>проект isocode · main</small></span>
       </button>
 
-      <p class="t-label group">задачи</p>
-      <ul class="list">
-        {#each tasks as task, i (task.id)}
-          <li class="m-rise" style="--i:{i}">
-            <button class="row">
-              <MarkTile state={i === 0 && !merged ? "idle" : "done"} size={30} still />
-              <span class="rcopy"><b>{task.title}</b><small>{i === 0 ? (merged ? "слито · только что" : task.meta) : task.meta}</small></span>
-            </button>
-          </li>
-        {/each}
-      </ul>
+      <TaskFilters bind:filters total={taskEntries.length} found={visibleTasks.length} />
+      <TaskList
+        tasks={visibleTasks} total={taskEntries.length} {filters} filtered={filtersOn} activeId={activeTaskId || (tasks[0]?.id ?? "")}
+        onopen={openTask} onwiden={() => (filters = { ...filters, period: "all" })} onreset={() => (filters = emptyFilters())}
+      />
+      {#if navNote}<p class="navnote" role="status">{navNote}</p>{/if}
 
       <p class="t-label group">агенты</p>
       <ul class="list compact">
@@ -447,9 +572,9 @@
       <div class="stream" bind:this={content}>
         {#each turns as turn (turn.id)}
           {#if turn.role === "user"}
-            <div class="user m-rise"><div class="bubble">{turn.text}</div></div>
+            <div class="user m-rise" class:flash={flashTurn === turn.id} data-turn={turn.id}><div class="bubble">{turn.text}</div></div>
           {:else}
-            <div class="agent m-fade">
+            <div class="agent m-fade" class:flash={flashTurn === turn.id} data-turn={turn.id}>
               <div class="avatar"><MarkTile state={turn.live ? mark : merged ? "done" : "idle"} size={38} /></div>
               <div class="blocks">
                 <BlockList blocks={turn.blocks} oninspect={(b) => (selected = b)} {onpick} {onmerge} onstop={stop} />
@@ -515,7 +640,7 @@
           <dt>Файлы</dt><dd>{item.files.length}</dd>
         </dl>
         {#each item.files as file (file.path)}
-          <p class="t-label file">{file.path}</p>
+          <p class="t-label file" data-path={file.path}>{file.path}</p>
           <div class="hunk">
             {#each file.lines as line, j (j)}
               <div class="row-d {line.kind}"><span>{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span><code>{line.text}</code></div>
@@ -527,6 +652,10 @@
   {/if}
 </div>
 
+{#if paletteOpen}
+  <CommandPalette {corpus} {recent} source={searchSource} now={paletteNow} onopen={openResult} onclose={closePalette} />
+{/if}
+
 <style>
   .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); height: 100vh; height: 100dvh; background: var(--bg); }
   .app.with-panel { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w); }
@@ -537,6 +666,12 @@
   .new { display: flex; align-items: center; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-3); background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: 500; cursor: pointer; box-shadow: var(--shadow-1); transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-out); }
   .new:hover { border-color: var(--accent-strong); box-shadow: var(--shadow-2); }
   .new svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  .find { display: flex; align-items: center; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-3); background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--fs-sm); cursor: pointer; }
+  .find:hover { border-color: var(--border-strong); color: var(--text); }
+  .find .kbds { margin-left: auto; display: inline-flex; gap: 2px; }
+  .navnote { margin: var(--space-2); color: var(--text-muted); font-size: var(--fs-xs); }
+  .user, .agent { border-radius: var(--radius-md); transition: background-color var(--dur-slower) var(--ease-standard); }
+  .user.flash, .agent.flash { background: var(--accent-soft); }
   .scroll-side { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
   .group { margin: var(--space-4) var(--space-2) var(--space-1); }
   .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
