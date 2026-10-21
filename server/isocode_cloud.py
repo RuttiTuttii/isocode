@@ -377,8 +377,11 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 self._error(404, "not_found", "unknown path")
 
         def do_PUT(self) -> None:
-            if self.path.startswith("/v1/admin/assets/files/"):
-                self._admin_put_file(self.path[len("/v1/admin/assets/files/"):], gw.assets)
+            path, _, query = self.path.partition("?")
+            if path.startswith("/v1/admin/assets/files/"):
+                self._admin_put_file(path[len("/v1/admin/assets/files/"):], gw.assets, query)
+            elif path.startswith("/v1/admin/updates/files/") and query:
+                self._admin_put_file(path[len("/v1/admin/updates/files/"):], None, query)
             elif self.path == "/v1/admin/assets/manifest":
                 self._admin_put_assets_manifest()
             elif self.path.startswith("/v1/admin/updates/files/"):
@@ -448,9 +451,43 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 return False
             return True
 
-        def _admin_put_file(self, name: str, base: str | None = None) -> None:
+        def _admin_put_chunk(self, name: str, base: str | None, query: str) -> None:
+            # resumable upload for slow or flaky paths: PUT ...?offset=N&total=T with a chunk of at most 8 MB. the chunk must start
+            # exactly where the file stands (else 409 and {"have": N}, the client resumes from there); the last chunk publishes it
+            args = dict(p.partition("=")[::2] for p in query.split("&") if p)
+            try:
+                offset, total = int(args["offset"]), int(args["total"])
+                length = int(self.headers.get("Content-Length", "-1"))
+            except (KeyError, ValueError):
+                return self._error(400, "bad_request", "need integer offset, total and Content-Length")
+            if not (0 < total <= gw.settings.max_update_mb * 1_048_576 and 0 < length <= 8 * 1_048_576 and 0 <= offset <= total - length):
+                return self._error(413, "too_large", "chunk outside the file or larger than 8 MB")
+            folder = os.path.join(base or gw.updates, "files")
+            os.makedirs(folder, exist_ok=True)
+            part = os.path.join(folder, f".{name}.chunks")
+            have = os.path.getsize(part) if os.path.isfile(part) else 0
+            if offset == 0:
+                have = 0
+            if offset != have:
+                return self._send(409, {"error": {"type": "offset_mismatch", "message": "resume from have"}, "have": have})
+            data = self.rfile.read(length)
+            if len(data) != length:
+                return self._error(400, "bad_request", "body shorter than Content-Length")
+            with open(part, "wb" if offset == 0 else "ab") as fh:
+                fh.write(data)
+            have = offset + length
+            if have == total:
+                os.replace(part, os.path.join(folder, name))
+                log("update_file", name=name, bytes=total, chunked=True)
+            self._send(200, {"ok": True, "have": have, "done": have == total})
+
+        def _admin_put_file(self, name: str, base: str | None = None, query: str = "") -> None:
             if not self._admin_ok():
                 return
+            if query:
+                if not FILE_NAME.fullmatch(name):
+                    return self._error(400, "bad_request", "bad file name")
+                return self._admin_put_chunk(name, base, query)
             if not FILE_NAME.fullmatch(name):
                 return self._error(400, "bad_request", "bad file name")
             try:

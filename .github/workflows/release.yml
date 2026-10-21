@@ -163,6 +163,7 @@ jobs:
       API: https://moscow.fragmentzal.store/isocode/api
       ADMIN: ${{ secrets.ISOCODE_ADMIN_TOKEN }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -177,9 +178,10 @@ jobs:
           # the version is in the file name: a client in the middle of an update never meets new bytes under an old signature
           WINNAME="IsoCode_${VERSION}_x64-setup.exe"
           MACNAME="IsoCode_${VERSION}_aarch64.app.tar.gz"
-          put() { curl -fsS --retry 3 --retry-delay 5 --max-time 900 -X PUT -H "Authorization: Bearer $ADMIN" --data-binary "@$1" "$API/v1/admin/updates/files/$2"; echo; }
-          put "$win" "$WINNAME"
-          put "$mac" "$MACNAME"
+          # 2 MB chunks with retries and resume: a single long PUT stalls on the relay chain in front of the gateway
+          export ISOCODE_ADMIN_TOKEN="$ADMIN"
+          python3 scripts/upload_chunked.py "$win" "$API" "$WINNAME" updates
+          python3 scripts/upload_chunked.py "$mac" "$API" "$MACNAME" updates
           jq -n --arg v "$VERSION" --arg notes "IsoCode $VERSION" \
              --arg wf "$WINNAME" --arg ws "$(cat "$win.sig")" --arg mf "$MACNAME" --arg ms "$(cat "$mac.sig")" \
              '{version:$v, notes:$notes, pub_date:(now|todate), platforms:{"windows-x86_64":{file:$wf,signature:$ws},"darwin-aarch64":{file:$mf,signature:$ms}}}' > manifest.json

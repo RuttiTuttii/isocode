@@ -170,3 +170,28 @@ def test_fetch_stores_a_verified_file_and_rejects_a_wrong_one(gw, monkeypatch):
     assert httpx.get(f"{gw}/v1/assets/files/other.zip").status_code == 404            # nothing half-published
     monkeypatch.setattr(cloud.httpx, "stream", lambda *a, **k: _FakeStream(payload, status=404))
     assert httpx.post(f"{gw}/v1/admin/assets/fetch", json={**pin, "file": "third.zip"}, headers=ADMIN).status_code == 502
+
+
+def test_chunked_upload_resumes_and_publishes_only_when_complete(gw):
+    payload = bytes(range(256)) * 40            # 10240 bytes
+    name = "IsoCode_chunk.exe"
+    url = f"{gw}/v1/admin/updates/files/{name}"
+    parts = [payload[:4000], payload[4000:8000], payload[8000:]]
+    first = httpx.put(f"{url}?offset=0&total={len(payload)}", content=parts[0], headers=ADMIN)
+    assert first.json() == {"ok": True, "have": 4000, "done": False}
+    assert httpx.get(f"{gw}/v1/updates/files/{name}").status_code == 404                      # not published half-way
+    wrong = httpx.put(f"{url}?offset=7000&total={len(payload)}", content=parts[2], headers=ADMIN)
+    assert wrong.status_code == 409 and wrong.json()["have"] == 4000                          # tells where to resume
+    assert httpx.put(f"{url}?offset=4000&total={len(payload)}", content=parts[1], headers=ADMIN).json()["have"] == 8000
+    last = httpx.put(f"{url}?offset=8000&total={len(payload)}", content=parts[2], headers=ADMIN)
+    assert last.json() == {"ok": True, "have": len(payload), "done": True}
+    assert httpx.get(f"{gw}/v1/updates/files/{name}").content == payload
+
+
+def test_chunked_upload_rejects_bad_input_and_unauthorised_calls(gw):
+    url = f"{gw}/v1/admin/updates/files/c.exe"
+    assert httpx.put(f"{url}?offset=0&total=10", content=b"x").status_code == 403
+    assert httpx.put(f"{url}?offset=0", content=b"x", headers=ADMIN).status_code == 400
+    assert httpx.put(f"{url}?offset=5&total=10", content=b"x" * 9, headers=ADMIN).status_code == 413   # runs past the end
+    assert httpx.put(f"{url}?offset=0&total={10**12}", content=b"x", headers=ADMIN).status_code == 413
+    assert httpx.put(f"{gw}/v1/admin/updates/files/..%2Fx?offset=0&total=1", content=b"x", headers=ADMIN).status_code in (400, 404)

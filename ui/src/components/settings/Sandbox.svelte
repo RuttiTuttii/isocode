@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { runImagePull, runImageStatus, type ImageStatus } from "../../lib/api";
   import { activeSandbox, checkById, type PreflightReport } from "../../lib/setup";
+  import { projects } from "../../lib/projectStore.svelte";
   import { isFailure } from "../../lib/types";
   import SettingRow from "./SettingRow.svelte";
 
@@ -11,7 +12,8 @@
     report: PreflightReport | null;
     root?: string;
   }
-  let { report, root = "." }: Props = $props();
+  let { report, root: rootProp = "." }: Props = $props();
+  const root = $derived(projects.root || rootProp);
 
   const active = $derived(activeSandbox(report));
   const row = $derived(checkById(report, "sandbox"));

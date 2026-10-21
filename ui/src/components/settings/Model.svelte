@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { guestStatus } from "../../lib/api";
   import { dayFraction, dayTotal, formatTokens, quotaPct, resetLine, type GuestQuota, type GuestResult } from "../../lib/guest";
+  import { projects } from "../../lib/projectStore.svelte";
   import { loadSetup, providerPresets } from "../../lib/setup";
   import type { StubState } from "../../lib/settings";
   import SettingRow from "./SettingRow.svelte";
@@ -39,7 +40,7 @@
       return;
     }
     loading = true;
-    const r: GuestResult = stub ? { ok: true, quota: stubQuota() } : await guestStatus(setup.root);
+    const r: GuestResult = stub ? { ok: true, quota: stubQuota() } : await guestStatus(projects.userRoot || setup.root);
     result = r;
     loading = false;
     onmodel?.(r.ok ? "guest" : "", r.ok ? quotaPct(r.quota) : null);
