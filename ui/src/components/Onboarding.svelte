@@ -17,6 +17,7 @@
   import StepRail from "./onboarding/StepRail.svelte";
   import CheckRow from "./onboarding/CheckRow.svelte";
   import Notice from "./onboarding/Notice.svelte";
+  import GitFix from "./git/GitFix.svelte";
 
   interface Props {
     onfinish: () => void;
@@ -47,6 +48,8 @@
   // a blocking check takes over the stage; retry re-runs the very same call
   type Critical = { report: PreflightReport; retry: () => Promise<PreflightReport | FailureEnvelope>; resolve: (r: PreflightReport) => void };
   let critical = $state<Critical | null>(null);
+  // the step where the git name form was used: it stays visible there after the warning is gone
+  let identityStep = $state<StepId | "">("");
   let image = $state<ImageStatus | null>(null);
   // which way the steps slide: forward comes in from the right, back from the left
   let dir = $state(1);
@@ -81,6 +84,7 @@
     error = "";
     note = "";
     critical = null;
+    identityStep = "";
     step = to;
     if (to === "system") void checkSystem();
     // a remembered guest choice only stands while the service answers
@@ -298,11 +302,15 @@
     {/if}
   </ul>
   {#if list && !busy}
-    {#each warnings as c (c.id)}
+    {#each warnings.filter((c) => c.id !== "git_identity") as c (c.id)}
       <Notice tone="warning" title={c.title}>
         <p>{c.hint || c.detail}</p>
       </Notice>
     {/each}
+    <!-- the nameless git gets fields instead of a hint; the form stays on this step after saving so "Сохранено" is seen -->
+    {#if warnings.some((c) => c.id === "git_identity") || identityStep === step}
+      <GitFix report={list} mode="identity" recheck={() => runPreflight(step === "system" ? "." : rootPath, step === "system" ? "system" : "project")} onchanged={(r) => { identityStep = step; if (step === "system") system = r; else project = r; }} />
+    {/if}
   {/if}
 {/snippet}
 
