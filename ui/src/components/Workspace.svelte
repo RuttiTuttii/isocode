@@ -576,7 +576,7 @@
     <header class="top">
       <div class="title">
         <h1>Оркестратор</h1>
-        <span class="sub">проект <code>{projectName}</code> · ветка <code>{projectBranch}</code>{#if demo && turns.length} · задача 014{:else if taskBlock} · задача {taskBlock.taskId}{/if}</span>
+        <span class="sub" title="проект {projectName} · ветка {projectBranch}">проект <code>{projectName}</code> · ветка <code>{projectBranch}</code>{#if demo && turns.length} · задача 014{:else if taskBlock} · задача {taskBlock.taskId}{/if}</span>
       </div>
       <div class="head-right">
         <div class="usage" title="Токены в этой сессии">
@@ -723,6 +723,7 @@
   .title { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   h1 { margin: 0; font: 400 var(--fs-2xl) / 1.1 var(--font-display); letter-spacing: var(--tracking-tight); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { color: var(--text-muted); font-size: var(--fs-xs); }
+  .title .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sub code { font: var(--fs-xs) var(--font-mono); color: var(--text); }
   .head-right { display: flex; align-items: center; gap: var(--space-3); flex: none; }
   .usage { display: flex; align-items: center; gap: var(--space-4); padding: 5px var(--space-4); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-pill); font-size: var(--fs-xs); box-shadow: var(--shadow-1); }

@@ -44,7 +44,8 @@ function seed(): Entry[] {
   const isocode = entry("isocode", `${HOME}/code/isocode`, 5);
   const long = entry(LONG_NAME, LONG_PATH, mode === "long" ? 1 : 40, true, "release/2.0-billing-partners");
   const gost = entry("gost-standardizer-mcp", `${DIR}/gost-standardizer-mcp`, 90);
-  const landing = entry("landing-page", `${DIR}/landing-page`, mode === "unavailable" ? 0 : 200, mode !== "unavailable", "main");
+  // its folder is gone in every list (the design shows it dimmed in the switcher); in "unavailable" it is also the one that was open
+  const landing = entry("landing-page", `${DIR}/landing-page`, mode === "unavailable" ? 0 : 200, false, "main");
   return [isocode, long, gost, landing];
 }
 

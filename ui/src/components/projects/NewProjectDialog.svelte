@@ -320,7 +320,7 @@
   </div>
 
   <footer>
-    <span class="hint"><span class="k-kbd">esc</span> закрыть</span>
+    <span class="hint">{#if !busy}<span class="k-kbd">esc</span> закрыть{/if}</span>
     <button class="k-btn k-ghost" type="button" disabled={busy} onclick={close}>Отмена</button>
     {#if busy}
       <button class="k-btn k-primary" type="button" disabled aria-busy="true"><svg class="k-spin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /></svg>{model.mode === "open" ? "Открываем…" : "Создаём…"}</button>

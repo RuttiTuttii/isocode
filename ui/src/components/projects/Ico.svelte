@@ -28,7 +28,7 @@
     chevrons: "m8 10 4-4 4 4 M8 14l4 4 4-4",
     chevron: "m6 9 6 6 6-6",
     slash: "M15 4 9 20",
-    theme: "M12 4a8 8 0 1 0 0 16z",
+    theme: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z",
     copy: "M9 9h10v11H9z M5 15V4h10",
     container: "M4 8h16v10H4z M4 12h16 M8 8V6h8v2",
     globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M3 12h18 M12 3c3 3 3 15 0 18 M12 3c-3 3-3 15 0 18",
@@ -37,4 +37,8 @@
   };
 </script>
 
-<svg class="k-ico {klass}" viewBox="0 0 24 24" aria-hidden="true"><path d={paths[name]} /></svg>
+<svg class="k-ico {klass}" viewBox="0 0 24 24" aria-hidden="true">
+  <path d={paths[name]} />
+  <!-- the contrast sign is a circle with one half filled -->
+  {#if name === "theme"}<path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" />{/if}
+</svg>

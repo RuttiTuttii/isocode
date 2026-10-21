@@ -486,7 +486,7 @@
             </div>
           </div>
           {#if guest.phase !== "ok" && !lockedReason}
-            <ul class="facts"><li><Ico name="clock" />до <b class="num">250&nbsp;000</b> токенов всего</li><li><Ico name="clock" />до <b class="num">50&nbsp;000</b> в день</li></ul>
+            <ul class="facts"><li><Ico name="clock" /><span>до <b class="num">250&nbsp;000</b> токенов всего</span></li><li><Ico name="clock" /><span>до <b class="num">50&nbsp;000</b> в день</span></li></ul>
           {/if}
           {#if guest.phase === "busy"}
             <div class="k-notice busy" role="status" aria-live="polite">

@@ -6,6 +6,7 @@
 import { inTauri } from "./env";
 import { pickInitial, type Project, type ProjectFailure } from "./projects";
 import { runProjectForget, runProjectList, runProjectOpen, runProjectProbe, runProjectRelocate } from "./projectsApi";
+import { previewFinished } from "./preview";
 import { loadSetup } from "./setup";
 
 const LAST_KEY = "isocode.project";
@@ -70,7 +71,8 @@ class ProjectStore {
     this.warning = result.warning;
     this.list = result.projects;
     if (result.projects.length === 0) await this.adoptLegacy();
-    this.currentId = pickInitial(this.list, read(LAST_KEY), result.lastId);
+    // a browser preview of a state (#/?projects=...) shows that state, not what an earlier visit remembered
+    this.currentId = pickInitial(this.list, previewFinished() ? "" : read(LAST_KEY), result.lastId);
     if (this.currentId) write(LAST_KEY, this.currentId);
     this.status = "ready";
     this.error = "";

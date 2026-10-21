@@ -2,7 +2,7 @@
   // top of the sidebar: which project is open, and a popover to change it, search it, make a new one.
   // the button is a listbox trigger; the popover keeps the focus in the search field and moves a selection with the arrows
   // (combobox pattern), Enter opens the selected project, Esc closes and gives the focus back to the button
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { filterProjects, moveSelection, projectLine, tildePath } from "../../lib/projects";
   import { projects, projectUi } from "../../lib/projectStore.svelte";
   import Ico from "./Ico.svelte";
@@ -23,11 +23,13 @@
 
   // the switcher is opened from outside too (cmd+O, "Открыть другой проект"): the flag lives in projectUi
   $effect(() => {
-    if (projectUi.switcher) {
+    if (!projectUi.switcher) return;
+    // only the flag is tracked: resetting the query must not re-run this when the person types
+    untrack(() => {
       query = "";
-      sel = Math.max(0, shown.findIndex((p) => p.id !== projects.currentId));
+      sel = Math.max(0, projects.list.findIndex((p) => p.id !== projects.currentId));
       void tick().then(() => search?.focus());
-    }
+    });
   });
 
   function toggle() {
@@ -197,6 +199,7 @@
   .q { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
   .q :global(.k-ico) { color: var(--text-muted); }
   .q input { flex: 1; min-width: 0; border: 0; background: transparent; height: var(--control-h); outline: none; font-size: var(--fs-sm); color: var(--text); }
+  .q input:focus-visible { box-shadow: none; }
   .q input::placeholder { color: var(--text-faint); }
   .q:has(input:focus-visible) { box-shadow: inset 0 -2px 0 var(--accent-strong); }
   ul { list-style: none; margin: 0; padding: var(--space-1); overflow: auto; display: grid; gap: 1px; }
