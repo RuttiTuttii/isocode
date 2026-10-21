@@ -681,6 +681,7 @@ export function formatWhen(iso: string, now: number): string {
 }
 
 export function formatDuration(ms: number): string {
+  if (ms < 100) return "< 0.1 с";
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)} с`;
   const min = Math.floor(ms / 60_000);
   const sec = Math.round((ms % 60_000) / 1000);

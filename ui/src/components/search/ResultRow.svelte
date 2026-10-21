@@ -51,7 +51,7 @@
       <span class="ki cmd" aria-hidden="true">$</span>
       <span class="o-tx">
         <span class="o-t code"><Highlight text={item.title} ranges={item.match} /></span>
-        <span class="o-s">{author} · {item.task.title}{item.duration_ms ? ` · ${formatDuration(item.duration_ms)}` : ""}</span>
+        <span class="o-s">{author} · {item.task.title}{item.duration_ms !== undefined ? ` · ${formatDuration(item.duration_ms)}` : ""}</span>
       </span>
     {/if}
     <span class="o-m">

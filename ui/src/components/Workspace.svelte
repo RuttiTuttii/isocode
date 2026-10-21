@@ -415,7 +415,7 @@
       title: t.title,
       branch: i === 0 && taskBlock ? taskBlock.branch : demo ? (i === 0 ? t.meta : `task/${t.id}`) : t.meta,
       status: i === 0 ? phaseStatus : "merged",
-      role: i === 0 && activeDelegation?.agent === "reviewer" ? "reviewer" : "worker",
+      role: i === 0 && (activeDelegation?.agent === "reviewer" || phaseStatus === "review") ? "reviewer" : "worker",
       createdAt: i === 0 ? loadedAt : loadedAt - i * 86_400_000,
     }));
     return [...own, ...(stub?.tasks ?? []).filter((t) => !own.some((o) => o.id === t.id))];
@@ -423,12 +423,15 @@
   const filtersOn = $derived(activeCount(filters) > 0);
   const visibleTasks = $derived(filtersOn ? filterTasks(taskEntries, filters, Date.now()) : taskEntries);
   const corpus = $derived.by((): Corpus => {
-    const live = corpusFromTurns(turns, tasks[0]?.id ?? "dialog", Date.now(), firstSeen);
+    const id = tasks[0]?.id ?? "dialog";
+    const live = corpusFromTurns(turns, id, Date.now(), firstSeen);
+    // the open task speaks for itself, the stand-in history only adds the others
+    const others = <T extends { taskId: string }>(list: T[] | undefined) => (list ?? []).filter((x) => x.taskId !== id);
     return {
       tasks: taskEntries,
-      messages: [...live.messages, ...(stub?.messages ?? [])],
-      files: [...live.files, ...(stub?.files ?? [])],
-      commands: [...live.commands, ...(stub?.commands ?? [])],
+      messages: [...live.messages, ...others(stub?.messages)],
+      files: [...live.files, ...others(stub?.files)],
+      commands: [...live.commands, ...others(stub?.commands)],
     };
   });
   const searchSource = withDebug(localSource(() => corpus));
@@ -464,7 +467,7 @@
     const anchor = item.target.anchor ?? "";
     const block = item.target.view === "changes" || item.target.view === "terminal" ? findBlock(turns, anchor) : null;
     if (!loaded || (item.kind !== "task" && !block && !scroller?.querySelector(`[data-turn="${CSS.escape(anchor)}"]`))) {
-      navNote = `«${item.task.title}»: диалог этой задачи в браузерном режиме не загружается`;
+      navNote = `«${item.task.title}»: в браузерном режиме открыть можно только загруженный диалог, остальное записано для примера`;
       setTimeout(() => (navNote = ""), 5000);
       return;
     }

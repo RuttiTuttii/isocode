@@ -72,7 +72,7 @@ const commandTemplates: [string, number, number][] = [
 const authors: Exclude<Author, "refiner">[] = ["worker", "reviewer", "orchestrator", "user"];
 const phrases: Record<Exclude<Author, "refiner">, string[]> = {
   user: [
-    "прогони тесты целиком, не только auth",
+    "прогони test целиком, не только auth",
     "сделай это отдельным коммитом",
     "почему тест падает только на macOS",
     "добавь тест на повторный вызов",
@@ -83,15 +83,15 @@ const phrases: Record<Exclude<Author, "refiner">, string[]> = {
     "ревьюер просит поправить тест, запускаю исправление",
   ],
   worker: [
-    "добавил тест на гонку, он падал до правки и проходит после",
+    "добавил test_concurrent_refresh_waits, он падал до правки и проходит после",
     "переписал обработку ошибок, старые тесты остались зелёными",
-    "вынес общий код в модуль, тесты на него в отдельном файле",
-    "запустил тесты: 14 прошли, 0 упали",
+    "вынес общий код в модуль, test-файл для него отдельно",
+    "запустил test-набор: 14 прошли, 0 упали",
   ],
   reviewer: [
-    "тесты покрывают основной путь, граничный случай с пустым вводом не проверен",
+    "test покрывает основной путь, граничный случай с пустым вводом не проверен",
     "секретов в diff нет, границы ветки соблюдены, тест на откат добавьте",
-    "замечание: имя теста не описывает проверяемое поведение",
+    "замечание: имя test_it_works не описывает проверяемое поведение",
   ],
 };
 
@@ -116,6 +116,9 @@ export function stubCorpus(now: number): Corpus {
       messages.push({ id: `stub-h${i}`, taskId: first.id, author, text, at: now - ago, anchor: `stub-h${i}`, view: author === "reviewer" ? "review" : "dialog" }),
     );
   }
+
+  const limit = seeds[5];
+  if (limit) messages.push({ id: "stub-h9", taskId: limit.id, author: "reviewer", text: "ретраи после refresh token не считаются за новые запросы к провайдеру", at: now - limit.age + 5 * MIN, anchor: "stub-h9", view: "review" });
 
   // the rest: four to six replies per task from the templates, deterministic
   seeds.forEach((s, ti) => {

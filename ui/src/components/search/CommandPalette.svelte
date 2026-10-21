@@ -4,7 +4,7 @@
   // tasks are searched on every key press, the other groups go through `source` (debounce 120 ms, a late answer is dropped)
   import { onMount, untrack } from "svelte";
   import {
-    GROUPS, GROUP_LABEL, GROUP_LIMIT, destination, fixLayout, groupsFor, moreLabel, parseQuery, plainItem, plural, rebuildQuery, searchTasks, searchedLine,
+    GROUP_LABEL, GROUP_LIMIT, destination, fixLayout, groupsFor, moreLabel, parseQuery, plainItem, plural, rebuildQuery, searchTasks, searchedLine,
     latestRefs, type Corpus, type GroupKind, type ItemRef, type SearchItem,
   } from "../../lib/search";
   import type { GroupSource } from "../../lib/searchSource";
@@ -133,6 +133,7 @@
       limits = { ...GROUP_LIMIT };
       suggestion = null;
       clearTimeout(timer);
+      if (body) body.scrollTop = 0;
       if (q.empty) {
         slots = { messages: blank(), files: blank(), commands: blank() };
         slow = false;
@@ -306,7 +307,7 @@
         <Icon name="err" />
         <b>Поиск не сработал</b>
         <code>{failed[0]?.error}</code>
-        <button class="sx-btn" type="button" onclick={() => kinds.forEach((k) => k !== "tasks" && arm(k as AsyncKind))}>Повторить</button>
+        <button class="sx-btn" type="button" onclick={() => { input?.focus(); kinds.forEach((k) => k !== "tasks" && arm(k as AsyncKind)); }}>Повторить</button>
       </div>
     {:else if none}
       <div class="p-empty">
@@ -314,7 +315,7 @@
         <p class="t-heading">По «{parsed.text}» ничего</p>
         <p>{searchedLine(corpus, kinds)} Файлы вне diff и вывод команд не ищутся.</p>
         {#if suggestion}
-          <div class="sugg"><button class="sx-btn" type="button" onclick={() => (query = rebuildQuery(parsed, suggestion ?? ""))}>Похоже на раскладку: искать «{suggestion}»</button></div>
+          <div class="sugg"><button class="sx-btn" type="button" onclick={() => { input?.focus(); query = rebuildQuery(parsed, suggestion ?? ""); }}>Похоже на раскладку: искать «{suggestion}»</button></div>
         {/if}
       </div>
     {:else}
@@ -325,7 +326,7 @@
             <Icon name="err" />
             <b>Не получилось поискать в {IN[view.kind]}</b>
             <code>{view.error}</code>
-            <button class="sx-btn" type="button" onclick={() => arm(view.kind as AsyncKind)}>Повторить</button>
+            <button class="sx-btn" type="button" onclick={() => { input?.focus(); arm(view.kind as AsyncKind); }}>Повторить</button>
           </div>
         {:else if view.items.length}
           <div role="group" aria-label="{GROUP_LABEL[view.kind]}, {view.total}">
