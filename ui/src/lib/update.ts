@@ -7,6 +7,28 @@
 export const FIRST_CHECK_MS = 5_000;
 export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 
+// ---- the "check automatically" flag (settings, «Обновления»). on by default; off stops the background checks only,
+// the button and the install still work. read at every tick, so the switch takes effect without a restart
+export const AUTO_CHECK_KEY = "isocode.update.auto";
+
+export type FlagStore = { getItem(key: string): string | null };
+
+export function autoCheckEnabled(store: FlagStore | null | undefined): boolean {
+  try {
+    return !store || store.getItem(AUTO_CHECK_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function browserFlagStore(): FlagStore | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
 export type UpdateInfo = { version: string; notes: string };
 
 // what the updater plugin reports while a file downloads
@@ -124,7 +146,7 @@ export function previewMode(hash: string): PreviewMode | null {
   return PREVIEW_MODES.find((m) => m === value) ?? null;
 }
 
-export function createUpdater(port: UpdaterPort, onChange: (s: UpdaterState) => void) {
+export function createUpdater(port: UpdaterPort, onChange: (s: UpdaterState) => void, auto: () => boolean = () => autoCheckEnabled(browserFlagStore())) {
   let state = initialState();
   let found: FoundUpdate | null = null;
   let busy = false;
@@ -201,8 +223,8 @@ export function createUpdater(port: UpdaterPort, onChange: (s: UpdaterState) => 
   function start(firstDelay = FIRST_CHECK_MS) {
     void init().then(() => {
       if (state.portable !== false) return;
-      first = setTimeout(() => void checkNow(), firstDelay);
-      every = setInterval(() => void checkNow(), CHECK_EVERY_MS);
+      first = setTimeout(() => auto() && void checkNow(), firstDelay);
+      every = setInterval(() => auto() && void checkNow(), CHECK_EVERY_MS);
     });
   }
 

@@ -15,8 +15,9 @@
 
 
 @media (prefers-reduced-motion: reduce) {
-  .glyph, .glyph * { animation: none !important; transition: none !important; }
+  :root:not([data-motion="full"]) .glyph, :root:not([data-motion="full"]) .glyph * { animation: none !important; transition: none !important; }
 }
+:root[data-motion="reduced"] .glyph, :root[data-motion="reduced"] .glyph *,
 :root[data-motion="off"] .glyph, :root[data-motion="off"] .glyph * { animation: none !important; transition: none !important; }
 
 /* dense lists: freeze every loop, the glyph shows its resting pose */

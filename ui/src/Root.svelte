@@ -8,11 +8,13 @@
   import Onboarding from "./components/Onboarding.svelte";
   import Login from "./components/login/Login.svelte";
   import TitleBar, { titleBarVisible } from "./components/TitleBar.svelte";
+  import Settings from "./components/settings/Settings.svelte";
   import Workspace from "./components/Workspace.svelte";
   import AgentMark from "./components/ui/AgentMark.svelte";
   import { runPreflight } from "./lib/api";
   import { inTauri } from "./lib/env";
   import { blockingChecks, loadSetup, type PreflightReport } from "./lib/setup";
+  import { parseSettingsHash } from "./lib/settings";
   import "./lib/theme.svelte";
 
   let hash = $state(location.hash);
@@ -22,6 +24,23 @@
   // (the browser preview keeps it once asked for: screens rewrite the hash and drop the query)
   let titlebar = $state(titleBarVisible(location.hash));
   let finished = $state(loadSetup().done);
+
+  // settings (#/settings, #/settings/<section>) open over the workspace, which stays mounted so closing brings back the same place
+  const settings = $derived(parseSettingsHash(hash));
+  let backTo = "#/";
+  function onhash() {
+    if (!settings.open && parseSettingsHash(location.hash).open) backTo = hash && hash !== "#" ? hash : "#/";
+    hash = location.hash;
+    if (!titlebar && titleBarVisible(hash)) titlebar = true;
+  }
+  const closeSettings = () => (location.hash = backTo);
+  // ⌘, / Ctrl+, opens the settings from anywhere and closes them again
+  function onkey(e: KeyboardEvent) {
+    if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || (e.key !== "," && e.code !== "Comma")) return;
+    e.preventDefault();
+    if (settings.open) closeSettings();
+    else location.hash = "#/settings";
+  }
 
   const guarded = inTauri() || location.hash.includes("preflight=") || location.search.includes("preflight=");
   let gate = $state<"checking" | "blocked" | "open">(guarded ? "checking" : "open");
@@ -47,7 +66,7 @@
   }
 </script>
 
-<svelte:window onhashchange={() => { hash = location.hash; if (!titlebar && titleBarVisible(hash)) titlebar = true; }} />
+<svelte:window onhashchange={onhash} onkeydown={onkey} />
 
 {#if titlebar}<TitleBar />{/if}
 
@@ -62,10 +81,11 @@
   <DesignSystem />
 {:else if route === "#/login"}
   <Login />
-{:else if route === "#/setup" || !finished}
+{:else if route === "#/setup" || (!finished && !(settings.open && !inTauri()))}
   <Onboarding onfinish={finish} />
 {:else}
-  <Workspace />
+  {#if finished}<div class="keep" hidden={settings.open} inert={settings.open}><Workspace /></div>{/if}
+  {#if settings.open}<Settings section={settings.section} stub={settings.state} onclose={closeSettings} />{/if}
 {/if}
 
 <style>

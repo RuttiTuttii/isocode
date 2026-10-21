@@ -15,7 +15,6 @@
   import MarkTile from "./ui/MarkTile.svelte";
   import Odometer from "./ui/Odometer.svelte";
   import StatusPill from "./ui/StatusPill.svelte";
-  import Toggle from "./ui/Toggle.svelte";
   import BlockList from "./chat/BlockList.svelte";
   import Composer from "./chat/Composer.svelte";
   import CommandPalette from "./search/CommandPalette.svelte";
@@ -548,8 +547,10 @@
     </div>
 
     <div class="side-foot">
-      <Toggle label="тёмная тема" checked={preferences.theme === "dark"} onchange={(on) => preferences.setTheme(on ? "dark" : "light")} />
-      <Toggle label="без анимаций" checked={preferences.motion === "off"} onchange={(on) => preferences.setMotion(on ? "off" : "full")} />
+      <a class="gear" href="#/settings" aria-keyshortcuts="Meta+, Control+,">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>Настройки
+        <span class="kbds" aria-hidden="true"><span class="sx-kbd">{mac ? "⌘" : "Ctrl"}</span><span class="sx-kbd">,</span></span>
+      </a>
       <a class="ds" href="#/login">гость и квота</a>
       <a class="ds" href="#/setup">настройка</a>
       <UpdateBar />
@@ -693,6 +694,10 @@
   .led { width: 8px; height: 8px; margin: 0 7px; border-radius: 50%; background: var(--mark-ok); }
   .led.off { background: var(--mark-warn); }
   .side-foot { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4) var(--space-2) 0; border-top: 1px solid var(--border); }
+  .gear { display: flex; align-items: center; gap: var(--space-2); height: var(--control-h); padding: 0 var(--space-2); border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--fs-sm); text-decoration: none; }
+  .gear:hover { color: var(--text); background: var(--surface-sunken); }
+  .gear svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .gear .kbds { margin-left: auto; display: inline-flex; gap: 2px; }
   .ds { color: var(--text-muted); font-size: var(--fs-xs); text-decoration: none; }
   .ds:hover { color: var(--accent-text); }
 

@@ -34,8 +34,9 @@
   --slide: 24px;
 }
 
+/* the system asks for less motion, unless the person set the level themselves (settings: data-motion="full" plays everything) */
 @media (prefers-reduced-motion: reduce) {
-  :root {
+  :root:not([data-motion="full"]) {
     --dur-instant: 1ms;
     --dur-fast: 1ms;
     --dur-base: 1ms;
@@ -117,14 +118,20 @@
 /* streaming tokens: each new chunk fades in rather than snapping */
 .m-token { animation: m-fade var(--dur-base) var(--ease-standard) both; }
 
-/* continuous loops stop for reduced motion, they are decoration */
+/* continuous loops stop for reduced motion, they are decoration (levels "reduced" and "off" too, see settings) */
 @media (prefers-reduced-motion: reduce) {
-  .m-live::before, .m-live::after, .m-shimmer, .m-spin, .m-caret::after { animation: none; }
-  .m-live::after { opacity: 0; }
+  :root:not([data-motion="full"]) .m-live::before, :root:not([data-motion="full"]) .m-live::after, :root:not([data-motion="full"]) .m-shimmer, :root:not([data-motion="full"]) .m-spin, :root:not([data-motion="full"]) .m-caret::after { animation: none; }
+  :root:not([data-motion="full"]) .m-live::after { opacity: 0; }
 }
 :root[data-motion="off"] .m-live::before,
 :root[data-motion="off"] .m-live::after,
 :root[data-motion="off"] .m-shimmer,
 :root[data-motion="off"] .m-spin,
-:root[data-motion="off"] .m-caret::after { animation: none; }
-:root[data-motion="off"] .m-live::after { opacity: 0; }
+:root[data-motion="off"] .m-caret::after,
+:root[data-motion="reduced"] .m-live::before,
+:root[data-motion="reduced"] .m-live::after,
+:root[data-motion="reduced"] .m-shimmer,
+:root[data-motion="reduced"] .m-spin,
+:root[data-motion="reduced"] .m-caret::after { animation: none; }
+:root[data-motion="off"] .m-live::after,
+:root[data-motion="reduced"] .m-live::after { opacity: 0; }
