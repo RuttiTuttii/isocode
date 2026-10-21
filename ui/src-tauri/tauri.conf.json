@@ -24,6 +24,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "externalBin": [
       "binaries/harness"
     ],
@@ -36,6 +37,17 @@
     ],
     "resources": {
       "../../build/wasi-assets/": "wasi/"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJFNzU0NEM2MzMxMTFGMzEKUldReEh4RXp4a1IxTHJSTG9Tc0FmcjljcXk0QzNFeGx4ZDRYRFFlTS9nL1BOWmIwa0d4OXJPUnQK",
+      "endpoints": [
+        "https://moscow.fragmentzal.store/isocode/api/v1/updates/{{target}}/{{arch}}/{{current_version}}"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }
