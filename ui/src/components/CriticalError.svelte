@@ -236,7 +236,7 @@
 <style>
   /* flat paper in one colour, like the setup rail: no card, no frame */
   .critical { display: grid; place-items: center; width: 100%; padding: var(--space-6) 0; background: var(--bg); color: var(--text); opacity: 1; transition: opacity var(--dur-slow) var(--ease-standard); animation: m-fade var(--dur-slow) var(--ease-out) both; }
-  .critical.full { min-height: 100vh; min-height: 100dvh; padding: var(--space-7) var(--space-6); }
+  .critical.full { min-height: calc(100vh - var(--titlebar-h)); min-height: calc(100dvh - var(--titlebar-h)); padding: var(--space-7) var(--space-6); }
   .critical.leaving { opacity: 0; }
   .column { display: flex; flex-direction: column; gap: var(--space-4); width: min(640px, 100%); }
 

@@ -528,7 +528,7 @@
 </div>
 
 <style>
-  .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); height: 100vh; height: 100dvh; background: var(--bg); }
+  .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); height: calc(100vh - var(--titlebar-h)); height: calc(100dvh - var(--titlebar-h)); background: var(--bg); }
   .app.with-panel { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w); }
 
   .side { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-5) var(--space-4) var(--space-4); background: var(--surface); border-right: 1px solid var(--border); min-height: 0; }
@@ -615,7 +615,7 @@
 
   @media (max-width: 1100px) {
     .app.with-panel { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
-    .panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(var(--panel-w), 100vw); z-index: var(--z-modal); }
+    .panel { position: fixed; top: var(--titlebar-h); right: 0; bottom: 0; width: min(var(--panel-w), 100vw); z-index: var(--z-modal); }
   }
   @media (max-width: 1000px) { .usage { display: none; } }
   @media (max-width: 820px) {

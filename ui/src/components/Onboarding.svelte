@@ -571,13 +571,13 @@
 </div>
 
 <style>
-  .setup { display: grid; grid-template-columns: 300px minmax(0, 1fr); align-items: start; min-height: 100vh; min-height: 100dvh; background: var(--bg); }
+  .setup { display: grid; grid-template-columns: 300px minmax(0, 1fr); align-items: start; min-height: calc(100vh - var(--titlebar-h)); min-height: calc(100dvh - var(--titlebar-h)); background: var(--bg); }
   /* the rail stays put while a tall step scrolls */
-  .setup > :global(.rail) { position: sticky; top: 0; height: 100vh; height: 100dvh; overflow-y: auto; }
+  .setup > :global(.rail) { position: sticky; top: var(--titlebar-h); height: calc(100vh - var(--titlebar-h)); height: calc(100dvh - var(--titlebar-h)); overflow-y: auto; }
 
   /* one flat colour behind rail and sheet: no seam between them */
   .stage {
-    position: relative; display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: var(--space-7) var(--space-6);
+    position: relative; display: grid; place-items: center; min-height: calc(100vh - var(--titlebar-h)); min-height: calc(100dvh - var(--titlebar-h)); padding: var(--space-7) var(--space-6);
   }
   .critical-wrap { width: min(640px, 100%); }
 
