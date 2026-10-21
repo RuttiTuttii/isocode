@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  activeSandbox, attentionChecks, blockingChecks, guestAvailable, guestReason, providerIdFor, providerPresets, reportText, rowState,
+  activeSandbox, attentionChecks, blockingChecks, guestAvailable, guestReason, providerIdFor, shouldAutoGuest, providerPresets, reportText, rowState,
   type PreflightCheck, type PreflightReport,
 } from "../src/lib/setup.ts";
 
@@ -51,4 +51,17 @@ test("provider names: stable for known endpoints, host-based for other openai-pr
   assert.equal(providerIdFor(byId("anthropic"), "https://api.anthropic.com"), "anthropic");
   assert.equal(providerIdFor(byId("selfhosted"), "http://localhost:11434"), "selfhosted");
   assert.equal(providerIdFor(byId("guest"), ""), "isocode");
+});
+
+test("the guest connects by itself only on a clean first pass with the service answering", () => {
+  const clean = { available: true, direct: false, userPicked: false, attempted: false };
+  assert.equal(shouldAutoGuest(clean), true);
+  assert.equal(shouldAutoGuest({ ...clean, available: false }), false);
+  assert.equal(shouldAutoGuest({ ...clean, savedProvider: "anthropic" }), false);
+  assert.equal(shouldAutoGuest({ ...clean, savedProvider: "guest" }), false);
+  assert.equal(shouldAutoGuest({ ...clean, done: true }), false);
+  assert.equal(shouldAutoGuest({ ...clean, direct: true }), false);
+  assert.equal(shouldAutoGuest({ ...clean, userPicked: true }), false);
+  // cancelled, failed or succeeded once: never again, so a step back cannot loop
+  assert.equal(shouldAutoGuest({ ...clean, attempted: true }), false);
 });
