@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import socket
 import stat
@@ -835,7 +836,8 @@ def test_key_stdin_saves_secret_owner_only_and_keeps_it_out_of_yaml(project, run
               stdin=fresh + "\n")
     expect_ok(res)
     assert fresh in read_secrets(project).values()
-    assert stat.S_IMODE(secrets_path(project).stat().st_mode) == 0o600
+    if os.name != "nt":  # у windows нет posix-прав, файл наследует ACL профиля
+        assert stat.S_IMODE(secrets_path(project).stat().st_mode) == 0o600
     assert fresh not in (project / "config.yaml").read_text(encoding="utf-8")
     assert fresh not in res.out + res.err
     assert load_config(project / "config.yaml").providers[0].api_key == fresh

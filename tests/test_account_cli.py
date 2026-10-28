@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import socket
 import stat
 import sys
@@ -149,7 +150,8 @@ def test_register_stores_session_under_isocode_session_with_mode_0600(svc, proje
     expect_ok(auth(run, "register", project, svc.url, PASSWORD))
     session = read_secrets(project)["ISOCODE_SESSION"]
     assert session.startswith("isu_")
-    assert stat.S_IMODE(secrets_path(project).stat().st_mode) == 0o600
+    if os.name != "nt":  # у windows нет posix-прав, файл наследует ACL профиля
+        assert stat.S_IMODE(secrets_path(project).stat().st_mode) == 0o600
     assert svc.me(session).status_code == 200
 
 
