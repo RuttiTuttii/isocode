@@ -6,12 +6,14 @@ needs no new packages. the desktop app sees it as a normal `openai` provider, no
     python server/isocode_cloud.py issue --label demo --quota 2000000
     python server/isocode_cloud.py serve
     python server/isocode_cloud.py usage
+    python server/isocode_cloud.py create-admin --login root_ops < password.txt
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import hashlib
 import hmac
 import json
@@ -22,10 +24,13 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 import httpx
 
@@ -49,11 +54,54 @@ CREATE TABLE IF NOT EXISTS signups (ip TEXT NOT NULL, day TEXT NOT NULL, n INTEG
 CREATE TABLE IF NOT EXISTS ip_usage (ip TEXT NOT NULL, day TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (ip, day));
 CREATE TABLE IF NOT EXISTS global_usage (day TEXT PRIMARY KEY, used INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+    id          TEXT PRIMARY KEY,           -- uuid4 hex
+    login       TEXT UNIQUE NOT NULL,       -- normalised: nfkc, lower case, stripped
+    pw_hash     TEXT NOT NULL,              -- scrypt$n$r$p$salt$hash, see hash_password
+    role        TEXT NOT NULL CHECK (role IN ('user','admin')),
+    disabled    INTEGER NOT NULL DEFAULT 0,
+    must_change INTEGER NOT NULL DEFAULT 0, -- set by an admin reset, cleared by the user's own password change
+    created_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id          TEXT PRIMARY KEY,           -- sha256 of the session token
+    user_id     TEXT NOT NULL REFERENCES users(id),
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    last_ip     TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT NOT NULL, login TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS tickets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL CHECK (kind IN ('bug','password_reset','question')),
+    status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_progress','closed')),
+    user_id     TEXT NOT NULL DEFAULT '',   -- account id, empty for an anonymous reset that matched no account
+    login       TEXT NOT NULL DEFAULT '',   -- normalised login the person typed, or the account's login
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    contact     TEXT NOT NULL DEFAULT '',
+    meta        TEXT NOT NULL DEFAULT '{}', -- json object as text
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    closed_by   TEXT NOT NULL DEFAULT ''    -- admin id that closed it, cleared on reopen
+);
+CREATE TABLE IF NOT EXISTS ticket_comments (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id   INTEGER NOT NULL REFERENCES tickets(id),
+    author      TEXT NOT NULL,              -- user id of the writer, an admin or the owner
+    is_admin    INTEGER NOT NULL,
+    body        TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ticket_hits (ip TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS tickets_user ON tickets(user_id);
+CREATE INDEX IF NOT EXISTS ticket_comments_ticket ON ticket_comments(ticket_id);
 """
 
 # columns added after the first release; ALTER keeps the live database working
 MIGRATIONS = (
     "ALTER TABLE tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'issued'",   # 'guest' tokens share the ip and global pools
+    "ALTER TABLE tokens ADD COLUMN user_id TEXT NOT NULL DEFAULT ''",      # the account a 'user' gateway token belongs to
 )
 
 
@@ -78,6 +126,8 @@ class Settings:
     updates_dir: str = ""               # default: "updates" next to the database
     public_url: str = ""                # https://host/isocode/api, used to build download links for the updater
     max_update_mb: int = 300
+    user_quota: int = 2_000_000         # lifetime budget of a registered user's gateway token
+    user_daily: int = 500_000           # its daily cap; admins have no limit
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -101,6 +151,8 @@ class Settings:
             admin_token=env("ISOCODE_ADMIN_TOKEN", ""),
             updates_dir=env("ISOCODE_UPDATES_DIR", ""),
             public_url=env("ISOCODE_PUBLIC_URL", "").rstrip("/"),
+            user_quota=int(env("ISOCODE_USER_QUOTA", cls.user_quota)),
+            user_daily=int(env("ISOCODE_USER_DAILY", cls.user_daily)),
         )
 
 
@@ -144,10 +196,97 @@ def _next_midnight() -> int:
     return int(now - now % 86400 + 86400)
 
 
+ROLES = ("user", "admin")
+ADMIN_QUOTA = 10**15                 # "no limit": a budget no run reaches, with no daily cap
+SESSION_TTL = 30 * 86400
+LOGIN_WINDOW = 15 * 60
+LOGIN_PAIR_MAX = 5                   # failed logins per (login, ip) in the window
+LOGIN_IP_MAX = 30                    # failed logins per ip in the window, whatever the login
+AUTH_BODY_MAX = 4096                 # bytes for /v1/auth/*; the admin account calls are small too
+LOGIN_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{2,31}")
+RESERVED_LOGINS = frozenset({"admin", "root", "support", "system", "isocode"})   # not registrable over http
+COMMON_PASSWORDS = frozenset({
+    "1234567890", "0123456789", "0987654321", "1111111111", "aaaaaaaaaa", "password12",
+    "password123", "password1234", "qwertyuiop", "qwerty1234", "iloveyou12", "letmein123", "administrator",
+})
+ERROR_STATUS = {
+    "bad_request": 400, "bad_login": 400, "weak_password": 400, "invalid_credentials": 401,
+    "unauthorized": 401, "forbidden": 403, "must_change_password": 403, "not_found": 404,
+    "login_taken": 409, "conflict": 409, "too_large": 413, "locked": 429, "rate_limited": 429,
+}
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**15, 8, 3
+HASH_SLOTS = threading.BoundedSemaphore(2)   # two scrypt runs at once, each holds about 32 MB
+TICKET_KINDS = ("bug", "password_reset", "question")
+TICKET_STATUSES = ("open", "in_progress", "closed")
+TICKET_WINDOW = 60 * 60              # the ip budget is counted over an hour
+TICKET_IP_MAX = 5                    # anonymous tickets per ip per window; signed-in posts are not counted here
+TICKET_OPEN_MAX = 20                 # not closed tickets per signed-in user
+TICKET_BODY_MAX = 64 * 1024          # raw post size; the field limits are checked after the parse
+TICKET_ID = re.compile(r"[0-9]{1,18}")
+
+
+class AccountError(ValueError):
+    # a ValueError that also carries the api code, so the handler maps it without parsing the text
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def normalize_login(raw: str) -> str:
+    # nfkc first, so fullwidth lookalikes fold into the ascii name
+    return unicodedata.normalize("NFKC", raw).strip().lower()
+
+
+def check_login(raw: str) -> str:
+    login = normalize_login(raw)
+    if not LOGIN_NAME.fullmatch(login):
+        raise AccountError("bad_login", "login is 3 to 32 chars of a-z, 0-9, _ . - and starts with a letter or digit")
+    return login
+
+
+def check_password(password: str, login: str) -> None:
+    if not 10 <= len(password) <= 128:
+        raise AccountError("weak_password", "password must be 10 to 128 characters")
+    if password.lower() == login or password.lower() in COMMON_PASSWORDS:
+        raise AccountError("weak_password", "password is too common or equals the login")
+
+
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    # surrogatepass keeps a lone surrogate from json from crashing the hash; maxmem is set above the 32 MB default
+    with HASH_SLOTS:
+        return hashlib.scrypt(password.encode("utf-8", "surrogatepass"), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=64 << 20)
+
+
+def hash_password(password: str) -> str:
+    # the params travel with the hash, so they can be raised later without breaking old accounts
+    salt = secrets.token_bytes(16)
+    digest = _scrypt(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
+    return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${base64.b64encode(salt).decode()}${base64.b64encode(digest).decode()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        alg, n, r, p, salt, want = stored.split("$")
+        if alg != "scrypt":
+            return False
+        digest = _scrypt(password, base64.b64decode(salt), int(n), int(r), int(p))
+        return hmac.compare_digest(digest, base64.b64decode(want))
+    except ValueError:
+        return False
+
+
+@functools.cache
+def _dummy_hash() -> str:
+    # an unknown login is checked against this, so it costs as much as a real account
+    return hash_password(secrets.token_urlsafe(24))
+
+
 class Store:
     # a connection per operation, wal mode, BEGIN IMMEDIATE around every write so threads cannot race the counters
-    def __init__(self, path: str):
+    def __init__(self, path: str, settings: Settings | None = None):
         self.path = path
+        # role quotas come from the same env the server reads, unless the caller hands in its own settings
+        self.settings = settings or Settings.from_env()
         with self._conn() as c:
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
@@ -178,13 +317,17 @@ class Store:
             )
         return token
 
-    def guest_token(self, device_id: str) -> str:
-        # derived from the device id and a server secret: registering again returns the same token,
+    def _derive(self, message: str) -> str:
+        # gateway token from a server secret and a message: the same message gives the same token,
         # and the database still stores only its hash
         with self._conn() as c:
             secret = c.execute("SELECT v FROM meta WHERE k='secret'").fetchone()["v"]
-        mac = hmac.new(secret.encode(), device_id.encode(), hashlib.sha256).digest()
+        mac = hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest()
         return "isc_" + base64.urlsafe_b64encode(mac)[:32].decode()
+
+    def guest_token(self, device_id: str) -> str:
+        # registering again returns the same token
+        return self._derive(device_id)
 
     def register_guest(self, device_id: str, quota: int, daily: int) -> tuple[str, bool]:
         # returns (token, created)
@@ -269,6 +412,311 @@ class Store:
                 "SELECT label, quota_total, used, daily_limit, disabled FROM tokens ORDER BY created_at"
             ).fetchall()
 
+    # ---- accounts ----
+    def role_quota(self, role: str) -> tuple[int, int]:
+        # (lifetime budget, daily cap): admin is unlimited, same shape as any other token
+        if role == "admin":
+            return ADMIN_QUOTA, 0
+        return self.settings.user_quota, self.settings.user_daily
+
+    def user_token(self, user_id: str) -> str:
+        # the gateway token of an account; derived from the id, so it survives logins and resets
+        return self._derive("user:" + user_id)
+
+    def create_user(self, login: str, password: str, role: str = "user") -> str:
+        # same rules as register; the account and its gateway token row go in one transaction
+        if role not in ROLES:
+            raise AccountError("bad_request", f"unknown role {role!r}")
+        login = check_login(login)
+        check_password(password, login)
+        uid = uuid.uuid4().hex
+        token = self.user_token(uid)
+        pw_hash = hash_password(password)           # slow, so it runs before the write lock is taken
+        quota, daily = self.role_quota(role)
+        now = int(time.time())
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            # a raise below leaves the transaction open; closing the connection rolls it back
+            if c.execute("SELECT 1 FROM users WHERE login=?", (login,)).fetchone():
+                raise AccountError("login_taken", "login is already registered")
+            c.execute("INSERT INTO users (id, login, pw_hash, role, created_at) VALUES (?,?,?,?,?)",
+                      (uid, login, pw_hash, role, now))
+            c.execute(
+                "INSERT INTO tokens (id, label, quota_total, daily_limit, created_at, kind, user_id) "
+                "VALUES (?,?,?,?,?,'user',?)",
+                (_hash(token), "user:" + uid[:8], quota, daily, now, uid),
+            )
+            c.execute("COMMIT")
+        return uid
+
+    def ensure_admin(self, login: str, password: str) -> str:
+        # cli only: a new login becomes an admin; an existing one gets the password and the role, and is unblocked
+        login = check_login(login)
+        row = self.user_by_login(login)
+        if row is None:
+            return self.create_user(login, password, "admin")
+        self.set_password(row["id"], password)
+        self.set_role(row["id"], "admin")
+        self.set_user_disabled(row["id"], False)
+        return row["id"]
+
+    def user_by_login(self, login: str) -> sqlite3.Row | None:
+        with self._conn() as c:
+            return c.execute("SELECT * FROM users WHERE login=?", (login,)).fetchone()
+
+    def user_token_row(self, user_id: str) -> sqlite3.Row | None:
+        with self._conn() as c:
+            return c.execute("SELECT * FROM tokens WHERE user_id=? AND kind='user'", (user_id,)).fetchone()
+
+    def new_session(self, user_id: str, ip: str) -> str:
+        # isu_ token; only its sha256 is stored, and the expiry is fixed at issue
+        token = "isu_" + secrets.token_urlsafe(32)
+        now = int(time.time())
+        with self._conn() as c:
+            c.execute("INSERT INTO sessions (id, user_id, created_at, expires_at, last_ip) VALUES (?,?,?,?,?)",
+                      (_hash(token), user_id, now, now + SESSION_TTL, ip))
+        return token
+
+    def session(self, token: str, ip: str) -> sqlite3.Row | None:
+        # the role and the block flags are read on every request, so a change takes effect at once
+        now = int(time.time())
+        with self._conn() as c:
+            c.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
+            row = c.execute(
+                "SELECT s.id AS sid, s.user_id, u.login, u.pw_hash, u.role, u.disabled, u.must_change "
+                "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id=?",
+                (_hash(token),),
+            ).fetchone()
+            if row:
+                c.execute("UPDATE sessions SET last_ip=? WHERE id=?", (ip, row["sid"]))
+        return row
+
+    def end_session(self, sid: str) -> None:
+        with self._conn() as c:
+            c.execute("DELETE FROM sessions WHERE id=?", (sid,))
+
+    def login_attempt(self, ip: str, login: str) -> tuple[str, int] | None:
+        # counts the try before the password is checked, inside one write transaction, so parallel tries cannot
+        # slip past the limit; returns (code, retry_after) when refused, and then nothing is recorded
+        now = int(time.time())
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("DELETE FROM login_attempts WHERE ts<=?", (now - LOGIN_WINDOW,))
+            pair = c.execute("SELECT COUNT(*) AS n, MAX(ts) AS last FROM login_attempts WHERE ip=? AND login=?",
+                             (ip, login)).fetchone()
+            whole = c.execute("SELECT COUNT(*) AS n, MAX(ts) AS last FROM login_attempts WHERE ip=?", (ip,)).fetchone()
+            refused = None
+            if pair["n"] >= LOGIN_PAIR_MAX:
+                refused = ("locked", pair["last"] + LOGIN_WINDOW - now)
+            elif whole["n"] >= LOGIN_IP_MAX:
+                refused = ("rate_limited", whole["last"] + LOGIN_WINDOW - now)
+            else:
+                c.execute("INSERT INTO login_attempts VALUES (?,?,?)", (ip, login, now))
+            c.execute("COMMIT")
+        return refused
+
+    def login_clear(self, ip: str, login: str) -> None:
+        # a good login wipes the counter of its pair
+        with self._conn() as c:
+            c.execute("DELETE FROM login_attempts WHERE ip=? AND login=?", (ip, login))
+
+    def set_password(self, user_id: str, password: str, keep: str | None = None) -> None:
+        # a password change clears must_change and ends the other sessions; keep is the one that made the change
+        with self._conn() as c:
+            row = c.execute("SELECT login FROM users WHERE id=?", (user_id,)).fetchone()
+        if row is None:
+            raise AccountError("not_found", "no such user")
+        check_password(password, row["login"])
+        pw_hash = hash_password(password)
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("UPDATE users SET pw_hash=?, must_change=0 WHERE id=?", (pw_hash, user_id))
+            c.execute("DELETE FROM sessions WHERE user_id=? AND id<>?", (user_id, keep or ""))
+            c.execute("COMMIT")
+
+    def reset_password(self, user_id: str) -> str:
+        # one-time temp password, 16 url-safe chars (12 random bytes); shown to the admin once, must change at next use
+        temp = secrets.token_urlsafe(12)
+        pw_hash = hash_password(temp)
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if c.execute("UPDATE users SET pw_hash=?, must_change=1 WHERE id=?", (pw_hash, user_id)).rowcount != 1:
+                raise AccountError("not_found", "no such user")
+            c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            c.execute("COMMIT")
+        return temp
+
+    def set_role(self, user_id: str, role: str) -> None:
+        if role not in ROLES:
+            raise AccountError("bad_request", f"unknown role {role!r}")
+        quota, daily = self.role_quota(role)
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT role FROM users WHERE id=?", (user_id,)).fetchone()
+            if row is None:
+                raise AccountError("not_found", "no such user")
+            if row["role"] == "admin" and role == "user":
+                # count and update share the write lock, so two demotions cannot leave no admin
+                if c.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0] <= 1:
+                    raise AccountError("forbidden", "the last admin cannot be demoted")
+                c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            c.execute("UPDATE users SET role=? WHERE id=?", (role, user_id))
+            c.execute("UPDATE tokens SET quota_total=?, daily_limit=? WHERE user_id=? AND kind='user'",
+                      (quota, daily, user_id))
+            c.execute("COMMIT")
+
+    def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if c.execute("UPDATE users SET disabled=? WHERE id=?", (int(disabled), user_id)).rowcount != 1:
+                raise AccountError("not_found", "no such user")
+            c.execute("UPDATE tokens SET disabled=? WHERE user_id=? AND kind='user'", (int(disabled), user_id))
+            if disabled:
+                c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            c.execute("COMMIT")
+
+    def users(self) -> list[dict]:
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT id, login, role, disabled, must_change, created_at FROM users ORDER BY created_at"
+            ).fetchall()
+        return [{"id": r["id"], "login": r["login"], "role": r["role"], "disabled": bool(r["disabled"]),
+                 "must_change": bool(r["must_change"]), "created_at": r["created_at"]} for r in rows]
+
+    # ---- tickets ----
+    @staticmethod
+    def _insert_ticket(c: sqlite3.Connection, fields: dict, now: int) -> int:
+        # caller owns the transaction
+        return c.execute(
+            "INSERT INTO tickets (kind, status, user_id, login, title, body, contact, meta, created_at, updated_at) "
+            "VALUES (:kind,'open',:user_id,:login,:title,:body,:contact,:meta,:now,:now)",
+            {**fields, "now": now},
+        ).lastrowid
+
+    def create_anonymous_ticket(self, ip: str, fields: dict | None) -> int | None:
+        # the ip hour budget and the insert in one write transaction, so parallel posts cannot slip past it.
+        # fields None is a malformed login that stores nothing; it still uses the budget, so a 429 never depends on the login
+        now = int(time.time())
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            # a raise below rolls back on close, so a refused post does not use up the budget
+            c.execute("DELETE FROM ticket_hits WHERE ts<=?", (now - TICKET_WINDOW,))
+            if c.execute("SELECT COUNT(*) FROM ticket_hits WHERE ip=?", (ip,)).fetchone()[0] >= TICKET_IP_MAX:
+                raise AccountError("rate_limited", "too many tickets from this address, try again later")
+            c.execute("INSERT INTO ticket_hits VALUES (?,?)", (ip, now))
+            ticket_id = None if fields is None else self._insert_ticket(c, fields, now)
+            c.execute("COMMIT")
+            return ticket_id
+
+    def create_user_ticket(self, user_id: str, fields: dict) -> int:
+        # signed-in posts: only the open cap, the ip budget and ticket_hits are not touched
+        now = int(time.time())
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if c.execute(
+                "SELECT COUNT(*) FROM tickets WHERE user_id=? AND status<>'closed'", (user_id,)
+            ).fetchone()[0] >= TICKET_OPEN_MAX:
+                raise AccountError("rate_limited", "too many open tickets, wait for an answer first")
+            ticket_id = self._insert_ticket(c, fields, now)
+            c.execute("COMMIT")
+            return ticket_id
+
+    def ticket(self, ticket_id: int, owner: str | None = None) -> sqlite3.Row | None:
+        # owner None is the admin view; for a user a foreign id matches nothing, the same as a missing one
+        with self._conn() as c:
+            if owner is None:
+                return c.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+            return c.execute("SELECT * FROM tickets WHERE id=? AND user_id=?", (ticket_id, owner)).fetchone()
+
+    def tickets_of(self, owner: str) -> list[sqlite3.Row]:
+        with self._conn() as c:
+            return c.execute("SELECT * FROM tickets WHERE user_id=? ORDER BY id DESC", (owner,)).fetchall()
+
+    def ticket_page(self, status: str | None, kind: str | None, limit: int, offset: int) -> list[sqlite3.Row]:
+        # the handler allow-lists the filters, the values still go in as parameters
+        where, args = [], []
+        if status is not None:
+            where.append("status=?")
+            args.append(status)
+        if kind is not None:
+            where.append("kind=?")
+            args.append(kind)
+        sql = "SELECT * FROM tickets" + (" WHERE " + " AND ".join(where) if where else "")
+        with self._conn() as c:
+            return c.execute(sql + " ORDER BY id DESC LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
+
+    def ticket_counts(self) -> dict[str, int]:
+        # counted over the whole table, so the numbers do not follow the list filters
+        counts = dict.fromkeys(TICKET_STATUSES, 0)
+        with self._conn() as c:
+            for row in c.execute("SELECT status, COUNT(*) AS n FROM tickets GROUP BY status"):
+                counts[row["status"]] = row["n"]
+        return counts
+
+    def ticket_comments(self, ticket_id: int) -> list[sqlite3.Row]:
+        with self._conn() as c:
+            return c.execute("SELECT * FROM ticket_comments WHERE ticket_id=? ORDER BY id", (ticket_id,)).fetchall()
+
+    def add_comment(self, ticket_id: int, author: str, body: str, owner: str | None = None) -> sqlite3.Row:
+        # owner None is an admin reply, allowed on any ticket; a user needs an own ticket that is not closed
+        now = int(time.time())
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT status, user_id FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+            if row is None or (owner is not None and row["user_id"] != owner):
+                raise AccountError("not_found", "no such ticket")
+            if owner is not None and row["status"] == "closed":
+                raise AccountError("conflict", "the ticket is closed")
+            cid = c.execute(
+                "INSERT INTO ticket_comments (ticket_id, author, is_admin, body, created_at) VALUES (?,?,?,?,?)",
+                (ticket_id, author, int(owner is None), body, now),
+            ).lastrowid
+            c.execute("UPDATE tickets SET updated_at=? WHERE id=?", (now, ticket_id))
+            comment = c.execute("SELECT * FROM ticket_comments WHERE id=?", (cid,)).fetchone()
+            c.execute("COMMIT")
+            return comment
+
+    def set_ticket_status(self, ticket_id: int, status: str, actor: str) -> None:
+        # closing records the admin who did it, reopening clears that; every change moves updated_at
+        now = int(time.time())
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            changed = c.execute(
+                "UPDATE tickets SET status=?, closed_by=?, updated_at=? WHERE id=?",
+                (status, actor if status == "closed" else "", now, ticket_id),
+            ).rowcount
+            if changed != 1:
+                raise AccountError("not_found", "no such ticket")
+            c.execute("COMMIT")
+
+
+def _ticket_json(row: sqlite3.Row, admin: bool, comments: list[sqlite3.Row] | None = None) -> dict:
+    # user views leave out closed_by, the id of the admin who closed the ticket
+    out = {
+        "id": row["id"], "kind": row["kind"], "status": row["status"], "login": row["login"],
+        "user_id": row["user_id"], "title": row["title"], "body": row["body"], "contact": row["contact"],
+        "meta": json.loads(row["meta"]), "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+    if admin:
+        out["closed_by"] = row["closed_by"]
+    if comments is not None:
+        out["comments"] = [_comment_json(c, admin) for c in comments]
+    return out
+
+
+def _comment_json(row: sqlite3.Row, admin: bool) -> dict:
+    # an admin reply reads as "support" to the owner, so the admin's account id stays inside the panel
+    author = row["author"] if admin or not row["is_admin"] else "support"
+    return {"id": row["id"], "author": author, "is_admin": bool(row["is_admin"]),
+            "body": row["body"], "created_at": row["created_at"]}
+
+
+def _comment_body(raw: object) -> str | None:
+    # comments keep their text as written; only an empty or oversized one is refused
+    if not isinstance(raw, str) or not raw.strip() or len(raw) > 2000:
+        return None
+    return raw
+
 
 def log(event: str, **fields: object) -> None:
     # one json line per event, grep-able on the vps and parseable later
@@ -279,6 +727,7 @@ class Gateway:
     def __init__(self, settings: Settings, store: Store):
         self.settings = settings
         self.store = store
+        store.settings = settings   # role quotas must come from the settings this gateway serves with
         self.slots = threading.BoundedSemaphore(settings.concurrency)
         base = settings.updates_dir or os.path.join(os.path.dirname(os.path.abspath(settings.db_path)), "updates")
         self.updates = base
@@ -304,7 +753,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             pass
 
         # ---- helpers ----
-        def _send(self, status: int, body: dict, headers: dict[str, str] | None = None) -> None:
+        def _send(self, status: int, body: dict | list, headers: dict[str, str] | None = None) -> None:
             raw = json.dumps(body, ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -317,6 +766,10 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
         def _error(self, status: int, code: str, message: str) -> None:
             self._send(status, {"error": {"type": code, "message": message}})
 
+        def _fail(self, code: str, message: str, **extra: object) -> None:
+            # account routes: {"ok": false, "error", "code"}, the status comes from the code
+            self._send(ERROR_STATUS[code], {"ok": False, "error": message, "code": code, **extra})
+
         def _client_ip(self) -> str:
             if gw.settings.trust_proxy:
                 fwd = self.headers.get("X-Forwarded-For", "")
@@ -324,21 +777,36 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                     return fwd.split(",")[0].strip()
             return self.client_address[0]
 
-        def _body(self) -> dict | None:
+        def _body(self, limit: int = 1_000_000, optional: bool = False, flat: bool = False) -> dict | None:
+            # flat=True answers with the account envelope, the older routes keep {"error": {...}}
+            def reject(code: str, message: str) -> None:
+                if flat:
+                    return self._fail(code, message)
+                self._error(ERROR_STATUS[code], code, message)
+
             try:
                 size = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 size = -1
-            if size <= 0 or size > 1_000_000:
-                self._error(413 if size > 0 else 400, "bad_request", "body missing or larger than 1 MB")
+            if size > limit:
+                # read what was sent first, else a tcp reset can eat the 413 on the client side
+                if size <= 1_000_000:
+                    self.rfile.read(size)
+                self.close_connection = True
+                reject("too_large", f"body is larger than {limit} bytes")
+                return None
+            if size <= 0:
+                if optional:
+                    return {}
+                reject("bad_request", "body missing")
                 return None
             try:
                 data = json.loads(self.rfile.read(size))
             except ValueError:
-                self._error(400, "bad_request", "body is not valid json")
+                reject("bad_request", "body is not valid json")
                 return None
             if not isinstance(data, dict):
-                self._error(400, "bad_request", "body must be a json object")
+                reject("bad_request", "body must be a json object")
                 return None
             return data
 
@@ -373,6 +841,18 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 row = self._auth()
                 if row:
                     self._send(200, self._quota_view(row))
+            elif self.path == "/v1/auth/me":
+                self._me()
+            elif self.path == "/v1/admin/users":
+                self._admin_users()
+            elif self.path.partition("?")[0] == "/v1/tickets":
+                self._ticket_list()
+            elif self.path.startswith("/v1/tickets/"):
+                self._ticket_get(self.path[len("/v1/tickets/"):])
+            elif self.path.partition("?")[0] == "/v1/admin/tickets":
+                self._admin_tickets(self.path.partition("?")[2])
+            elif self.path.startswith("/v1/admin/tickets/"):
+                self._admin_ticket_get(self.path[len("/v1/admin/tickets/"):])
             else:
                 self._error(404, "not_found", "unknown path")
 
@@ -626,6 +1106,22 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 self._signup()
             elif self.path == "/v1/admin/assets/fetch":
                 self._admin_fetch_asset()
+            elif self.path == "/v1/auth/register":
+                self._register()
+            elif self.path == "/v1/auth/login":
+                self._login()
+            elif self.path == "/v1/auth/logout":
+                self._logout()
+            elif self.path == "/v1/auth/password":
+                self._password()
+            elif self.path.startswith("/v1/admin/users/"):
+                self._admin_user(self.path[len("/v1/admin/users/"):])
+            elif self.path == "/v1/tickets":
+                self._ticket_create()
+            elif self.path.startswith("/v1/tickets/"):
+                self._ticket_comment(self.path[len("/v1/tickets/"):])
+            elif self.path.startswith("/v1/admin/tickets/"):
+                self._admin_ticket_post(self.path[len("/v1/admin/tickets/"):])
             else:
                 self._error(404, "not_found", "unknown path")
 
@@ -672,6 +1168,323 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 existing = gw.store.lookup(gw.store.guest_token(device_id))
             log("guest", device=device_id[:8], ip=self._client_ip(), new=existing["used"] == 0)
             self._send(200, {"token": gw.store.guest_token(device_id), **self._quota_view(existing)})
+
+        # ---- accounts: sessions, login, roles ----
+        def _session(self, admin: bool = False, pending_ok: bool = False) -> sqlite3.Row | None:
+            # bearer isu_ token only: a gateway token is refused here, and a session never opens /v1/chat/completions
+            header = self.headers.get("Authorization", "")
+            token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+            row = gw.store.session(token, self._client_ip()) if token.startswith("isu_") else None
+            if row is None or row["disabled"]:
+                self._fail("unauthorized", "session missing, expired or unknown")
+                return None
+            if admin and row["role"] != "admin":
+                self._fail("forbidden", "admin role required")
+                return None
+            # with a temporary password the session can only read itself, change the password or log out
+            if row["must_change"] and not pending_ok:
+                self._fail("must_change_password", "change the password first")
+                return None
+            return row
+
+        def _throttled(self, ip: str, login: str) -> bool:
+            # answers and returns True when the (login, ip) pair or the whole ip is over the failed-login limit
+            refused = gw.store.login_attempt(ip, login)
+            if refused is not None:
+                self._fail(refused[0], "too many failed logins, try again later", retry_after=refused[1])
+            return refused is not None
+
+        def _session_reply(self, status: int, user_id: str, role: str, login: str, must_change: int) -> None:
+            # register and login hand back the session and the gateway token the core stores as its provider
+            self._send(status, {
+                "ok": True, "session": gw.store.new_session(user_id, self._client_ip()),
+                "gateway_token": gw.store.user_token(user_id), "role": role, "login": login,
+                "must_change_password": bool(must_change),
+            })
+
+        def _register(self) -> None:
+            body = self._body(AUTH_BODY_MAX, flat=True)
+            if body is None:
+                return
+            raw_login, password = body.get("login"), body.get("password")
+            if not isinstance(raw_login, str) or not isinstance(password, str):
+                return self._fail("bad_request", "login and password must be strings")
+            try:
+                login = check_login(raw_login)
+            except AccountError as exc:
+                return self._fail(exc.code, str(exc))
+            if login in RESERVED_LOGINS:
+                return self._fail("bad_login", "this login is reserved")
+            # the same per-ip daily budget as guest devices, checked before the slow hash
+            if not gw.store.signup_slot(self._client_ip(), gw.settings.signups_per_ip_day):
+                return self._fail("rate_limited", "too many sign-ups from this address today")
+            try:
+                user_id = gw.store.create_user(login, password)
+            except AccountError as exc:
+                return self._fail(exc.code, str(exc))
+            log("account_created", user=user_id)
+            self._session_reply(201, user_id, "user", login, 0)
+
+        def _login(self) -> None:
+            body = self._body(AUTH_BODY_MAX, flat=True)
+            if body is None:
+                return
+            raw_login, password = body.get("login"), body.get("password")
+            if not isinstance(raw_login, str) or not isinstance(password, str):
+                return self._fail("bad_request", "login and password must be strings")
+            ip, login = self._client_ip(), normalize_login(raw_login)
+            if not LOGIN_NAME.fullmatch(login):
+                login = ""                  # a malformed login still counts, in one bucket per ip
+            if self._throttled(ip, login):
+                return
+            user = gw.store.user_by_login(login) if login else None
+            # an unknown login is checked against a dummy hash, so the reply takes as long as a wrong password
+            matched = verify_password(password, user["pw_hash"] if user else _dummy_hash())
+            if user is None or not matched or user["disabled"]:
+                log("login_failed", ip=ip)
+                return self._fail("invalid_credentials", "login or password is wrong")
+            gw.store.login_clear(ip, login)
+            log("login", user=user["id"])
+            self._session_reply(200, user["id"], user["role"], login, user["must_change"])
+
+        def _logout(self) -> None:
+            if self._body(AUTH_BODY_MAX, optional=True, flat=True) is None:
+                return
+            row = self._session(pending_ok=True)
+            if row is None:
+                return
+            gw.store.end_session(row["sid"])
+            log("logout", user=row["user_id"])
+            self._send(200, {"ok": True})
+
+        def _me(self) -> None:
+            row = self._session(pending_ok=True)
+            if row is None:
+                return
+            self._send(200, {
+                "ok": True, "login": row["login"], "role": row["role"],
+                "must_change_password": bool(row["must_change"]),
+                "quota": self._quota_view(gw.store.user_token_row(row["user_id"])),
+            })
+
+        def _password(self) -> None:
+            body = self._body(AUTH_BODY_MAX, flat=True)
+            if body is None:
+                return
+            old, new = body.get("old"), body.get("new")
+            if not isinstance(old, str) or not isinstance(new, str):
+                return self._fail("bad_request", "old and new must be strings")
+            row = self._session(pending_ok=True)
+            if row is None:
+                return
+            ip = self._client_ip()
+            # a wrong old password counts like a failed login, so a stolen session cannot guess it for free
+            if self._throttled(ip, row["login"]):
+                return
+            if not verify_password(old, row["pw_hash"]):
+                return self._fail("invalid_credentials", "old password is wrong")
+            gw.store.login_clear(ip, row["login"])
+            try:
+                gw.store.set_password(row["user_id"], new, keep=row["sid"])
+            except AccountError as exc:
+                return self._fail(exc.code, str(exc))
+            log("password_changed", user=row["user_id"])
+            self._send(200, {"ok": True})
+
+        def _admin_users(self) -> None:
+            if self._session(admin=True) is None:
+                return
+            self._send(200, gw.store.users())
+
+        def _admin_user(self, rest: str) -> None:
+            # POST /v1/admin/users/<id>/role, /disable or /reset-password; the reset takes no body
+            body = self._body(AUTH_BODY_MAX, optional=True, flat=True)
+            if body is None:
+                return
+            target, _, action = rest.partition("/")
+            if action not in ("role", "disable", "reset-password"):
+                return self._fail("not_found", "unknown admin action")
+            me = self._session(admin=True)
+            if me is None:
+                return
+            try:
+                if action == "role":
+                    if body.get("role") not in ROLES:
+                        return self._fail("bad_request", "role must be user or admin")
+                    gw.store.set_role(target, body["role"])
+                elif action == "disable":
+                    disabled = body.get("disabled")
+                    if not isinstance(disabled, bool):
+                        return self._fail("bad_request", "disabled must be true or false")
+                    if disabled and target == me["user_id"]:
+                        return self._fail("forbidden", "an admin cannot block themselves")
+                    gw.store.set_user_disabled(target, disabled)
+                else:
+                    temp = gw.store.reset_password(target)
+                    log("password_reset", actor=me["user_id"], target=target)
+                    return self._send(200, {"ok": True, "temp_password": temp})
+            except AccountError as exc:
+                return self._fail(exc.code, str(exc))
+            log("account_admin", actor=me["user_id"], target=target, action=action)
+            self._send(200, {"ok": True})
+
+        # ---- tickets: bug reports, questions, password-reset requests ----
+        def _ticket_create(self) -> None:
+            # body first, so a refused post does not leave bytes behind on a keep-alive connection
+            body = self._body(TICKET_BODY_MAX, flat=True)
+            if body is None:
+                return
+            # no authorization header is an anonymous post, which may only be a password reset
+            bearer = self.headers.get("Authorization", "").strip()
+            me = self._session() if bearer else None
+            if bearer and me is None:
+                return
+            kind = body.get("kind")
+            if kind not in TICKET_KINDS:
+                return self._fail("bad_request", "kind must be bug, question or password_reset")
+            if me is None and kind != "password_reset":
+                return self._fail("unauthorized", "sign in to send a bug report or a question")
+            title, text, contact = body.get("title"), body.get("body"), body.get("contact")
+            if contact is None:
+                contact = ""
+            if not isinstance(title, str) or not isinstance(text, str) or not isinstance(contact, str):
+                return self._fail("bad_request", "title, body and contact must be strings")
+            title, contact = title.strip(), contact.strip()
+            if not 0 < len(title) <= 120 or not text.strip() or len(text) > 4000:
+                return self._fail("bad_request", "title is 1 to 120 chars, body is 1 to 4000 chars")
+            if len(contact) > 200 or (kind == "password_reset" and not contact):
+                return self._fail("bad_request", "contact is up to 200 chars, and required for a password reset")
+            meta = body.get("meta")
+            if meta is None:
+                meta = {}
+            try:
+                meta_text = json.dumps(meta, ensure_ascii=False, allow_nan=False) if isinstance(meta, dict) else None
+            except ValueError:
+                meta_text = None
+            if meta_text is None or len(meta_text.encode()) > 1000:
+                return self._fail("bad_request", "meta must be a json object of up to 1000 bytes")
+            base = {"kind": kind, "title": title, "body": text, "contact": contact, "meta": meta_text}
+            if me is not None:
+                fields = {**base, "user_id": me["user_id"], "login": me["login"]}
+            else:
+                # a malformed or unknown login gets the same 202 as a stored one; only a known account gets linked
+                raw = body.get("login")
+                try:
+                    login = check_login(raw) if isinstance(raw, str) else ""
+                except AccountError:
+                    login = ""
+                owner = gw.store.user_by_login(login) if login else None
+                fields = {**base, "user_id": owner["id"] if owner else "", "login": login} if login else None
+            try:
+                # signed-in posts are limited by the open cap only; the ip budget is for anonymous posts
+                if me is None:
+                    ticket_id = gw.store.create_anonymous_ticket(self._client_ip(), fields)
+                else:
+                    ticket_id = gw.store.create_user_ticket(me["user_id"], fields)
+            except AccountError as exc:
+                return self._fail(exc.code, str(exc))
+            if me is None:
+                if ticket_id is not None:
+                    log("ticket_created", ticket=ticket_id, kind=kind, user=fields["user_id"] or None)
+                return self._send(202, {"ok": True})
+            log("ticket_created", ticket=ticket_id, kind=kind, user=me["user_id"])
+            self._send(201, {"ok": True, "ticket": _ticket_json(gw.store.ticket(ticket_id), admin=False)})
+
+        def _ticket_list(self) -> None:
+            me = self._session()
+            if me is None:
+                return
+            self._send(200, {"ok": True, "tickets": [_ticket_json(r, admin=False) for r in gw.store.tickets_of(me["user_id"])]})
+
+        def _ticket_get(self, rest: str) -> None:
+            me = self._session()
+            if me is None:
+                return
+            # a foreign or missing id gives the same 404, so ids cannot be probed
+            row = gw.store.ticket(int(rest), owner=me["user_id"]) if TICKET_ID.fullmatch(rest) else None
+            if row is None:
+                return self._fail("not_found", "no such ticket")
+            self._send(200, {"ok": True, "ticket": _ticket_json(row, False, gw.store.ticket_comments(row["id"]))})
+
+        def _ticket_comment(self, rest: str) -> None:
+            # POST /v1/tickets/<id>/comments, owner only; a closed ticket takes no more comments from the owner
+            body = self._body(TICKET_BODY_MAX, flat=True)
+            if body is None:
+                return
+            tid, _, action = rest.partition("/")
+            if action != "comments":
+                return self._fail("not_found", "unknown ticket action")
+            me = self._session()
+            if me is None:
+                return
+            if not TICKET_ID.fullmatch(tid):
+                return self._fail("not_found", "no such ticket")
+            text = _comment_body(body.get("body"))
+            if text is None:
+                return self._fail("bad_request", "comment body is 1 to 2000 chars")
+            try:
+                row = gw.store.add_comment(int(tid), me["user_id"], text, owner=me["user_id"])
+            except AccountError as exc:
+                return self._fail(exc.code, str(exc))
+            log("ticket_comment", ticket=int(tid), author=me["user_id"], admin=False)
+            self._send(201, {"ok": True, "comment": _comment_json(row, admin=False)})
+
+        def _admin_tickets(self, query: str) -> None:
+            if self._session(admin=True) is None:
+                return
+            args = parse_qs(query)     # blank values are dropped, so an empty filter means no filter
+            status, kind = args.get("status", [None])[0], args.get("kind", [None])[0]
+            if status is not None and status not in TICKET_STATUSES:
+                return self._fail("bad_request", "status must be open, in_progress or closed")
+            if kind is not None and kind not in TICKET_KINDS:
+                return self._fail("bad_request", "kind must be bug, password_reset or question")
+            try:
+                limit, offset = int(args.get("limit", ["50"])[0]), int(args.get("offset", ["0"])[0])
+            except ValueError:
+                return self._fail("bad_request", "limit and offset must be integers")
+            if not 1 <= limit <= 200 or not 0 <= offset <= 10**9:
+                return self._fail("bad_request", "limit is 1 to 200, offset is 0 or more")
+            rows = gw.store.ticket_page(status, kind, limit, offset)
+            self._send(200, {"ok": True, "tickets": [_ticket_json(r, admin=True) for r in rows],
+                             "counts": gw.store.ticket_counts()})
+
+        def _admin_ticket_get(self, rest: str) -> None:
+            if self._session(admin=True) is None:
+                return
+            row = gw.store.ticket(int(rest)) if TICKET_ID.fullmatch(rest) else None
+            if row is None:
+                return self._fail("not_found", "no such ticket")
+            self._send(200, {"ok": True, "ticket": _ticket_json(row, True, gw.store.ticket_comments(row["id"]))})
+
+        def _admin_ticket_post(self, rest: str) -> None:
+            # POST /v1/admin/tickets/<id>/comments (any ticket, closed too) or /status
+            body = self._body(TICKET_BODY_MAX, flat=True)
+            if body is None:
+                return
+            tid, _, action = rest.partition("/")
+            if action not in ("comments", "status"):
+                return self._fail("not_found", "unknown admin action")
+            me = self._session(admin=True)
+            if me is None:
+                return
+            if not TICKET_ID.fullmatch(tid):
+                return self._fail("not_found", "no such ticket")
+            try:
+                if action == "comments":
+                    text = _comment_body(body.get("body"))
+                    if text is None:
+                        return self._fail("bad_request", "comment body is 1 to 2000 chars")
+                    row = gw.store.add_comment(int(tid), me["user_id"], text)
+                    log("ticket_comment", ticket=int(tid), author=me["user_id"], admin=True)
+                    return self._send(201, {"ok": True, "comment": _comment_json(row, admin=True)})
+                status = body.get("status")
+                if status not in TICKET_STATUSES:
+                    return self._fail("bad_request", "status must be open, in_progress or closed")
+                gw.store.set_ticket_status(int(tid), status, me["user_id"])
+            except AccountError as exc:
+                return self._fail(exc.code, str(exc))
+            log("ticket_status", ticket=int(tid), actor=me["user_id"], status=status)
+            self._send(200, {"ok": True})
 
         def _chat(self) -> None:
             s = gw.settings
@@ -747,7 +1560,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
 
 
 def serve(settings: Settings) -> None:
-    store = Store(settings.db_path)
+    store = Store(settings.db_path, settings)
     server = ThreadingHTTPServer((settings.host, settings.port), make_handler(Gateway(settings, store)))
     server.daemon_threads = True
     log("listening", host=settings.host, port=settings.port, upstream=settings.upstream_url or None)
@@ -766,6 +1579,8 @@ def main(argv: list[str] | None = None) -> int:
     issue.add_argument("--quota", type=int, default=200_000)
     issue.add_argument("--daily", type=int, default=0)
     sub.add_parser("usage")
+    admin = sub.add_parser("create-admin", help="create or promote an admin, password read from stdin")
+    admin.add_argument("--login", required=True)
     for name in ("disable", "enable"):
         sub.add_parser(name).add_argument("--label", required=True)
     args = parser.parse_args(argv)
@@ -774,9 +1589,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         serve(settings)
         return 0
-    store = Store(settings.db_path)
+    store = Store(settings.db_path, settings)
     if args.cmd == "issue":
         print(store.issue(args.label, args.quota, args.daily))
+    elif args.cmd == "create-admin":
+        # the password comes from stdin, so it never reaches argv or shell history
+        password = sys.stdin.readline().rstrip("\r\n")
+        try:
+            print(store.ensure_admin(args.login, password))
+        except AccountError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     elif args.cmd == "usage":
         for r in store.report():
             print(f"{r['label']:<20} {r['used']:>10} / {r['quota_total']:<10} daily={r['daily_limit']} {'DISABLED' if r['disabled'] else ''}")
