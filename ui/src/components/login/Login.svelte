@@ -1,22 +1,83 @@
 <script lang="ts">
-  // "where does the model come from": a guest on the IsoCode quota, an account (soon), or your own key.
-  // route #/login, usable during and after the setup. the token of a guest lives in the core, never here;
-  // what arrives is the quota, shown by GuestCard. design: docs/design/guest-search (login.html, SPEC.md)
+  // the sign-in screen, route #/login: one card with three pages (login, register, recovery), the change-password step
+  // after a temporary password, and the guest as a second way in. accounts live on the IsoCode service (docs/ACCOUNTS.md),
+  // the core keeps the session and the gateway token, this screen never keeps a password longer than a call.
+  // the guest card is the existing one in its nine states (docs/design/guest-search/SPEC.md), shown as a sheet over the form.
+  // browser preview: #/login?account=ok|badpass|locked|taken|weak|offline|mustchange|admin, ?page=register|forgot|change,
+  // ?guest=ok|connected|daily|total|offline|nosvc|ip, &go fills the demo values and presses the button (docs/design/AUTH_SCREENS.md)
   import { tick } from "svelte";
   import { guestStatus, runGuestLogin } from "../../lib/api";
+  import { DEMO, parseAuthPreview, type AccountOk, type AuthPage } from "../../lib/account";
+  import { account } from "../../lib/account.svelte";
+  import { inTauri } from "../../lib/env";
   import { viewFromLogin, viewFromStatus, type GuestAct, type GuestQuota, type GuestResult, type GuestView } from "../../lib/guest";
   import { projects } from "../../lib/projectStore.svelte";
-  import AccountCard from "./AccountCard.svelte";
+  import AuthCard, { type Sheet } from "./AuthCard.svelte";
+  import AuthDone, { type DoneKind } from "./AuthDone.svelte";
+  import ChangePage from "./ChangePage.svelte";
+  import ForgotPage from "./ForgotPage.svelte";
   import GuestCard from "./GuestCard.svelte";
+  import LoginPage from "./LoginPage.svelte";
+  import RegisterPage from "./RegisterPage.svelte";
 
-  // accounts are not on the server yet: one flag, the same markup. flip it when they are
-  const ACCOUNTS_ENABLED = false;
-
-  // the guest belongs to this computer and user, not to a project: the core's own folder holds it (the first-run model lives there too)
+  // the core's own folder holds the guest and the account of this computer and user, not a project's (the first-run model lives there too)
   const userRoot = async () => {
     await projects.ready;
     return projects.userRoot || ".";
   };
+
+  const preview = parseAuthPreview(location.hash);
+  const demo = !inTauri() && preview.go;
+  // the change step opens by itself only when the service asked for it; the preview may show it any time
+  const canChange = () => account.mustChange || !inTauri();
+
+  function startPage(): AuthPage {
+    if (preview.page === "change") return canChange() ? "change" : "login";
+    return preview.page || (account.mustChange ? "change" : "login");
+  }
+
+  // ---- the card: pages, sheets ----
+
+  const first = startPage();
+  let page = $state<AuthPage>(first);
+  let shown = $state<AuthPage>(first);
+  let sheet = $state<Sheet>("none");
+  let done = $state<DoneKind>("login");
+  // the temporary password the person just typed: the change step sends it as the old one. a plain variable, not a store,
+  // cleared when the password is changed or the person signs out
+  let temp = "";
+
+  // "change" exists while it is on screen or asked for, so it leaves the page (and its fields) once the card moves on
+  const pages = $derived<AuthPage[]>(page === "change" || shown === "change" ? ["login", "register", "forgot", "change"] : ["login", "register", "forgot"]);
+
+  function signedIn(ok: AccountOk, typed: string, kind: DoneKind) {
+    account.set(ok);
+    if (ok.mustChange) {
+      temp = typed;
+      page = "change";
+      return;
+    }
+    done = kind;
+    sheet = "done";
+  }
+
+  function changed() {
+    temp = "";
+    account.changed();
+    done = "changed";
+    sheet = "done";
+  }
+
+  async function logout() {
+    temp = "";
+    await account.signOut(await userRoot());
+    sheet = "none";
+    page = "login";
+  }
+
+  const enter = () => (location.hash = "#/");
+
+  // ---- the guest: the existing flow, untouched except that it opens on demand ----
 
   let view = $state<GuestView>("busy");
   // the first look at the device, before the person pressed anything
@@ -61,7 +122,16 @@
     if (mine === ticket) show(result, viewFromLogin(result), true);
   }
 
-  void check();
+  function openGuest() {
+    sheet = "guest";
+    void check();
+  }
+
+  function closeGuest() {
+    // a request that is still running in the core may finish; its answer is dropped
+    ticket += 1;
+    sheet = "none";
+  }
 
   function cancel() {
     // the request may still finish in the core; its answer is ignored and the card goes back to the start
@@ -99,7 +169,7 @@
     }
   }
 
-  // focus: the main button when the screen opens and when a request ends; never jumps otherwise
+  // focus: the main button when the sheet opens and when a request ends; never jumps otherwise
   let was: GuestView | "" = "";
   $effect(() => {
     const v = view;
@@ -114,63 +184,70 @@
     const timer = setInterval(() => (now = Date.now()), 60_000);
     return () => clearInterval(timer);
   });
+
+  // ---- how the screen starts and follows the address ----
+
+  if (!inTauri() && preview.guest) openGuest();
+
+  // a person who opens the screen while signed in sees that instead of the form
+  void userRoot()
+    .then((root) => account.start(root))
+    .then(() => {
+      if (account.status === "in" && !account.mustChange && sheet === "none" && page === "login") {
+        done = "already";
+        sheet = "done";
+      }
+    });
+
+  function onhash() {
+    const next = parseAuthPreview(location.hash);
+    if (next.page && next.page !== page && (next.page !== "change" || canChange())) page = next.page;
+    if (!inTauri() && next.guest && sheet !== "guest") openGuest();
+  }
 </script>
 
-<main class="login page" data-accounts={ACCOUNTS_ENABLED ? "on" : "soon"}>
-  <div class="brand enter" style="--i:0">
-    <span class="wordmark">isocode<span>/</span></span>
-    <svg class="flourish" viewBox="0 0 240 56" aria-hidden="true">
-      <path class="ink m-ink" pathLength="1" d="M4 44 C 22 14, 54 8, 66 26 C 76 42, 52 50, 48 36 C 44 22, 70 18, 96 26 C 124 34, 150 40, 178 26" />
-      <path class="slash m-ink" style="--i:6" pathLength="1" d="M186 52 L 206 8" />
-      <path class="ink m-ink" style="--i:9" pathLength="1" d="M214 22 C 222 18, 230 20, 236 24" />
-    </svg>
-  </div>
+<svelte:window onhashchange={onhash} />
 
-  <header class="head enter" style="--i:1">
-    <p class="t-label">подключение модели</p>
-    <h1 class="t-title t-balance">Откуда брать модель</h1>
-    <p class="lead t-pretty">Гостем можно начать прямо сейчас. Свой ключ или аккаунт понадобятся, когда захочется больше.</p>
-  </header>
+<main class="login">
+  <AuthCard {page} bind:shown {pages} {sheet} onnav={(p) => (page = p)}>
+    {#snippet content(p)}
+      {#if p === "login"}
+        <LoginPage root={userRoot} onsuccess={(ok, typed) => signedIn(ok, typed, "login")} onforgot={() => (page = "forgot")} onguest={openGuest} demo={demo && preview.page === "" ? DEMO : null} />
+      {:else if p === "register"}
+        <RegisterPage root={userRoot} onsuccess={(ok) => signedIn(ok, "", "register")} demo={demo && preview.page === "register" ? DEMO : null} />
+      {:else if p === "forgot"}
+        <ForgotPage root={userRoot} active={shown === "forgot"} onback={() => (page = "login")} demo={demo && preview.page === "forgot" ? DEMO : null} />
+      {:else if p === "change"}
+        <ChangePage root={userRoot} remembered={() => temp} ondone={changed} onlogout={logout} demo={demo && preview.page === "change" ? DEMO : null} />
+      {/if}
+    {/snippet}
+    {#snippet sheetBody(kind)}
+      {#if kind === "guest"}
+        <div class="guest" bind:this={card}>
+          <button type="button" class="btn btn-ghost btn-sm back m-press" onclick={closeGuest}><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6" /></svg>Ко входу</button>
+          <GuestCard bare {view} {checking} {quota} {error} {reason} {fromZero} {now} {panel} onact={act} />
+        </div>
+      {:else if kind === "done"}
+        <AuthDone kind={done} login={account.login} role={account.role} onenter={enter} onlogout={logout} />
+      {/if}
+    {/snippet}
+  </AuthCard>
 
-  <div class="grid">
-    <div class="enter" style="--i:2" bind:this={card}>
-      <GuestCard {view} {checking} {quota} {error} {reason} {fromZero} {now} {panel} onact={act} />
-    </div>
-    <div class="enter" style="--i:3"><AccountCard enabled={ACCOUNTS_ENABLED} /></div>
+  <div class="under">
+    <span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4" /><path d="M11 12l8-8M16 7l2 2M14 9l2 2" /></svg><button type="button" class="link" onclick={() => act("own")}>У меня свой ключ</button></span>
+    <span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>Ключи остаются на этом компьютере</span>
   </div>
-
-  <div class="own enter" style="--i:4">
-    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4" /><path d="M11 12l8-8M16 7l2 2M14 9l2 2" /></svg>
-    <button type="button" class="link" onclick={() => act("own")}>У меня свой ключ</button>
-    <span>Ручная настройка провайдера: свой адрес API, модель и ключ, или локальная модель.</span>
-  </div>
-  <p class="foot"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>Ключи остаются на этом компьютере</p>
 </main>
 
 <style>
-  .page { width: min(var(--login-w), 100% - var(--space-6)); margin: 0 auto; padding: var(--space-8) 0 var(--space-7); }
+  .login { min-height: calc(100vh - var(--titlebar-h)); min-height: calc(100dvh - var(--titlebar-h)); display: grid; grid-template-columns: minmax(0, var(--auth-w)); place-content: center; justify-items: center; gap: var(--space-5); padding: var(--space-5) var(--space-4); background: var(--bg); }
+  .under { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2) var(--space-5); font-size: var(--fs-xs); color: var(--text-muted); animation: m-fade var(--dur-slow) var(--ease-out) var(--dur-base) backwards; }
+  .under span { display: inline-flex; align-items: center; gap: var(--space-2); }
+  .under .ico { color: var(--text-faint); }
+  .guest .back { margin: 0 0 var(--space-4) calc(var(--space-2) * -1); }
 
-  .brand { display: flex; align-items: center; gap: var(--space-4); }
-  .wordmark { font: 400 var(--fs-2xl) / 1 var(--font-display); letter-spacing: var(--tracking-display); }
-  .wordmark span { color: var(--accent); }
-  .flourish { width: 15rem; height: 3.5rem; overflow: visible; }
-  .flourish path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
-  .flourish .ink { stroke: var(--text); stroke-width: 2.2; }
-  .flourish .slash { stroke: var(--accent); stroke-width: 3; }
-  .head { margin-top: var(--space-6); display: grid; gap: var(--space-3); max-width: 40rem; }
-  .head h1 { margin: 0; }
-  .head p { margin: 0; }
-  .head .lead { color: var(--text-muted); font-size: var(--fs-md); }
-
-  .grid { margin-top: var(--space-6); display: grid; grid-template-columns: 1.25fr 1fr; gap: var(--space-5); align-items: start; }
-  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
-
-  .own { margin-top: var(--space-6); padding-top: var(--space-5); border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); align-items: baseline; font-size: var(--fs-sm); color: var(--text-muted); }
-  .own .ico { transform: translateY(3px); color: var(--text-faint); }
-  .foot { margin: var(--space-4) 0 0; display: flex; gap: var(--space-2); align-items: center; font-size: var(--fs-xs); color: var(--text-muted); }
-
-  /* entrances rise once and never block input */
-  .enter { animation: m-rise var(--dur-slow) var(--ease-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
+  /* the guest sheet is narrower than the old card: the quota block gives up a little room */
+  .guest { --quota-ring: 88px; }
 
   /* shared with the cards below: buttons, links, pills, icons (same language as the setup screens) */
   :global(.login :where(p, h2)) { margin: 0; }

@@ -109,7 +109,7 @@ function tryEnvelope(stdout: string): { ok: boolean; [k: string]: unknown } | nu
   }
 }
 
-async function execSidecar(args: string[]): Promise<{ ok: boolean; [k: string]: unknown }> {
+export async function execSidecar(args: string[]): Promise<{ ok: boolean; [k: string]: unknown }> {
   // dynamic import keeps browser `npm run dev` working with zero tauri globals;
   // the bundled binary (tauri externalBin), not whatever `harness` happens to be on PATH
   const output = await (await sidecarCommand(args)).execute();
@@ -216,7 +216,7 @@ export async function runPrMerge(root: string, taskId: string): Promise<MergeOk 
 }
 
 // run the sidecar to completion, optionally feeding one line to stdin (secrets never go through argv)
-async function runWithStdin(args: string[], stdin: string): Promise<{ ok: boolean; [k: string]: unknown }> {
+export async function runWithStdin(args: string[], stdin: string): Promise<{ ok: boolean; [k: string]: unknown }> {
   const cmd = await sidecarCommand(args);
   let out = "";
   let err = "";

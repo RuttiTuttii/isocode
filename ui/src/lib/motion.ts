@@ -52,3 +52,28 @@ export function replay(node: HTMLElement): void {
   void node.offsetWidth;
   node.style.animation = "";
 }
+
+// the level the person chose (settings: data-motion), or what the system asks for when they chose nothing.
+// "reduced" keeps fades, "off" (and a system request for less motion) changes everything at once
+export type MotionLevel = "full" | "reduced" | "off";
+
+export function motionLevel(): MotionLevel {
+  const level = document.documentElement.dataset.motion;
+  if (level === "full" || level === "reduced" || level === "off") return level;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "off" : "full";
+}
+
+// web animations with the level respected: plays at "full" (and at "reduced" when `fades` is set, for opacity-only
+// keyframes), otherwise resolves at once. a cancelled animation resolves too
+export async function play(el: Element, keyframes: Keyframe[], options: KeyframeAnimationOptions, fades = false): Promise<void> {
+  const level = motionLevel();
+  if (level === "off" || (level === "reduced" && !fades) || typeof el.animate !== "function") return;
+  try {
+    await el.animate(keyframes, options).finished;
+  } catch {
+    // cancelled by a newer animation: nothing to wait for
+  }
+}
+
+// drops what an animation with fill "forwards" left on an element
+export const settle = (el: Element): void => el.getAnimations().forEach((a) => a.cancel());

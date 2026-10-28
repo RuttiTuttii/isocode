@@ -119,6 +119,14 @@
   --term-warn: #dcae4c;
   --term-info: #8fb8da;
 
+  /* sign-in panel: the textured side stays dark in both themes, like the terminal. the rose comes from the brand accent */
+  --auth-panel-top: #8d5b58;
+  --auth-panel-mid: #4a312f;
+  --auth-panel-bottom: #161312;
+  --auth-panel-glow: #d4a29f;
+  --auth-panel-fg: #f4ece3;
+  --auth-panel-dim: #d9c2bc;
+
   /* workspace geometry */
   --sidebar-w: 264px;
   --panel-w: 420px;
