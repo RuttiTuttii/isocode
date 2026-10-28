@@ -990,6 +990,7 @@ def _cmd_provider_list(args: argparse.Namespace) -> int:
             "is_active": p.is_active,
             "default_model": p.default_model,
             "max_concurrency": p.max_concurrency,
+            "fallback": p.fallback,
             "has_key": bool(p.api_key),
             "key_in_file": any(name in stored for name in _env_names(path, p.name)),
         }
