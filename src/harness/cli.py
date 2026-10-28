@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -665,6 +666,312 @@ def _cmd_account_password(args: argparse.Namespace) -> int:
     if is_json(args):
         emit_ok({})
     return 0
+
+
+# управляющие символы в тексте тикетов: их пишут посторонние люди, в терминале они опасны
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _cell(value: object) -> str:
+    # текст для вывода: управляющие символы заменяются пробелом, переводы строк остаются
+    return _CONTROL.sub(" ", str(value))
+
+
+def _usage_fail(args: argparse.Namespace, exc: Exception) -> int:
+    # отказ до любого запроса: exit 2, reason из локальной проверки
+    return fail(args, str(exc), 2, reason=getattr(exc, "code", "") or "bad_request")
+
+
+def _run_signed(args: argparse.Namespace, run) -> int:
+    # команды с сохранённой сессией: вход, адрес, один вызов run(url, session), отказ сервера
+    from harness import account
+
+    session = _resolve_session(Path(args.root).resolve())
+    if not session:
+        return fail(args, "not signed in, run: harness account login", 2, reason="no_session")
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    try:
+        return run(url, session)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+
+
+def _ticket_line(ticket: dict) -> str:
+    # строка списка: номер, тип, статус, время обновления, логин и заголовок
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(ticket.get("updated_at") or 0))
+    return (
+        f"#{ticket.get('id')}  {ticket.get('kind')}  {ticket.get('status')}  {when}  "
+        f"{_cell(ticket.get('login') or '-')}  {_cell(ticket.get('title', ''))}"
+    )
+
+
+def _print_ticket(ticket: dict) -> None:
+    # тикет целиком: шапка, контакт, текст и переписка по порядку
+    print(_ticket_line(ticket))
+    print(f"contact: {_cell(ticket.get('contact') or '-')}")
+    print(_cell(ticket.get("body", "")))
+    for comment in ticket.get("comments", []):
+        print(f"  {_cell(comment.get('author'))}: {_cell(comment.get('body', ''))}")
+
+
+def _user_line(user: dict) -> str:
+    # строка пользователя: id целиком, чтобы его можно было передать в role или disable
+    return (
+        f"{user.get('id')}  {_cell(user.get('login'))}  {user.get('role')}  "
+        f"disabled={user.get('disabled')}  must_change={user.get('must_change')}"
+    )
+
+
+def _cmd_ticket_submit(args: argparse.Namespace) -> int:
+    """Баг-репорт, вопрос или сброс пароля. Без сессии уходит только сброс, анонимно."""
+    from harness import account
+
+    session = _resolve_session(Path(args.root).resolve())
+    try:
+        fields = account.make_ticket(
+            kind=args.kind, title=args.title, text=args.body, meta_raw=args.meta_json,
+            contact=args.contact, login=args.login, signed_in=bool(session),
+        )
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    try:
+        data = account.submit_ticket(url, session, fields)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+    # анонимный ответ приходит без тикета: шлюз не показывает, есть ли такой логин
+    ticket = data.get("ticket") if isinstance(data.get("ticket"), dict) else None
+    tell(args, f"ticket #{ticket.get('id')} sent" if ticket else "request sent, the admin will review it")
+    if is_json(args):
+        emit_ok({"ticket": ticket} if ticket else {})
+    return 0
+
+
+def _cmd_ticket_list(args: argparse.Namespace) -> int:
+    """Свои тикеты, новые первыми."""
+    from harness import account
+
+    def run(url: str, session: str) -> int:
+        tickets = account.ticket_list(url, session).get("tickets", [])
+        if is_json(args):
+            emit_ok({"tickets": tickets})
+        else:
+            for ticket in tickets:
+                print(_ticket_line(ticket))
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_ticket_show(args: argparse.Namespace) -> int:
+    """Один свой тикет с комментариями."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        ticket = account.ticket_show(url, session, ticket_id).get("ticket")
+        if is_json(args):
+            emit_ok({"ticket": ticket})
+        else:
+            _print_ticket(ticket)
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_ticket_comment(args: argparse.Namespace) -> int:
+    """Комментарий владельца в свой тикет, который не закрыт."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+        body = account.coerce_comment(args.body)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        comment = account.ticket_comment(url, session, ticket_id, body).get("comment")
+        tell(args, f"comment added to ticket #{ticket_id}")
+        if is_json(args):
+            emit_ok({"comment": comment})
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_users(args: argparse.Namespace) -> int:
+    """Все аккаунты с ролями и флагами."""
+    from harness import account
+
+    def run(url: str, session: str) -> int:
+        users = account.admin_users(url, session)
+        if is_json(args):
+            emit_ok({"users": users})
+        else:
+            for user in users:
+                print(_user_line(user))
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_role(args: argparse.Namespace) -> int:
+    """Роль user или admin. Последнего админа шлюз не понизит."""
+    from harness import account
+
+    try:
+        user_id = account.coerce_user_id(args.id)
+        role = account.coerce_choice(args.role, account.ROLES, "role")
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        account.admin_set_role(url, session, user_id, role)
+        tell(args, f"role of {user_id} is now {role}")
+        if is_json(args):
+            emit_ok({})
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_disable(args: argparse.Namespace) -> int:
+    """Блокировка аккаунта, с --enable блокировка снимается."""
+    from harness import account
+
+    try:
+        user_id = account.coerce_user_id(args.id)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        account.admin_set_disabled(url, session, user_id, not args.enable)
+        tell(args, f"{user_id} {'enabled' if args.enable else 'disabled'}")
+        if is_json(args):
+            emit_ok({})
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_reset_password(args: argparse.Namespace) -> int:
+    """Временный пароль: виден один раз, в файлы и журнал не пишется."""
+    from harness import account
+
+    try:
+        user_id = account.coerce_user_id(args.id)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+    warning = (
+        "warning: the temp password is shown only now and is not saved anywhere, "
+        "hand it over yourself, the user must change it before anything else"
+    )
+
+    def run(url: str, session: str) -> int:
+        temp = account.admin_reset_password(url, session, user_id)
+        if is_json(args):
+            # предупреждение уходит на stderr, сам пароль только в конверте на stdout
+            tell(args, warning)
+            emit_ok({"temp_password": temp})
+        else:
+            print(f"temp password: {temp}")
+            print(warning)
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_tickets(args: argparse.Namespace) -> int:
+    """Тикеты всех пользователей с фильтрами и счётчиками по статусам."""
+    from harness import account
+
+    try:
+        query = account.make_ticket_filter(args.status, args.kind, args.limit, args.offset)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        data = account.admin_tickets(url, session, query)
+        tickets, counts = data.get("tickets", []), data.get("counts", {})
+        if is_json(args):
+            emit_ok({"tickets": tickets, "counts": counts})
+        else:
+            print("  ".join(f"{name} {n}" for name, n in counts.items()))
+            for ticket in tickets:
+                print(_ticket_line(ticket))
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_ticket(args: argparse.Namespace) -> int:
+    """Любой тикет с комментариями."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        ticket = account.admin_ticket(url, session, ticket_id).get("ticket")
+        if is_json(args):
+            emit_ok({"ticket": ticket})
+        else:
+            _print_ticket(ticket)
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_ticket_comment(args: argparse.Namespace) -> int:
+    """Ответ админа в любой тикет, в том числе закрытый."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+        body = account.coerce_comment(args.body)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        comment = account.admin_ticket_comment(url, session, ticket_id, body).get("comment")
+        tell(args, f"comment added to ticket #{ticket_id}")
+        if is_json(args):
+            emit_ok({"comment": comment})
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_ticket_status(args: argparse.Namespace) -> int:
+    """Смена статуса тикета. При closed шлюз записывает, какой админ его закрыл."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+        status = account.coerce_choice(args.status, account.TICKET_STATUSES, "status")
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        account.admin_ticket_status(url, session, ticket_id, status)
+        tell(args, f"ticket #{ticket_id} is now {status}")
+        if is_json(args):
+            emit_ok({})
+        return 0
+
+    return _run_signed(args, run)
 
 
 def _cmd_provider_list(args: argparse.Namespace) -> int:
@@ -1514,6 +1821,60 @@ def build_parser() -> argparse.ArgumentParser:
     apass = account_sub.add_parser("password", help="change the password: old and new on two stdin lines", parents=[jp, acc_flags])
     apass.add_argument("--password-stdin", action="store_true", required=True, help="old password on line one, new on line two")
     apass.set_defaults(func=_cmd_account_password)
+
+    # тикеты и администрирование: тот же парсер, что у account, чтобы неизвестный флаг не эхал значения
+    ticket_p = sub.add_parser("ticket", help="bug reports, questions and password reset requests on the IsoCode service")
+    ticket_sub = ticket_p.add_subparsers(dest="ticket_cmd", required=True, parser_class=_AccountParser)
+    tsubmit = ticket_sub.add_parser("submit", help="send a bug report, a question or a password reset request", parents=[jp, acc_flags])
+    tsubmit.add_argument("--kind", required=True, help="bug, question or password_reset")
+    tsubmit.add_argument("--title", required=True, help="up to 120 chars")
+    tsubmit.add_argument("--body", required=True, help="up to 4000 chars")
+    tsubmit.add_argument("--contact", default=None, help="how to reach you, required for password_reset")
+    tsubmit.add_argument("--login", default=None, help="account login, required for a password reset without a session")
+    tsubmit.add_argument("--meta-json", default=None, help="json object up to 1000 bytes, version and platform are added")
+    tsubmit.set_defaults(func=_cmd_ticket_submit)
+    tlist = ticket_sub.add_parser("list", help="your tickets, newest first", parents=[jp, acc_flags])
+    tlist.set_defaults(func=_cmd_ticket_list)
+    tshow = ticket_sub.add_parser("show", help="one of your tickets with its comments", parents=[jp, acc_flags])
+    tshow.add_argument("--id", required=True, help="ticket number")
+    tshow.set_defaults(func=_cmd_ticket_show)
+    tcomment = ticket_sub.add_parser("comment", help="comment on your open ticket", parents=[jp, acc_flags])
+    tcomment.add_argument("--id", required=True, help="ticket number")
+    tcomment.add_argument("--body", required=True, help="up to 2000 chars")
+    tcomment.set_defaults(func=_cmd_ticket_comment)
+
+    admin_p = sub.add_parser("admin", help="moderation for admins: users, roles, blocks, password resets, tickets")
+    admin_sub = admin_p.add_subparsers(dest="admin_cmd", required=True, parser_class=_AccountParser)
+    ausers = admin_sub.add_parser("users", help="all accounts with role and flags", parents=[jp, acc_flags])
+    ausers.set_defaults(func=_cmd_admin_users)
+    arole = admin_sub.add_parser("role", help="set the role of an account", parents=[jp, acc_flags])
+    arole.add_argument("--id", required=True, help="user id from admin users")
+    arole.add_argument("--role", required=True, help="user or admin")
+    arole.set_defaults(func=_cmd_admin_role)
+    adisable = admin_sub.add_parser("disable", help="block an account, --enable unblocks it", parents=[jp, acc_flags])
+    adisable.add_argument("--id", required=True, help="user id from admin users")
+    adisable.add_argument("--enable", action="store_true", help="unblock instead of block")
+    adisable.set_defaults(func=_cmd_admin_disable)
+    areset = admin_sub.add_parser("reset-password", help="one-time temp password for an account", parents=[jp, acc_flags])
+    areset.add_argument("--id", required=True, help="user id from admin users")
+    areset.set_defaults(func=_cmd_admin_reset_password)
+    atickets = admin_sub.add_parser("tickets", help="tickets of all users, with filters", parents=[jp, acc_flags])
+    atickets.add_argument("--status", default=None, help="open, in_progress or closed")
+    atickets.add_argument("--kind", default=None, help="bug, question or password_reset")
+    atickets.add_argument("--limit", default=None, help="1 to 200, the service default is 50")
+    atickets.add_argument("--offset", default=None, help="0 or more")
+    atickets.set_defaults(func=_cmd_admin_tickets)
+    aticket = admin_sub.add_parser("ticket", help="one ticket with its comments", parents=[jp, acc_flags])
+    aticket.add_argument("--id", required=True, help="ticket number")
+    aticket.set_defaults(func=_cmd_admin_ticket)
+    acomment = admin_sub.add_parser("ticket-comment", help="reply to any ticket, closed ones too", parents=[jp, acc_flags])
+    acomment.add_argument("--id", required=True, help="ticket number")
+    acomment.add_argument("--body", required=True, help="up to 2000 chars")
+    acomment.set_defaults(func=_cmd_admin_ticket_comment)
+    astatus = admin_sub.add_parser("ticket-status", help="set a ticket to open, in_progress or closed", parents=[jp, acc_flags])
+    astatus.add_argument("--id", required=True, help="ticket number")
+    astatus.add_argument("--status", required=True, help="open, in_progress or closed")
+    astatus.set_defaults(func=_cmd_admin_ticket_status)
 
     git_p = sub.add_parser("git", help="git on this machine: status, portable install, commit identity")
     git_sub = git_p.add_subparsers(dest="git_cmd", required=True)

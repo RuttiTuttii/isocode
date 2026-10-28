@@ -57,6 +57,42 @@ Shared flags: `--root R`, `--config C`, `--url U` (default `cloud.url` from conf
 
 ---
 
+## ticket
+
+Bug reports, questions and password reset requests, the spec is in `docs/ACCOUNTS.md`. Flags as in `account` (`--root`, `--config`, `--url`, `--insecure`). A saved session goes as `Authorization: Bearer` and is never printed.
+
+- `harness ticket submit --kind bug|question|password_reset --title T --body B [--contact C] [--login L] [--meta-json JSON] --json`
+  - with a saved session every kind is sent signed in. `password_reset` takes its login from the session, `--contact` is still required.
+  - without a session only `password_reset` is sent, anonymously, and needs `--login` and `--contact`. any other kind fails `no_session` before any request.
+  - without `--meta-json` the meta is `{"version": ..., "platform": ...}`: `version` from the installed package (left out when there is none), `platform` is `sys.platform`. with `--meta-json` the json object is sent exactly as given, nothing is added to it. the limit of 1000 bytes applies to what is sent.
+  - texts go to the service as given. the anonymous answer is `{"ok": true}` whether or not the login exists. a signed-in answer adds `"ticket": {...}`.
+- `harness ticket list --json` -> `{"ok": true, "tickets": [...]}`, newest first.
+- `harness ticket show --id N --json` -> `{"ok": true, "ticket": {..., "comments": [...]}}`.
+- `harness ticket comment --id N --body B --json` -> `{"ok": true, "comment": {...}}`. the body is 1 to 2000 chars and not blank after trimming.
+
+## admin
+
+Moderation for accounts with role `admin`. Every command needs a saved session. A user session gets `forbidden`.
+
+- `harness admin users --json` -> `{"ok": true, "users": [{"id", "login", "role", "disabled", "must_change", "created_at"}]}`.
+- `harness admin role --id ID --role user|admin --json` -> `{"ok": true}`.
+- `harness admin disable --id ID [--enable] --json` -> `{"ok": true}`. without `--enable` the account is blocked, with it the block is lifted.
+- `harness admin reset-password --id ID --json` -> `{"ok": true, "temp_password": "..."}`. the temp password is shown once and written nowhere. text mode prints it with a warning line, the json warning goes to stderr. the user must change it before anything else.
+- `harness admin tickets [--status S] [--kind K] [--limit N] [--offset N] --json` -> `{"ok": true, "tickets": [...], "counts": {"open": 0, "in_progress": 0, "closed": 0}}`. `limit` is 1 to 200 (service default 50), `offset` is 0 to 1000000000.
+- `harness admin ticket --id N --json` -> `{"ok": true, "ticket": {...}}`, with `closed_by` in the admin view.
+- `harness admin ticket-comment --id N --body B --json` -> `{"ok": true, "comment": {...}}`. the body is 1 to 2000 chars and not blank after trimming.
+- `harness admin ticket-status --id N --status open|in_progress|closed --json` -> `{"ok": true}`.
+
+Shared rules for both groups:
+
+- **failure:** `{"ok": false, "error": "<text>", "reason": "<code>"}`, plus `"retry_after"` when the service sent it. exit `2` for usage and local checks, exit `1` for an answer or a failure of the service.
+  - `reason` from the service is passed through unchanged: `unauthorized` (session missing or expired), `forbidden` (not an admin, last admin, or blocking yourself), `must_change_password` (temp password, change it first), `not_found` (also for a foreign ticket id), `conflict` (comment in a closed ticket), `rate_limited` (ticket cap reached), `bad_request`, `too_large`.
+  - local reasons, all before any request: `bad_request` (ticket id, user id, enum, limit or offset, `--meta-json`, missing contact or login, text lengths and blank texts), `no_session` (not signed in, or a non-password kind without a session), `no_service`, `insecure_url`, `bad_url`. the network reasons are `unreachable` and `bad_response`, the shape reason is `bad_shape`.
+- **ids:** ticket numbers are whole numbers from 1 to 999999999999999999. user ids are the service ids, 1 to 64 characters of letters, digits, `_` and `-`; the service issues hex ids.
+- **texts:** `--title`, `--body`, `--contact` are sent as json strings, untouched. they are checked locally the way the service checks them: title 1 to 120 chars and body 1 to 4000 chars, both not blank; contact up to 200 chars after trimming. comment bodies are 1 to 2000 chars and not blank.
+
+---
+
 ## doctor
 
 `harness doctor --root R --json`
