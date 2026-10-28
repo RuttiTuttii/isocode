@@ -59,6 +59,10 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * готово и закоммичено: `harness ticket` и `harness admin` (482 passed, 6 skipped), экраны входа, регистрации, восстановления и смены пароля в ui (`npm run check` 0 ошибок, `test:events` 123 теста, сборка проходит, живой прогон в браузере: сдвиг по фокусу, ошибка, восстановление). описание экранов и флагов превью: [docs/design/AUTH_SCREENS.md](docs/design/AUTH_SCREENS.md)
 * на linux `ui/node_modules` пересобран под linux-x64 (rollup и esbuild), на маке нужен `npm ci`. `.claude/launch.json` лежит в репозитории: dev-сервер из другого cwd запускай через `npm run dev` в `ui/` и открывай по url, kill по pid
 * не проверено: экраны не гонялись в собранном tauri и против живого шлюза, `ticket submit` из формы восстановления закодирован по контракту
+* срез 3 (модели) готов и закоммичен: `harness models list|pull`, `provider test|set|remove` (спека [docs/MODELS.md](docs/MODELS.md)), пикер и экран провайдеров в ui ([docs/design/MODELS_SCREENS.md](docs/design/MODELS_SCREENS.md)). выбор из чата идёт в `worker run --provider --model`, `offline` только без активных провайдеров. 554 passed, 7 skipped, ui: check 0 ошибок, 165 тестов
+* парсер без эха значений (`_AccountParser`) стоит на всём дереве cli: неизвестный флаг не печатает свой аргумент, сокращения флагов (`--prov`) отключены, вызывай полными именами
+* провайдеры правятся в конфиге открытого проекта; новый проект берёт стартовый конфиг из user_root, поэтому провайдер, добавленный в настройках, в новые проекты не переносится (решение владельца ещё не принято). при открытии раздела «Модель» ядро пингует каждого активного провайдера один раз
+* не проверено: против настоящих ollama и openai, в собранном tauri
 * известный баг (не починен): повторный `guest login` после `account login` ставит провайдер `isocode-cloud` в `is_active=false` и стирает fallback у гостя
 * дальше: экраны входа, регистрации, восстановления и панель админа (приложение и страница на msk), команды `harness admin ...` для панели, реальный список моделей. референс экрана: [docs/design/AUTH_REFERENCE.md](docs/design/AUTH_REFERENCE.md)
 
