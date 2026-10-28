@@ -415,6 +415,258 @@ def _cmd_guest_status(args: argparse.Namespace) -> int:
     return 0
 
 
+# показывается, когда сервис говорит, что пароль временный
+_TEMP_PASSWORD_HINT = (
+    "warning: the password is temporary, change it first: "
+    "harness account password --password-stdin"
+)
+
+
+class _AccountParser(argparse.ArgumentParser):
+    # argparse цитирует неизвестные токены argv в своих сообщениях, пароль, набранный флагом,
+    # не должен оттуда вылезти
+    def __init__(self, *args, **kwargs):
+        # без поиска по префиксу: --password никогда не сойдёт за --password-stdin
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+    def parse_known_args(self, args=None, namespace=None):
+        # неизвестные токены останавливаются здесь, верхний парсер напечатал бы их
+        namespace, extras = super().parse_known_args(args, namespace)
+        if extras:
+            self.exit(2, f"{self.prog}: unknown option, see --help\n")
+        return namespace, []
+
+    def error(self, message: str):
+        # "ignored explicit argument 'x'" цитирует само значение, оставляем только факт
+        if "ignored explicit argument" in message:
+            message = "this option takes no value"
+        super().error(message)
+
+
+def _make_account_flags() -> argparse.ArgumentParser:
+    # флаги, общие для всех команд аккаунта, родительский парсер как json_parser
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--root", default=".", help="project root, secrets go to its .harness/")
+    parser.add_argument("--config", default=None, help="config path override")
+    parser.add_argument("--url", default="", help="service address, default cloud.url")
+    parser.add_argument(
+        "--insecure", action="store_true", help="allow plain http outside localhost"
+    )
+    return parser
+
+
+def _resolve_service_url(args: argparse.Namespace) -> str:
+    # сначала --url, потом cloud.url, потом адрес, с которым сохранён провайдер аккаунта
+    from harness import account
+
+    url = (args.url or "").strip()
+    if url:
+        return url
+    try:
+        config = load_config(_config_file(args))
+    except Exception:  # конфига ещё нет, тогда адрес задаёт только флаг
+        return ""
+    if config.cloud.url:
+        return config.cloud.url
+    return next((p.base_url for p in config.providers if p.name == account.PROVIDER_NAME), "")
+
+
+def _resolve_session(root: Path) -> str:
+    # сохранённая сессия, пустая строка, если вход на этой машине не выполнен
+    from harness import account
+
+    return read_secrets(root).get(account.SESSION_ENV, "")
+
+
+def _coerce_stdin_line() -> str:
+    # одна строка из stdin, уходит только перевод строки, пробелы внутри пароля остаются
+    return sys.stdin.readline().removesuffix("\n").removesuffix("\r")
+
+
+def _account_url_ok(args: argparse.Namespace, url: str) -> int:
+    # отказы по использованию до любого запроса, 0 если адрес подходит
+    from harness import account
+
+    try:
+        account.check_url(url, args.insecure)
+    except account.AccountError as exc:
+        return fail(args, str(exc), 2, reason=exc.code)
+    return 0
+
+
+def _account_fail(args: argparse.Namespace, exc: Exception) -> int:
+    # код сервера становится reason как есть, retry_after добавляется, если сервер его прислал
+    retry = getattr(exc, "retry_after", None)
+    extra = {} if retry is None else {"retry_after": retry}
+    return fail(args, str(exc), 1, reason=getattr(exc, "code", ""), **extra)
+
+
+def _save_account(args: argparse.Namespace, url: str, granted: dict) -> int:
+    # шлюзовой токен становится провайдером аккаунта, сессия уходит в файл секретов для владельца
+    import contextlib
+
+    import yaml
+
+    from harness import account, guest
+
+    root = Path(args.root).resolve()
+    write_secret(root, account.TOKEN_ENV, granted["gateway_token"])
+    write_secret(root, account.SESSION_ENV, granted["session"])
+    model = guest.first_model(url)
+    add = argparse.Namespace(
+        root=args.root, config=args.config, name=account.PROVIDER_NAME, base_url=url.rstrip("/"),
+        protocol="openai", model=model, key_env=account.TOKEN_ENV, key_stdin=False,
+        max_concurrency=2, keep_others=True, json=False,
+    )
+    # provider add пишет в stdout; под --json в stdout должен быть ровно один конверт
+    with contextlib.redirect_stdout(sys.stderr) if is_json(args) else contextlib.nullcontext():
+        code = _cmd_provider_add(add)
+    if code != 0:
+        return code
+    # гостевой провайдер передаёт работу провайдеру аккаунта, как guest login --fallback
+    path = _config_file(args)
+    data = _read_raw_config(path)
+    guests = [
+        entry for entry in data.get("providers", [])
+        if isinstance(entry, dict) and entry.get("name") == guest.PROVIDER_NAME
+    ]
+    if guests:
+        for entry in guests:
+            entry["fallback"] = account.PROVIDER_NAME
+        path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return 0
+
+
+def _account_enter(args: argparse.Namespace, register: bool) -> int:
+    """Регистрация или вход: шлюзовой токен становится провайдером аккаунта, сессия секретом."""
+    from harness import account
+
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    password = _coerce_stdin_line()
+    if not password:
+        return fail(args, "--password-stdin given but stdin was empty", 2, reason="no_password")
+    try:
+        if register:
+            granted = account.register(url, args.login, password)
+        else:
+            granted = account.login(url, args.login, password)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+    code = _save_account(args, url, granted)
+    if code:
+        if is_json(args):
+            emit_fail("the session is saved, the provider is not, see stderr", reason="provider_failed")
+        return code
+    must_change = bool(granted.get("must_change_password"))
+    login_name, role = granted.get("login", args.login), granted.get("role", "")
+    tell(args, f"signed in as {login_name} ({role}), provider {account.PROVIDER_NAME} saved")
+    if must_change:
+        tell(args, _TEMP_PASSWORD_HINT)
+    if is_json(args):
+        emit_ok({
+            "login": login_name, "role": role, "must_change_password": must_change,
+            "provider": account.PROVIDER_NAME,
+        })
+    return 0
+
+
+def _cmd_account_register(args: argparse.Namespace) -> int:
+    return _account_enter(args, register=True)
+
+
+def _cmd_account_login(args: argparse.Namespace) -> int:
+    return _account_enter(args, register=False)
+
+
+def _cmd_account_logout(args: argparse.Namespace) -> int:
+    """Закрыть сессию на сервере и забыть её здесь, даже если сервер недоступен."""
+    from harness import account
+
+    root = Path(args.root).resolve()
+    session = _resolve_session(root)
+    warning = ""
+    if session:
+        url = _resolve_service_url(args)
+        try:
+            account.check_url(url, args.insecure)
+            account.logout(url, session)
+        except account.AccountError as exc:
+            # локальная сессия удаляется в любом случае, на сервере она истечёт сама
+            warning = f"the service did not confirm the logout: {exc}"
+    account.drop_secret(root, account.SESSION_ENV)
+    data: dict = {"signed_out": True}
+    if warning:
+        data["warning"] = warning
+    tell(args, "signed out" + (f", {warning}" if warning else ""))
+    if is_json(args):
+        emit_ok(data)
+    return 0
+
+
+def _cmd_account_whoami(args: argparse.Namespace) -> int:
+    """Логин, роль, флаг временного пароля и квота сохранённой сессии."""
+    from harness import account
+
+    session = _resolve_session(Path(args.root).resolve())
+    if not session:
+        return fail(args, "not signed in, run: harness account login", 2, reason="no_session")
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    try:
+        view = account.whoami(url, session)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+    quota = view.get("quota") or {}
+    must_change = bool(view.get("must_change_password"))
+    tell(
+        args,
+        f"{view.get('login')} ({view.get('role')}): "
+        f"{quota.get('remaining')} of {quota.get('total')} tokens left",
+    )
+    if must_change:
+        tell(args, _TEMP_PASSWORD_HINT)
+    if is_json(args):
+        emit_ok({
+            "login": view.get("login"), "role": view.get("role"),
+            "must_change_password": must_change, "quota": quota,
+        })
+    return 0
+
+
+def _cmd_account_password(args: argparse.Namespace) -> int:
+    """Смена пароля: старый на первой строке stdin, новый на второй. Эта сессия остаётся живой."""
+    from harness import account
+
+    session = _resolve_session(Path(args.root).resolve())
+    if not session:
+        return fail(args, "not signed in, run: harness account login", 2, reason="no_session")
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    old = _coerce_stdin_line()
+    new = _coerce_stdin_line()
+    if not old or not new:
+        return fail(
+            args, "stdin needs the old password on line one and the new one on line two", 2,
+            reason="no_password",
+        )
+    try:
+        account.change_password(url, session, old, new)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+    tell(args, "password changed, the other sessions of this account are signed out")
+    if is_json(args):
+        emit_ok({})
+    return 0
+
+
 def _cmd_provider_list(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     path = _config_file(args)
@@ -1243,6 +1495,25 @@ def build_parser() -> argparse.ArgumentParser:
     gstatus.add_argument("--config", default=None, help="config path override")
     gstatus.add_argument("--url", default="", help="service address override")
     gstatus.set_defaults(func=_cmd_guest_status)
+
+    account_p = sub.add_parser("account", help="accounts on the IsoCode service: register, login, logout, whoami, password")
+    account_sub = account_p.add_subparsers(dest="account_cmd", required=True, parser_class=_AccountParser)
+    acc_flags = _make_account_flags()
+    areg = account_sub.add_parser("register", help="create an account and sign in", parents=[jp, acc_flags])
+    areg.add_argument("--login", required=True, help="login, the service normalises it")
+    areg.add_argument("--password-stdin", action="store_true", required=True, help="read the password from the first stdin line")
+    areg.set_defaults(func=_cmd_account_register)
+    alogin = account_sub.add_parser("login", help="sign in, save the gateway token and the session", parents=[jp, acc_flags])
+    alogin.add_argument("--login", required=True, help="login, the service normalises it")
+    alogin.add_argument("--password-stdin", action="store_true", required=True, help="read the password from the first stdin line")
+    alogin.set_defaults(func=_cmd_account_login)
+    alogout = account_sub.add_parser("logout", help="close the session, the gateway token stays", parents=[jp, acc_flags])
+    alogout.set_defaults(func=_cmd_account_logout)
+    awhoami = account_sub.add_parser("whoami", help="login, role and quota of the saved session", parents=[jp, acc_flags])
+    awhoami.set_defaults(func=_cmd_account_whoami)
+    apass = account_sub.add_parser("password", help="change the password: old and new on two stdin lines", parents=[jp, acc_flags])
+    apass.add_argument("--password-stdin", action="store_true", required=True, help="old password on line one, new on line two")
+    apass.set_defaults(func=_cmd_account_password)
 
     git_p = sub.add_parser("git", help="git on this machine: status, portable install, commit identity")
     git_sub = git_p.add_subparsers(dest="git_cmd", required=True)

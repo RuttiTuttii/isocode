@@ -38,6 +38,25 @@ are ignored through `.git/info/exclude`, so a new project starts with a clean wo
 
 ---
 
+## account
+
+Accounts on the IsoCode service, the spec is in `docs/ACCOUNTS.md`. The password is read from stdin only, one line (two lines for `password`), and is never printed, logged or put into an envelope. The session and the gateway token go to `<root>/.harness/secrets.env` as `ISOCODE_SESSION` and `ISOCODE_CLOUD_TOKEN`, owner-only. Neither token ever appears on stdout.
+
+Shared flags: `--root R`, `--config C`, `--url U` (default `cloud.url` from config, then the address the `isocode-cloud` provider was saved with), `--insecure` (allows plain http outside localhost).
+
+- `harness account register --login L --password-stdin --json` -> `{"ok": true, "login": "...", "role": "user", "must_change_password": false, "provider": "isocode-cloud"}`
+- `harness account login --login L --password-stdin --json` -> same shape. `must_change_password: true` means the password is temporary: the interface sends the user to `password` before anything else. The session is saved anyway.
+- `harness account logout --json` -> `{"ok": true, "signed_out": true}`. The local session is deleted in every case. When the service did not confirm the logout, the envelope also carries `"warning": "<text>"`. The gateway token and the provider stay.
+- `harness account whoami --json` -> `{"ok": true, "login": "...", "role": "...", "must_change_password": false, "quota": {...}}`, the quota object is the one `/v1/auth/me` returns.
+- `harness account password --password-stdin --json` -> `{"ok": true}`. stdin carries the old password on the first line and the new one on the second. The other sessions of the account end, the saved one stays valid.
+- `register` and `login` save the provider `isocode-cloud` and switch it on, the guest provider stays on. When a guest provider is saved, its `fallback` is set to `isocode-cloud`: the guest hands over to the account when its quota is gone or the service is down.
+- **failure:** `{"ok": false, "error": "<text>", "reason": "<code>"}`, plus `"retry_after": <seconds>` when the service sent it. Exit `1` for a service answer or no connection, exit `2` for usage.
+  - `reason` from the service is passed through unchanged, for example `invalid_credentials`, `locked`, `rate_limited`, `weak_password`, `bad_login`, `login_taken`, `unauthorized`, `forbidden`, `too_large`, `bad_request`.
+  - local reasons: `unreachable` (no connection or timeout), `bad_response` (not an account answer), `bad_shape` (answer without a session or token), `bad_url`, `no_service` (no address known), `insecure_url` (plain http outside localhost without `--insecure`), `no_password` (stdin is empty or a line is missing), `no_session` (not signed in, for `whoami` and `password`), `provider_failed` (session saved, provider not, the reason is on stderr).
+- the same `--insecure` and address rules apply to every command. `logout` still deletes the local session when the address is refused, and then reports `warning`.
+
+---
+
 ## doctor
 
 `harness doctor --root R --json`
