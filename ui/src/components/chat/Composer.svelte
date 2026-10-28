@@ -1,13 +1,15 @@
 <script lang="ts">
-  // message box with the working controls of a desktop agent: model, reasoning level, context fill, send/stop
-  import { models } from "../../lib/models";
+  // message box with the working controls of a desktop agent: model, reasoning level, context fill, send/stop.
+  // the model is the store's choice (lib/models.svelte.ts); with no model connected the picker gives way to the offline chip
+  import { modelStore } from "../../lib/models.svelte";
   import ModelMenu from "./ModelMenu.svelte";
   import EffortControl from "./EffortControl.svelte";
   import ContextRing from "../ui/ContextRing.svelte";
 
   interface Props {
     busy: boolean;
-    model?: string;
+    // no provider is active: the run uses template stubs instead of a model
+    offline?: boolean;
     effort?: number;
     contextUsed: number;
     placeholder?: string;
@@ -15,11 +17,12 @@
     onstop: () => void;
   }
 
-  let { busy, model = $bindable("opus-5-5"), effort = $bindable(1), contextUsed, placeholder = "Опишите задачу или задайте вопрос", onsend, onstop }: Props = $props();
+  let { busy, offline = false, effort = $bindable(1), contextUsed, placeholder = "Опишите задачу или задайте вопрос", onsend, onstop }: Props = $props();
 
   let value = $state("");
   let area = $state<HTMLTextAreaElement>();
-  const windowSize = $derived(models.find((m) => m.id === model)?.window ?? 200_000);
+  // the window of the chosen model when the server says it, else a round guess for the ring
+  const windowSize = $derived(modelStore.currentWindow ?? 200_000);
 
   function grow() {
     if (!area) return;
@@ -47,7 +50,16 @@
   <textarea bind:this={area} bind:value rows="1" {placeholder} oninput={grow} onkeydown={onkey}></textarea>
   <div class="bar">
     <div class="left">
-      <ModelMenu bind:model />
+      {#if offline}
+        <div class="offline m-fade">
+          <span class="off-chip" title="Модель не подключена: задачи идут по шаблонам, без языковой модели">
+            <i aria-hidden="true"></i>офлайн-режим
+          </span>
+          <a class="off-link" href="#/settings/model">Подключить модель</a>
+        </div>
+      {:else}
+        <ModelMenu />
+      {/if}
       <EffortControl bind:level={effort} />
     </div>
     <div class="right">
@@ -70,6 +82,12 @@
   textarea::placeholder { color: var(--text-faint); }
   .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
   .left, .right { display: flex; align-items: center; gap: var(--space-3); }
+  .offline { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--fs-xs); }
+  .off-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--space-3); border: 1px solid color-mix(in oklab, var(--warning) 45%, transparent); border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning); font-weight: 500; cursor: help; }
+  .off-chip i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .off-link { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in oklab, var(--accent-text) 40%, transparent); }
+  .off-link:hover { text-decoration-color: currentColor; }
+  .off-link:focus-visible { box-shadow: var(--ring); }
   .send { position: relative; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; background: var(--text); color: var(--text-inverse); cursor: pointer; transition: background-color var(--dur-base) var(--ease-standard), opacity var(--dur-base) var(--ease-standard); }
   .send:disabled { opacity: 0.28; cursor: default; }
   .send.stop { background: var(--mark-accent); color: var(--on-accent); }

@@ -10,7 +10,8 @@
   import { runPrMerge } from "../lib/api";
   import type { AgentTurn, Block, ChoiceBlock, DelegationBlock, Inspectable, TaskBlock, Turn, TurnMeta, VerdictBlock } from "../lib/chat";
   import { markStates, type MarkState } from "../lib/marks";
-  import { models } from "../lib/models";
+  import { resolveOffline } from "../lib/models";
+  import { modelStore } from "../lib/models.svelte";
   import AgentMark from "./ui/AgentMark.svelte";
   import MarkTile from "./ui/MarkTile.svelte";
   import Odometer from "./ui/Odometer.svelte";
@@ -39,7 +40,6 @@
   let atBottom = $state(true);
   let runId = 0;
   let uid = 0;
-  let model = $state("opus-5-5");
   let effort = $state(1);
   // real counters tick on every chunk, the shown ones catch up in batches so the wheels roll in calm steps
   let tokIn = 0;
@@ -52,6 +52,11 @@
   let mergeResolve: (() => void) | null = null;
 
   const config = readConfig();
+  // the lists and the choice of the model belong to the open project's config; the run below is started with that choice
+  modelStore.use(config.root);
+  if (config.root) void modelStore.ensure();
+  // offline (template stubs) only when no provider is active, unless the address forces it
+  const offlineNow = $derived(resolveOffline(config.offline, modelStore.hasActive === null ? null : modelStore.hasActive ? 1 : 0));
   const demo = config.mode === "demo";
   // chat needs a project whose folder exists; the scripted demo does not
   const usable = $derived(demo || (!!projects.current && projects.current.available));
@@ -153,7 +158,7 @@
       seconds: Math.max(1, Math.round((performance.now() - turnStart.at) / 1000)),
       tokensIn: tokIn - turnStart.tin,
       tokensOut: tokOut - turnStart.tout,
-      model: models.find((m) => m.id === model)?.name ?? model,
+      model: offlineNow ? "офлайн-режим" : (modelStore.effective?.model ?? ""),
     };
   }
 
@@ -213,7 +218,7 @@
           if (meta.seconds !== undefined) turn.meta.seconds = Math.max(1, Math.round(meta.seconds));
           if (meta.tokensIn !== undefined) turn.meta.tokensIn = meta.tokensIn;
           if (meta.tokensOut !== undefined) turn.meta.tokensOut = meta.tokensOut;
-          if (meta.model) turn.meta.model = meta.model === "offline" ? "офлайн-режим" : (models.find((m) => m.id === meta.model)?.name ?? meta.model);
+          if (meta.model) turn.meta.model = meta.model === "offline" ? "офлайн-режим" : meta.model;
         }
       },
       now: () => performance.now(),
@@ -231,7 +236,10 @@
     const host = makeHost();
     reducer = createReducer(host);
     const sinks = { onEvent: (event: Parameters<EventReducer["apply"]>[0]) => myRun === runId && reducer?.apply(event), onFailure: (message: string) => myRun === runId && reducer?.fail(message) };
-    core = startRun(config, sinks);
+    // the choice of the picker reaches the core here; only the saved config is awaited, never the network lists
+    const choice = await modelStore.runChoice();
+    if (myRun !== runId) return;
+    core = startRun({ ...config, offline: resolveOffline(config.offline, choice.activeCount), provider: choice.provider, model: choice.model }, sinks);
     await core.finished;
     if (myRun !== runId) return;
     core = null;
@@ -258,6 +266,8 @@
       beginTurn();
       turns.push({ id: `a${++uid}`, role: "agent", live: true, blocks: [{ id: `t${++uid}`, kind: "text", text: !inTauri() ? "Ядро доступно только в настольном приложении. В браузере откройте `#/?replay=offline` для записи реального запуска или `#/?demo` для сценария." : "Задача не выбрана. Укажите её в адресе: `#/?task=<id>&root=<путь к проекту>`, задача должна пройти `harness clarify` и `harness gitbus checkout`.", streaming: false }] });
       endTurn(currentAgent());
+      // a note about the app, not an answer of a model
+      currentAgent().meta!.model = "";
     } else {
       running = true;
       await startLive(runId);
@@ -604,8 +614,8 @@
                   <footer class="meta m-fade">
                     <span>{turn.meta.seconds} с</span><i></i>
                     <span class="t-num">↑ {turn.meta.tokensIn.toLocaleString("ru-RU")}</span>
-                    <span class="t-num">↓ {turn.meta.tokensOut.toLocaleString("ru-RU")}</span><i></i>
-                    <span>{turn.meta.model}</span>
+                    <span class="t-num">↓ {turn.meta.tokensOut.toLocaleString("ru-RU")}</span>{#if turn.meta.model}<i></i>
+                    <span>{turn.meta.model}</span>{/if}
                   </footer>
                 {/if}
               </div>
@@ -621,7 +631,7 @@
     </button>
 
     <div class="dock">
-      <Composer busy={running} bind:model bind:effort {contextUsed} onsend={(t) => void send(t)} onstop={stop} />
+      <Composer busy={running} bind:effort {contextUsed} offline={offlineNow} onsend={(t) => void send(t)} onstop={stop} />
     </div>
     {/if}
   </section>

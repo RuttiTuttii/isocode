@@ -108,6 +108,8 @@
       return;
     }
     if (e.key !== "Escape" || e.defaultPrevented) return;
+    // a dialog of a section (providers) owns Esc, and so does a download that must not be dropped by a stray key
+    if (document.querySelector(".settings [aria-modal='true'], .settings [data-keep-open]")) return;
     const t = document.activeElement;
     if ((t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) && !t.readOnly && t.value !== focusValue) return;
     e.preventDefault();

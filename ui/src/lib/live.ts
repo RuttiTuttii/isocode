@@ -8,6 +8,7 @@ import { inTauri } from "./env";
 import { sidecarCommand } from "./sidecar";
 import { projects } from "./projectStore.svelte";
 import { loadSetup } from "./setup";
+import { modelArgs } from "./models";
 import { lineBuffer, parseStreamLine, type StreamEvent } from "./events";
 import offlineFixture from "../mocks/stream-offline.ndjson?raw";
 import recoveryFixture from "../mocks/stream-recovery.ndjson?raw";
@@ -17,8 +18,12 @@ export interface LiveConfig {
   mode: "demo" | "live" | "replay";
   root: string;
   task: string;
-  // true runs the worker with template stubs and no model (harness worker run --offline)
-  offline: boolean;
+  // true runs the worker with template stubs and no model (harness worker run --offline). null: not decided yet, the
+  // workspace decides from the providers (offline only when none is active) before the run starts; ?offline=1|0 forces it
+  offline: boolean | null;
+  // the choice from the chat picker, passed to the core as --provider and --model (empty: the core picks its primary)
+  provider: string;
+  model: string;
   replay: string;
 }
 
@@ -47,7 +52,9 @@ export function readConfig(): LiveConfig {
     // values only answer when no project exists at all
     root: query.get("root") ?? (projects.root || saved.root || loadSetup().root),
     task,
-    offline: (query.get("offline") ?? (saved.offline === false ? "0" : "1")) !== "0",
+    offline: query.has("offline") ? query.get("offline") !== "0" : null,
+    provider: "",
+    model: "",
     replay: replay in replayFixtures ? replay : "offline",
   };
 }
@@ -143,8 +150,7 @@ export function startSidecars(config: LiveConfig, sinks: RunSinks): CoreRun {
     children.push(await streamCmd.spawn());
     await Promise.race([started, new Promise((resolve) => setTimeout(resolve, 2500))]);
 
-    const workerArgs = ["worker", "run", "--root", config.root, "--task", config.task, "--json"];
-    if (config.offline) workerArgs.push("--offline");
+    const workerArgs = ["worker", "run", "--root", config.root, "--task", config.task, "--json", ...modelArgs(config)];
     const workerCmd = await sidecarCommand(workerArgs);
     let workerOut = "";
     workerCmd.stdout.on("data", (chunk) => (workerOut += chunk));

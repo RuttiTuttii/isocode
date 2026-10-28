@@ -244,17 +244,23 @@ export interface ProviderInput {
   model: string;
   key: string;
   maxConcurrency: number;
+  // true keeps the other providers switched on (the settings add one more; the first-run wizard configures exactly one)
+  keepOthers?: boolean;
 }
 
 export async function runProviderAdd(root: string, input: ProviderInput): Promise<{ ok: true } | FailureEnvelope> {
   const args = ["provider", "add", "--root", root, "--name", input.name, "--base-url", input.baseUrl, "--protocol", input.protocol, "--model", input.model, "--max-concurrency", String(input.maxConcurrency), "--json"];
+  if (input.keepOthers) args.push("--keep-others");
   if (input.key) args.push("--key-stdin");
   try {
     const payload = input.key ? await runWithStdin(args, input.key) : await execSidecar(args);
     return isFailure(payload) ? payload : { ok: true };
   } catch (err) {
-    if (!inTauri()) return { ok: true };
-    return failure(err instanceof Error ? err.message : String(err));
+    if (inTauri()) return failure(err instanceof Error ? err.message : String(err));
+    // a browser tab has no core: the preview stub remembers the provider, so the lists show it
+    const [{ mockProviderAdd }, { modelsPreview }] = await Promise.all([import("../mocks/models-stub"), import("./preview")]);
+    mockProviderAdd(input, modelsPreview());
+    return { ok: true };
   }
 }
 
