@@ -8,6 +8,7 @@
   import { projects } from "../../lib/projectStore.svelte";
   import { loadSetup, providerPresets } from "../../lib/setup";
   import type { StubState } from "../../lib/settings";
+  import Providers from "./Providers.svelte";
   import SettingRow from "./SettingRow.svelte";
 
   interface Props {
@@ -113,6 +114,7 @@
         </ul>
       {/if}
     </SettingRow>
+    <div class="set full"><Providers /></div>
   </div>
 </section>
 

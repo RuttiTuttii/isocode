@@ -1,6 +1,6 @@
 <script lang="ts">
   // the app opens on setup until it has been completed once, then on the workspace. no landing page.
-  // #/setup re-runs the setup (#/setup?step=provider opens on the model step), #/login is the guest sign-in and quota, #/design is the design-system reference and exists in dev builds only.
+  // #/setup re-runs the setup (#/setup?step=provider opens on the model step), #/login is the sign-in (account, registration, recovery, guest and its quota), #/design is the design-system reference and exists in dev builds only.
   // before any of that, the app checks the machine (offline, fast): if something blocks, nothing else opens.
   // in a plain browser tab the guard only runs when the address asks for it (#/?preflight=fail and friends)
   import CriticalError, { envelopeReport, isReport } from "./components/CriticalError.svelte";
@@ -11,6 +11,7 @@
   import Settings from "./components/settings/Settings.svelte";
   import Workspace from "./components/Workspace.svelte";
   import AgentMark from "./components/ui/AgentMark.svelte";
+  import { account } from "./lib/account.svelte";
   import { runPreflight } from "./lib/api";
   import { inTauri } from "./lib/env";
   import { applyPreview, previewFinished } from "./lib/preview";
@@ -64,6 +65,13 @@
   // the workspace takes its root from the open project (lib/projectStore), so it waits for the project list
   let projectsReady = $state(false);
   void projects.ready.then(() => (projectsReady = true));
+
+  // a saved account session survives a restart: the core is asked once (no password is kept anywhere)
+  void projects.ready.then(() => account.start(projects.userRoot || "."));
+  // a temporary password blocks the account until it is changed: the sign-in screen opens on that step
+  $effect(() => {
+    if (account.mustChange && route !== "#/login") location.hash = "#/login?page=change";
+  });
 
   function finish() {
     finished = true;

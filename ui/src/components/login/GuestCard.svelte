@@ -17,9 +17,11 @@
     now: number;
     // an inline question under the buttons: "switch" lists the ways, "leave" asks for confirmation
     panel?: "none" | "switch" | "leave";
+    // no card around it: the sign-in card of the screen already is one
+    bare?: boolean;
     onact: (act: GuestAct) => void;
   }
-  let { view, checking = false, quota, error = "", reason = "", fromZero = false, now, panel = "none", onact }: Props = $props();
+  let { view, checking = false, quota, error = "", reason = "", fromZero = false, now, panel = "none", bare = false, onact }: Props = $props();
 
   const reset = $derived(quota && quota.resets_at ? resetIn(quota.resets_at, now) : null);
   const tile = $derived(view === "success" || view === "connected" ? "ok" : view === "error" || view === "total" ? "err" : view === "daily" || view === "ip" || view === "unconfigured" ? "warn" : "");
@@ -35,7 +37,7 @@
   }
 </script>
 
-<section class="card guest" aria-labelledby="g-title" aria-busy={view === "busy"}>
+<section class="card guest" class:bare aria-labelledby="g-title" aria-busy={view === "busy"}>
   <div class="card-head">
     <span class="tile {tile}" aria-hidden="true">
       {#if view === "success"}
@@ -172,6 +174,7 @@
 
 <style>
   .card { position: relative; padding: var(--space-6); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-2); }
+  .card.bare { padding: 0; background: none; border: 0; border-radius: 0; box-shadow: none; }
   .card-head { display: flex; align-items: flex-start; gap: var(--space-4); }
   .card-head > div { flex: 1; display: grid; gap: var(--space-1); }
   .card-head .t-label { color: var(--text-muted); }

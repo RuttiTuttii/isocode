@@ -1,0 +1,74 @@
+# isocode: заметки для claude
+
+рабочий файл проекта. обновляй его в конце каждой сессии: что сделано, что сломано, что дальше. план релиза 0.2 лежит в [docs/PLAN_0.2.md](docs/PLAN_0.2.md).
+
+## что это
+
+платформа оркестрации изолированных мультиагентных систем (тема вкр). ядро на python (`src/harness`, cli `harness`), десктоп на tauri + svelte (`ui/`), облачный шлюз на stdlib + sqlite (`server/isocode_cloud.py`).
+
+## карта
+
+```
+src/harness/      ядро: cli.py, config, providers/gateway, clarifier, gitbus, sandbox, reviewer, projects, preflight, stream
+ui/src/           svelte: Root, components/, lib/ (api.ts зовёт sidecar), mocks/ (фикстуры для браузера)
+ui/src-tauri/     оболочка tauri (main.rs, 26 строк)
+server/           isocode_cloud.py (гостевой шлюз, обновления, ассеты), deploy/*.sh
+sql/schema.sql    схема sqlite проекта
+tests/            pytest, 254 теста
+docs/             API_CONTRACT, ARCHITECTURE, ROADMAP, PLAN_0.2 и др.
+graphify-out/     граф кода (graphify update ., без llm); в git не нужен
+```
+
+## окружение
+
+* исходники: `/home/eegor/Проекты/isocode`. копия на маке (`/mnt/mac/Users/glutinosa/Documents/4projects/isocode`) совпадает с этим репозиторием по HEAD, копировать оттуда нечего
+* `.venv` в репозитории собран на маке и на linux не работает. тесты гоняй из своего venv:
+
+```bash
+# venv вне репозитория
+uv venv /tmp/isocode-venv && uv pip install --python /tmp/isocode-venv/bin/python -e '.[dev]'
+# тесты без vm e2e: 254 passed, 6 skipped
+cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest -q --ignore=tests/test_vm_e2e.py
+```
+
+* серверы по ssh: `msk` (10.77.0.1, шлюз isocode-cloud, статика и обновления, caddy), `frankfurt` (13.143.128.114, docker, vpn). статику и обновления раздаём через msk
+* публичный адрес шлюза: `https://moscow.fragmentzal.store/isocode/api`, `/healthz` отвечает 200
+* на msk шлюз слушает `10.77.0.1:8787`, релизы в `/opt/isocode-cloud/releases/<ts>-<name>`, симлинки `current` и `previous`, данные в `/var/lib/isocode-cloud`, env в `/etc/isocode-cloud/env` (ключи не читать и не печатать)
+
+## правила работы
+
+* `.env` и `/etc/isocode-cloud/env` не открывать
+* на продовый шлюз выкатывать только после зелёных тестов и через `server/deploy/deploy.sh` (держит `previous` для отката)
+* релиз = тег `v*`, версия приложения берётся из тега (`.github/workflows/release.yml`)
+* коммиты conventional, строчные, без эмодзи
+* документацию обновляй вместе с кодом: контракт cli в `docs/API_CONTRACT.md`
+
+## журнал
+
+### 2026-10-28
+
+* HEAD `5edd18d` = тег `v0.1.7`, дерево чистое
+* аудит и план 0.2: [docs/PLAN_0.2.md](docs/PLAN_0.2.md)
+* тесты на linux проходят (254 passed, 6 skipped, без `test_vm_e2e.py`)
+* состояние шлюза на msk проверено, работает, гостевая регистрация открыта (`ISOCODE_OPEN_SIGNUP=1`)
+* срез 2 (аккаунты и роли на шлюзе) готов локально: `server/isocode_cloud.py`, `tests/test_accounts.py`, спека [docs/ACCOUNTS.md](docs/ACCOUNTS.md). 310 passed, 6 skipped. на msk НЕ выкачен, не закоммичен
+* решение по продукту: почт нет, вход по логину, восстановление пароля только через админа (тикет `password_reset`, сброс, временный пароль, `must_change`)
+* срез 2b (тикеты и баг-репорты на шлюзе) и `harness account register|login|logout|whoami|password` в ядре готовы локально. **408 passed, 6 skipped** (без `test_vm_e2e.py`). не закоммичено, на msk не выкачено
+* **выкачено на msk**: релиз `20261028-accounts` (только `isocode_cloud.py`), `previous` = `20261021184028-chunks`. перед выкаткой снят бэкап базы `/root/isocode-backups/cloud-1793147447.db` на msk, миграция проверена на копии. публичный smoke: healthz 200, `/v1/auth/*` и `/v1/tickets` отвечают по спеке, гостевой `/v1/models` 200. первый админ ещё не создан (пароль вводит сам владелец)
+* откат: `ssh msk 'ln -sfn $(readlink /opt/isocode-cloud/previous) /opt/isocode-cloud/current && systemctl restart isocode-cloud'`; новые таблицы в базе откату не мешают
+* готово и закоммичено: `harness ticket` и `harness admin` (482 passed, 6 skipped), экраны входа, регистрации, восстановления и смены пароля в ui (`npm run check` 0 ошибок, `test:events` 123 теста, сборка проходит, живой прогон в браузере: сдвиг по фокусу, ошибка, восстановление). описание экранов и флагов превью: [docs/design/AUTH_SCREENS.md](docs/design/AUTH_SCREENS.md)
+* на linux `ui/node_modules` пересобран под linux-x64 (rollup и esbuild), на маке нужен `npm ci`. `.claude/launch.json` лежит в репозитории: dev-сервер из другого cwd запускай через `npm run dev` в `ui/` и открывай по url, kill по pid
+* не проверено: экраны не гонялись в собранном tauri и против живого шлюза, `ticket submit` из формы восстановления закодирован по контракту
+* срез 3 (модели) готов и закоммичен: `harness models list|pull`, `provider test|set|remove` (спека [docs/MODELS.md](docs/MODELS.md)), пикер и экран провайдеров в ui ([docs/design/MODELS_SCREENS.md](docs/design/MODELS_SCREENS.md)). выбор из чата идёт в `worker run --provider --model`, `offline` только без активных провайдеров. 554 passed, 7 skipped, ui: check 0 ошибок, 165 тестов
+* парсер без эха значений (`_AccountParser`) стоит на всём дереве cli: неизвестный флаг не печатает свой аргумент, сокращения флагов (`--prov`) отключены, вызывай полными именами
+* провайдеры правятся в конфиге открытого проекта; новый проект берёт стартовый конфиг из user_root, поэтому провайдер, добавленный в настройках, в новые проекты не переносится (решение владельца ещё не принято). при открытии раздела «Модель» ядро пингует каждого активного провайдера один раз
+* не проверено: против настоящих ollama и openai, в собранном tauri
+* известный баг (не починен): повторный `guest login` после `account login` ставит провайдер `isocode-cloud` в `is_active=false` и стирает fallback у гостя
+* дальше: экраны входа, регистрации, восстановления и панель админа (приложение и страница на msk), команды `harness admin ...` для панели, реальный список моделей. референс экрана: [docs/design/AUTH_REFERENCE.md](docs/design/AUTH_REFERENCE.md)
+
+## как работаю с субагентами
+
+* бэкенд делают haiku 5.5 на xhigh, код и тесты пишут разные агенты: тестовый не читает реализацию, кодовый не читает тесты
+* результат проверяю сам: прогон тестов, чтение security-мест, граф (`graphify update .`)
+* тяжёлый фронтенд по стилю можно отдать Gemini Argon через скилл agy-subagent (без доступа к коду, только скриншоты и описание), картинки через gemini-image, чаты не удалять
+* осторожно с `pkill -f` в bash-вызове: шаблон совпадает с самой командой и убивает оболочку, убивать по pid

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -11,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 
+from harness import models
 from harness.clarifier.engine import ClarifierEngine
 from harness.clarifier.repository import create_task, finish_task, load_history, save_answer, save_question
 from harness.clarifier.spec import write_spec_files
@@ -415,6 +417,566 @@ def _cmd_guest_status(args: argparse.Namespace) -> int:
     return 0
 
 
+# показывается, когда сервис говорит, что пароль временный
+_TEMP_PASSWORD_HINT = (
+    "warning: the password is temporary, change it first: "
+    "harness account password --password-stdin"
+)
+
+
+class _AccountParser(argparse.ArgumentParser):
+    # argparse цитирует неизвестные токены argv в своих сообщениях, пароль, набранный флагом,
+    # не должен оттуда вылезти
+    def __init__(self, *args, **kwargs):
+        # без поиска по префиксу: --password никогда не сойдёт за --password-stdin
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+    def parse_known_args(self, args=None, namespace=None):
+        # неизвестные токены останавливаются здесь, верхний парсер напечатал бы их
+        namespace, extras = super().parse_known_args(args, namespace)
+        if extras:
+            self.exit(2, f"{self.prog}: unknown option, see --help\n")
+        return namespace, []
+
+    def error(self, message: str):
+        # "ignored explicit argument 'x'" цитирует само значение, оставляем только факт
+        if "ignored explicit argument" in message:
+            message = "this option takes no value"
+        # "invalid choice: 'x'" и "invalid int value: 'x'" тоже цитируют введённое значение
+        message = re.sub(r"(invalid (?:choice|int value|float value))[^:]*: '[^']*'", r"\1", message)
+        super().error(message)
+
+
+def _make_account_flags() -> argparse.ArgumentParser:
+    # флаги, общие для всех команд аккаунта, родительский парсер как json_parser
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--root", default=".", help="project root, secrets go to its .harness/")
+    parser.add_argument("--config", default=None, help="config path override")
+    parser.add_argument("--url", default="", help="service address, default cloud.url")
+    parser.add_argument(
+        "--insecure", action="store_true", help="allow plain http outside localhost"
+    )
+    return parser
+
+
+def _resolve_service_url(args: argparse.Namespace) -> str:
+    # сначала --url, потом cloud.url, потом адрес, с которым сохранён провайдер аккаунта
+    from harness import account
+
+    url = (args.url or "").strip()
+    if url:
+        return url
+    try:
+        config = load_config(_config_file(args))
+    except Exception:  # конфига ещё нет, тогда адрес задаёт только флаг
+        return ""
+    if config.cloud.url:
+        return config.cloud.url
+    return next((p.base_url for p in config.providers if p.name == account.PROVIDER_NAME), "")
+
+
+def _resolve_session(root: Path) -> str:
+    # сохранённая сессия, пустая строка, если вход на этой машине не выполнен
+    from harness import account
+
+    return read_secrets(root).get(account.SESSION_ENV, "")
+
+
+def _coerce_stdin_line() -> str:
+    # одна строка из stdin, уходит только перевод строки, пробелы внутри пароля остаются
+    return sys.stdin.readline().removesuffix("\n").removesuffix("\r")
+
+
+def _account_url_ok(args: argparse.Namespace, url: str) -> int:
+    # отказы по использованию до любого запроса, 0 если адрес подходит
+    from harness import account
+
+    try:
+        account.check_url(url, args.insecure)
+    except account.AccountError as exc:
+        return fail(args, str(exc), 2, reason=exc.code)
+    return 0
+
+
+def _account_fail(args: argparse.Namespace, exc: Exception) -> int:
+    # код сервера становится reason как есть, retry_after добавляется, если сервер его прислал
+    retry = getattr(exc, "retry_after", None)
+    extra = {} if retry is None else {"retry_after": retry}
+    return fail(args, str(exc), 1, reason=getattr(exc, "code", ""), **extra)
+
+
+def _save_account(args: argparse.Namespace, url: str, granted: dict) -> int:
+    # шлюзовой токен становится провайдером аккаунта, сессия уходит в файл секретов для владельца
+    import contextlib
+
+    import yaml
+
+    from harness import account, guest
+
+    root = Path(args.root).resolve()
+    write_secret(root, account.TOKEN_ENV, granted["gateway_token"])
+    write_secret(root, account.SESSION_ENV, granted["session"])
+    model = guest.first_model(url)
+    add = argparse.Namespace(
+        root=args.root, config=args.config, name=account.PROVIDER_NAME, base_url=url.rstrip("/"),
+        protocol="openai", model=model, key_env=account.TOKEN_ENV, key_stdin=False,
+        max_concurrency=2, keep_others=True, json=False,
+    )
+    # provider add пишет в stdout; под --json в stdout должен быть ровно один конверт
+    with contextlib.redirect_stdout(sys.stderr) if is_json(args) else contextlib.nullcontext():
+        code = _cmd_provider_add(add)
+    if code != 0:
+        return code
+    # гостевой провайдер передаёт работу провайдеру аккаунта, как guest login --fallback
+    path = _config_file(args)
+    data = _read_raw_config(path)
+    guests = [
+        entry for entry in data.get("providers", [])
+        if isinstance(entry, dict) and entry.get("name") == guest.PROVIDER_NAME
+    ]
+    if guests:
+        for entry in guests:
+            entry["fallback"] = account.PROVIDER_NAME
+        path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return 0
+
+
+def _account_enter(args: argparse.Namespace, register: bool) -> int:
+    """Регистрация или вход: шлюзовой токен становится провайдером аккаунта, сессия секретом."""
+    from harness import account
+
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    password = _coerce_stdin_line()
+    if not password:
+        return fail(args, "--password-stdin given but stdin was empty", 2, reason="no_password")
+    try:
+        if register:
+            granted = account.register(url, args.login, password)
+        else:
+            granted = account.login(url, args.login, password)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+    code = _save_account(args, url, granted)
+    if code:
+        if is_json(args):
+            emit_fail("the session is saved, the provider is not, see stderr", reason="provider_failed")
+        return code
+    must_change = bool(granted.get("must_change_password"))
+    login_name, role = granted.get("login", args.login), granted.get("role", "")
+    tell(args, f"signed in as {login_name} ({role}), provider {account.PROVIDER_NAME} saved")
+    if must_change:
+        tell(args, _TEMP_PASSWORD_HINT)
+    if is_json(args):
+        emit_ok({
+            "login": login_name, "role": role, "must_change_password": must_change,
+            "provider": account.PROVIDER_NAME,
+        })
+    return 0
+
+
+def _cmd_account_register(args: argparse.Namespace) -> int:
+    return _account_enter(args, register=True)
+
+
+def _cmd_account_login(args: argparse.Namespace) -> int:
+    return _account_enter(args, register=False)
+
+
+def _cmd_account_logout(args: argparse.Namespace) -> int:
+    """Закрыть сессию на сервере и забыть её здесь, даже если сервер недоступен."""
+    from harness import account
+
+    root = Path(args.root).resolve()
+    session = _resolve_session(root)
+    warning = ""
+    if session:
+        url = _resolve_service_url(args)
+        try:
+            account.check_url(url, args.insecure)
+            account.logout(url, session)
+        except account.AccountError as exc:
+            # локальная сессия удаляется в любом случае, на сервере она истечёт сама
+            warning = f"the service did not confirm the logout: {exc}"
+    account.drop_secret(root, account.SESSION_ENV)
+    data: dict = {"signed_out": True}
+    if warning:
+        data["warning"] = warning
+    tell(args, "signed out" + (f", {warning}" if warning else ""))
+    if is_json(args):
+        emit_ok(data)
+    return 0
+
+
+def _cmd_account_whoami(args: argparse.Namespace) -> int:
+    """Логин, роль, флаг временного пароля и квота сохранённой сессии."""
+    from harness import account
+
+    session = _resolve_session(Path(args.root).resolve())
+    if not session:
+        return fail(args, "not signed in, run: harness account login", 2, reason="no_session")
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    try:
+        view = account.whoami(url, session)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+    quota = view.get("quota") or {}
+    must_change = bool(view.get("must_change_password"))
+    tell(
+        args,
+        f"{view.get('login')} ({view.get('role')}): "
+        f"{quota.get('remaining')} of {quota.get('total')} tokens left",
+    )
+    if must_change:
+        tell(args, _TEMP_PASSWORD_HINT)
+    if is_json(args):
+        emit_ok({
+            "login": view.get("login"), "role": view.get("role"),
+            "must_change_password": must_change, "quota": quota,
+        })
+    return 0
+
+
+def _cmd_account_password(args: argparse.Namespace) -> int:
+    """Смена пароля: старый на первой строке stdin, новый на второй. Эта сессия остаётся живой."""
+    from harness import account
+
+    session = _resolve_session(Path(args.root).resolve())
+    if not session:
+        return fail(args, "not signed in, run: harness account login", 2, reason="no_session")
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    old = _coerce_stdin_line()
+    new = _coerce_stdin_line()
+    if not old or not new:
+        return fail(
+            args, "stdin needs the old password on line one and the new one on line two", 2,
+            reason="no_password",
+        )
+    try:
+        account.change_password(url, session, old, new)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+    tell(args, "password changed, the other sessions of this account are signed out")
+    if is_json(args):
+        emit_ok({})
+    return 0
+
+
+# управляющие символы в тексте тикетов: их пишут посторонние люди, в терминале они опасны
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _cell(value: object) -> str:
+    # текст для вывода: управляющие символы заменяются пробелом, переводы строк остаются
+    return _CONTROL.sub(" ", str(value))
+
+
+def _usage_fail(args: argparse.Namespace, exc: Exception) -> int:
+    # отказ до любого запроса: exit 2, reason из локальной проверки
+    return fail(args, str(exc), 2, reason=getattr(exc, "code", "") or "bad_request")
+
+
+def _run_signed(args: argparse.Namespace, run) -> int:
+    # команды с сохранённой сессией: вход, адрес, один вызов run(url, session), отказ сервера
+    from harness import account
+
+    session = _resolve_session(Path(args.root).resolve())
+    if not session:
+        return fail(args, "not signed in, run: harness account login", 2, reason="no_session")
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    try:
+        return run(url, session)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+
+
+def _ticket_line(ticket: dict) -> str:
+    # строка списка: номер, тип, статус, время обновления, логин и заголовок
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(ticket.get("updated_at") or 0))
+    return (
+        f"#{ticket.get('id')}  {ticket.get('kind')}  {ticket.get('status')}  {when}  "
+        f"{_cell(ticket.get('login') or '-')}  {_cell(ticket.get('title', ''))}"
+    )
+
+
+def _print_ticket(ticket: dict) -> None:
+    # тикет целиком: шапка, контакт, текст и переписка по порядку
+    print(_ticket_line(ticket))
+    print(f"contact: {_cell(ticket.get('contact') or '-')}")
+    print(_cell(ticket.get("body", "")))
+    for comment in ticket.get("comments", []):
+        print(f"  {_cell(comment.get('author'))}: {_cell(comment.get('body', ''))}")
+
+
+def _user_line(user: dict) -> str:
+    # строка пользователя: id целиком, чтобы его можно было передать в role или disable
+    return (
+        f"{user.get('id')}  {_cell(user.get('login'))}  {user.get('role')}  "
+        f"disabled={user.get('disabled')}  must_change={user.get('must_change')}"
+    )
+
+
+def _cmd_ticket_submit(args: argparse.Namespace) -> int:
+    """Баг-репорт, вопрос или сброс пароля. Без сессии уходит только сброс, анонимно."""
+    from harness import account
+
+    session = _resolve_session(Path(args.root).resolve())
+    try:
+        fields = account.make_ticket(
+            kind=args.kind, title=args.title, text=args.body, meta_raw=args.meta_json,
+            contact=args.contact, login=args.login, signed_in=bool(session),
+        )
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+    url = _resolve_service_url(args)
+    refused = _account_url_ok(args, url)
+    if refused:
+        return refused
+    try:
+        data = account.submit_ticket(url, session, fields)
+    except account.AccountError as exc:
+        return _account_fail(args, exc)
+    # анонимный ответ приходит без тикета: шлюз не показывает, есть ли такой логин
+    ticket = data.get("ticket") if isinstance(data.get("ticket"), dict) else None
+    tell(args, f"ticket #{ticket.get('id')} sent" if ticket else "request sent, the admin will review it")
+    if is_json(args):
+        emit_ok({"ticket": ticket} if ticket else {})
+    return 0
+
+
+def _cmd_ticket_list(args: argparse.Namespace) -> int:
+    """Свои тикеты, новые первыми."""
+    from harness import account
+
+    def run(url: str, session: str) -> int:
+        tickets = account.ticket_list(url, session).get("tickets", [])
+        if is_json(args):
+            emit_ok({"tickets": tickets})
+        else:
+            for ticket in tickets:
+                print(_ticket_line(ticket))
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_ticket_show(args: argparse.Namespace) -> int:
+    """Один свой тикет с комментариями."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        ticket = account.ticket_show(url, session, ticket_id).get("ticket")
+        if is_json(args):
+            emit_ok({"ticket": ticket})
+        else:
+            _print_ticket(ticket)
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_ticket_comment(args: argparse.Namespace) -> int:
+    """Комментарий владельца в свой тикет, который не закрыт."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+        body = account.coerce_comment(args.body)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        comment = account.ticket_comment(url, session, ticket_id, body).get("comment")
+        tell(args, f"comment added to ticket #{ticket_id}")
+        if is_json(args):
+            emit_ok({"comment": comment})
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_users(args: argparse.Namespace) -> int:
+    """Все аккаунты с ролями и флагами."""
+    from harness import account
+
+    def run(url: str, session: str) -> int:
+        users = account.admin_users(url, session)
+        if is_json(args):
+            emit_ok({"users": users})
+        else:
+            for user in users:
+                print(_user_line(user))
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_role(args: argparse.Namespace) -> int:
+    """Роль user или admin. Последнего админа шлюз не понизит."""
+    from harness import account
+
+    try:
+        user_id = account.coerce_user_id(args.id)
+        role = account.coerce_choice(args.role, account.ROLES, "role")
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        account.admin_set_role(url, session, user_id, role)
+        tell(args, f"role of {user_id} is now {role}")
+        if is_json(args):
+            emit_ok({})
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_disable(args: argparse.Namespace) -> int:
+    """Блокировка аккаунта, с --enable блокировка снимается."""
+    from harness import account
+
+    try:
+        user_id = account.coerce_user_id(args.id)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        account.admin_set_disabled(url, session, user_id, not args.enable)
+        tell(args, f"{user_id} {'enabled' if args.enable else 'disabled'}")
+        if is_json(args):
+            emit_ok({})
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_reset_password(args: argparse.Namespace) -> int:
+    """Временный пароль: виден один раз, в файлы и журнал не пишется."""
+    from harness import account
+
+    try:
+        user_id = account.coerce_user_id(args.id)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+    warning = (
+        "warning: the temp password is shown only now and is not saved anywhere, "
+        "hand it over yourself, the user must change it before anything else"
+    )
+
+    def run(url: str, session: str) -> int:
+        temp = account.admin_reset_password(url, session, user_id)
+        if is_json(args):
+            # предупреждение уходит на stderr, сам пароль только в конверте на stdout
+            tell(args, warning)
+            emit_ok({"temp_password": temp})
+        else:
+            print(f"temp password: {temp}")
+            print(warning)
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_tickets(args: argparse.Namespace) -> int:
+    """Тикеты всех пользователей с фильтрами и счётчиками по статусам."""
+    from harness import account
+
+    try:
+        query = account.make_ticket_filter(args.status, args.kind, args.limit, args.offset)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        data = account.admin_tickets(url, session, query)
+        tickets, counts = data.get("tickets", []), data.get("counts", {})
+        if is_json(args):
+            emit_ok({"tickets": tickets, "counts": counts})
+        else:
+            print("  ".join(f"{name} {n}" for name, n in counts.items()))
+            for ticket in tickets:
+                print(_ticket_line(ticket))
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_ticket(args: argparse.Namespace) -> int:
+    """Любой тикет с комментариями."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        ticket = account.admin_ticket(url, session, ticket_id).get("ticket")
+        if is_json(args):
+            emit_ok({"ticket": ticket})
+        else:
+            _print_ticket(ticket)
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_ticket_comment(args: argparse.Namespace) -> int:
+    """Ответ админа в любой тикет, в том числе закрытый."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+        body = account.coerce_comment(args.body)
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        comment = account.admin_ticket_comment(url, session, ticket_id, body).get("comment")
+        tell(args, f"comment added to ticket #{ticket_id}")
+        if is_json(args):
+            emit_ok({"comment": comment})
+        return 0
+
+    return _run_signed(args, run)
+
+
+def _cmd_admin_ticket_status(args: argparse.Namespace) -> int:
+    """Смена статуса тикета. При closed шлюз записывает, какой админ его закрыл."""
+    from harness import account
+
+    try:
+        ticket_id = account.coerce_int(args.id, 1, account.TICKET_ID_MAX, "ticket id")
+        status = account.coerce_choice(args.status, account.TICKET_STATUSES, "status")
+    except account.AccountError as exc:
+        return _usage_fail(args, exc)
+
+    def run(url: str, session: str) -> int:
+        account.admin_ticket_status(url, session, ticket_id, status)
+        tell(args, f"ticket #{ticket_id} is now {status}")
+        if is_json(args):
+            emit_ok({})
+        return 0
+
+    return _run_signed(args, run)
+
+
 def _cmd_provider_list(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     path = _config_file(args)
@@ -428,6 +990,7 @@ def _cmd_provider_list(args: argparse.Namespace) -> int:
             "is_active": p.is_active,
             "default_model": p.default_model,
             "max_concurrency": p.max_concurrency,
+            "fallback": p.fallback,
             "has_key": bool(p.api_key),
             "key_in_file": any(name in stored for name in _env_names(path, p.name)),
         }
@@ -437,6 +1000,207 @@ def _cmd_provider_list(args: argparse.Namespace) -> int:
         tell(args, f"{row['name']}: {row['base_url']} ({row['protocol_type']}) model={row['default_model'] or '-'} key={'yes' if row['has_key'] else 'no'}")
     if is_json(args):
         emit_ok({"providers": rows})  # keys themselves never leave the core
+    return 0
+
+
+def _models_fail(args: argparse.Namespace, exc: models.ModelsError, code: int = 2) -> int:
+    # отказ модуля models: reason из кода, текст уже без введённых значений и ключей
+    return fail(args, exc.message, code, reason=exc.code)
+
+
+def _cmd_models_list(args: argparse.Namespace) -> int:
+    """Models per provider, probed in parallel under --timeout; a dead or hung provider only fills its own row."""
+    try:
+        config = models.load_for_cli(_config_file(args))
+    except models.ModelsError as exc:
+        return _models_fail(args, exc)
+    if args.provider:
+        # один провайдер берём даже неактивный, для проверки перед включением
+        chosen = [p for p in config.providers if p.name == args.provider]
+        if not chosen:
+            return fail(args, f"no provider named {args.provider!r} in config", 2, reason="unknown_provider")
+    else:
+        chosen = config.active_providers()
+    if not 0 < args.timeout <= 120:
+        return fail(args, "--timeout must be above 0 and at most 120 seconds", 2, reason="bad_request")
+    rows = models.list_rows(config, chosen, args.timeout)
+    for row in rows:
+        # человеку: одна строка на провайдера, подсказки и отказы видны сразу
+        head = f"{row['name']} ({row['protocol']}){' primary' if row['primary'] else ''}"
+        if row["source"] == "none":
+            tail = f"{row['reason']}: {row['error']}"
+        else:
+            tail = f"{row['source']}, {len(row['models'])} models"
+        tell(args, f"{head}: {tail}")
+    if is_json(args):
+        emit_ok({"providers": rows})
+    return 0
+
+
+def _cmd_models_pull(args: argparse.Namespace) -> int:
+    """Pull an ollama model with progress; under --json stdout is ndjson and its last line is the envelope."""
+    if not models.PULL_NAME.fullmatch(args.model):
+        return fail(args, "model name: 1 to 128 chars of letters, digits and . _ : / -", 2, reason="bad_request")
+    try:
+        config = models.load_for_cli(_config_file(args))
+    except models.ModelsError as exc:
+        return _models_fail(args, exc)
+    provider = next((p for p in config.providers if p.name == args.provider), None)
+    if provider is None:
+        return fail(args, f"no provider named {args.provider!r} in config", 2, reason="unknown_provider")
+    if provider.protocol_type != "ollama":
+        return fail(args, "pull works only for ollama providers", 2, reason="unsupported")
+    refusal = models.check_url(provider.base_url)
+    if refusal:
+        return fail(args, refusal, 2, reason="bad_url")
+
+    def on_event(event: dict) -> None:
+        # json: строка ndjson на stdout; текст: строка для человека, тоже на stdout
+        if is_json(args):
+            print(json.dumps(event, ensure_ascii=False), flush=True)
+        else:
+            print(f"{event['status']} {event['completed']}/{event['total']}", flush=True)
+
+    result = models.pull_model(provider.base_url, args.model, on_event)
+    if not result["ok"]:
+        return fail(args, result["error"], 1, reason=result["reason"])
+    if is_json(args):
+        emit_ok({"model": args.model})
+    else:
+        print(f"pulled {args.model}")
+    return 0
+
+
+def _cmd_provider_test(args: argparse.Namespace) -> int:
+    """Check a provider without saving anything: by saved name, or by address with the key on stdin."""
+    if bool(args.name) == bool(args.base_url):
+        return fail(args, "give either --name or --base-url", 2, reason="bad_request")
+    if args.name:
+        if args.protocol or args.key_stdin:
+            return fail(args, "--name uses the saved settings, drop --protocol and --key-stdin", 2, reason="bad_request")
+        try:
+            config = models.load_for_cli(_config_file(args))
+        except models.ModelsError as exc:
+            return _models_fail(args, exc)
+        saved = next((p for p in config.providers if p.name == args.name), None)
+        if saved is None:
+            return fail(args, f"no provider named {args.name!r} in config", 2, reason="unknown_provider")
+        name, protocol, base_url, api_key = saved.name, saved.protocol_type, saved.base_url, saved.api_key
+        model = args.model or saved.default_model
+    else:
+        if not args.protocol:
+            return fail(args, "--protocol is needed with --base-url", 2, reason="bad_request")
+        api_key = ""
+        if args.key_stdin:
+            # ключ только из stdin, в argv он не попадает
+            api_key = sys.stdin.readline().strip()
+            if not api_key:
+                return fail(args, "--key-stdin given but stdin was empty", 2, reason="bad_request")
+        name, protocol, base_url, model = "test", args.protocol, args.base_url.strip(), args.model
+    result = models.provider_test(protocol, base_url, api_key, name, model, probe=args.probe)
+    if not result["ok"]:
+        # bad_url это ошибка использования (код 2), остальные отказы провайдера (код 1)
+        code = 2 if result["reason"] == "bad_url" else 1
+        return fail(args, result["error"], code, reason=result["reason"])
+    tell(args, f"reachable, {result['source']}, {result['models_count']} models")
+    if "probe" in result:
+        verdict = "ok" if result["probe"]["ok"] else f"failed: {result['probe']['error']}"
+        tell(args, f"probe {verdict}")
+    if is_json(args):
+        emit(result)
+    return 0
+
+
+def _cmd_provider_set(args: argparse.Namespace) -> int:
+    """Change only the given fields of a saved provider; the config is checked before the old file is replaced."""
+    import os
+
+    import yaml
+
+    root = Path(args.root).resolve()
+    path = _config_file(args)
+    key = ""
+    if args.key_stdin:
+        key = sys.stdin.readline().strip()
+        if not key:
+            return fail(args, "--key-stdin given but stdin was empty", 2, reason="bad_request")
+    try:
+        data = _read_raw_config(path)
+    except yaml.YAMLError:
+        return fail(args, "config.yaml is not valid yaml, fix it by hand", 2, reason="bad_config")
+    providers = data.get("providers") or []
+    try:
+        env_name = models.edit_provider(
+            providers, args.name, model=args.model, active=args.active, primary=args.primary,
+            max_concurrency=args.max_concurrency, fallback=args.fallback, no_fallback=args.no_fallback,
+            base_url=args.base_url, key=bool(key),
+        )
+        data["providers"] = providers
+        tmp, config = models.stage_config(path, data)
+    except models.ModelsError as exc:
+        return _models_fail(args, exc)
+    try:
+        # секрет пишется после проверки конфига: при отказе старый ключ остаётся на месте
+        if key:
+            write_secret(root, env_name, key)
+        os.replace(tmp, path)
+    except (OSError, ValueError) as exc:
+        return fail(args, f"provider not saved: {exc}", 1, reason="write_failed")
+    finally:
+        tmp.unlink(missing_ok=True)
+    entry = next(p for p in config.providers if p.name == args.name)
+    first_active = next((p.name for p in config.providers if p.is_active), "")
+    view = {
+        "name": args.name,
+        "is_active": entry.is_active,
+        "primary": first_active == args.name,
+        "default_model": entry.default_model,
+        "max_concurrency": entry.max_concurrency,
+        "fallback": entry.fallback,
+        "key_saved": bool(key),
+    }
+    tell(args, f"provider {args.name} saved" + (f", key in {SECRETS_HINT}" if key else ""))
+    if is_json(args):
+        emit_ok(view)
+    return 0
+
+
+def _cmd_provider_remove(args: argparse.Namespace) -> int:
+    """Delete a provider: fallbacks pointing to it are cleared, a key only this provider used is deleted."""
+    import os
+
+    import yaml
+
+    from harness import account
+
+    root = Path(args.root).resolve()
+    path = _config_file(args)
+    try:
+        data = _read_raw_config(path)
+    except yaml.YAMLError:
+        return fail(args, "config.yaml is not valid yaml, fix it by hand", 2, reason="bad_config")
+    providers = data.get("providers") or []
+    try:
+        removed, cleared = models.remove_provider(providers, args.name)
+        orphans = models.unused_env_refs(providers, removed)
+        data["providers"] = providers
+        tmp, config = models.stage_config(path, data)
+    except models.ModelsError as exc:
+        return _models_fail(args, exc)
+    try:
+        os.replace(tmp, path)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        return fail(args, f"provider not removed: {exc}", 1, reason="write_failed")
+    # секреты стираем после замены конфига: лишний секрет безвреден, а потерянный ключ нет
+    for ref in orphans:
+        try:
+            account.drop_secret(root, ref)
+        except OSError as exc:
+            tell(args, f"secret {ref} not removed: {exc}")
+    tell(args, f"provider {args.name} removed")
+    if is_json(args):
+        emit_ok({"removed": args.name, "fallbacks_cleared": cleared, "active_left": len(config.active_providers())})
     return 0
 
 
@@ -1154,9 +1918,10 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     # keep cli declarative, handlers above do the real work
-    parser = argparse.ArgumentParser(prog="harness", description="agent git harness")
+    parser = _AccountParser(prog="harness", description="agent git harness")
     jp = json_parser()
-    sub = parser.add_subparsers(dest="command", required=True)
+    # все группы и команды на одном классе: неизвестный токен и его значение не попадают в stderr
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_AccountParser)
 
     init_p = sub.add_parser("init", help="create config.yaml and init sqlite db", parents=[jp])
     init_p.add_argument("--root", default=".", help="project root")
@@ -1227,6 +1992,52 @@ def build_parser() -> argparse.ArgumentParser:
     plist.add_argument("--root", default=".", help="project root")
     plist.add_argument("--config", default=None, help="config path override")
     plist.set_defaults(func=_cmd_provider_list)
+    ptest = provider_sub.add_parser("test", help="check a provider without saving it: model list, optional probe", parents=[jp])
+    ptest.add_argument("--root", default=".", help="project root")
+    ptest.add_argument("--config", default=None, help="config path override")
+    ptest.add_argument("--name", default="", help="saved provider to check, its key comes from the config")
+    ptest.add_argument("--base-url", default="", help="address to check, instead of --name")
+    ptest.add_argument("--protocol", default=None, choices=["openai", "anthropic", "ollama"], help="protocol for --base-url")
+    ptest.add_argument("--key-stdin", action="store_true", help="read the key from the first stdin line")
+    ptest.add_argument("--model", default="", help="model for the probe, default the saved one or the first listed")
+    ptest.add_argument("--probe", action="store_true", help="send one short ping to the model")
+    ptest.set_defaults(func=_cmd_provider_test)
+    pset = provider_sub.add_parser("set", help="change only the given fields of a saved provider", parents=[jp])
+    pset.add_argument("--root", default=".", help="project root")
+    pset.add_argument("--config", default=None, help="config path override")
+    pset.add_argument("--name", required=True, help="provider id")
+    pset.add_argument("--model", default=None, help="default model id")
+    state = pset.add_mutually_exclusive_group()
+    state.add_argument("--active", dest="active", action="store_true", default=None, help="switch the provider on")
+    state.add_argument("--inactive", dest="active", action="store_false", default=None, help="switch the provider off")
+    pset.add_argument("--primary", action="store_true", help="move it to the front and switch it on")
+    pset.add_argument("--max-concurrency", type=int, default=None, help="parallel requests, 1 to 32")
+    link = pset.add_mutually_exclusive_group()
+    link.add_argument("--fallback", default=None, help="provider to hand over to when this one fails")
+    link.add_argument("--no-fallback", dest="no_fallback", action="store_true", help="clear the fallback")
+    pset.add_argument("--base-url", default=None, help="new endpoint root")
+    pset.add_argument("--key-stdin", action="store_true", help="read the new key from the first stdin line")
+    pset.set_defaults(func=_cmd_provider_set)
+    prem = provider_sub.add_parser("remove", help="delete a provider, clear fallbacks to it, drop keys nobody else uses", parents=[jp])
+    prem.add_argument("--root", default=".", help="project root")
+    prem.add_argument("--config", default=None, help="config path override")
+    prem.add_argument("--name", required=True, help="provider id")
+    prem.set_defaults(func=_cmd_provider_remove)
+
+    models_p = sub.add_parser("models", help="models of the providers: list them, pull an ollama model")
+    models_sub = models_p.add_subparsers(dest="models_cmd", required=True)
+    mlist = models_sub.add_parser("list", help="models per provider with their source: live, hint or none", parents=[jp])
+    mlist.add_argument("--root", default=".", help="project root")
+    mlist.add_argument("--config", default=None, help="config path override")
+    mlist.add_argument("--provider", default="", help="one provider, active or not; default every active one")
+    mlist.add_argument("--timeout", type=float, default=8.0, help="seconds per provider, default 8")
+    mlist.set_defaults(func=_cmd_models_list)
+    mpull = models_sub.add_parser("pull", help="download an ollama model, progress as ndjson under --json", parents=[jp])
+    mpull.add_argument("--root", default=".", help="project root")
+    mpull.add_argument("--config", default=None, help="config path override")
+    mpull.add_argument("--provider", required=True, help="ollama provider from config")
+    mpull.add_argument("--model", required=True, help="model name, e.g. qwen2.5:7b")
+    mpull.set_defaults(func=_cmd_models_pull)
 
     guest_p = sub.add_parser("guest", help="guest mode: free quota from the IsoCode service, no key needed")
     guest_sub = guest_p.add_subparsers(dest="guest_cmd", required=True)
@@ -1243,6 +2054,79 @@ def build_parser() -> argparse.ArgumentParser:
     gstatus.add_argument("--config", default=None, help="config path override")
     gstatus.add_argument("--url", default="", help="service address override")
     gstatus.set_defaults(func=_cmd_guest_status)
+
+    account_p = sub.add_parser("account", help="accounts on the IsoCode service: register, login, logout, whoami, password")
+    account_sub = account_p.add_subparsers(dest="account_cmd", required=True, parser_class=_AccountParser)
+    acc_flags = _make_account_flags()
+    areg = account_sub.add_parser("register", help="create an account and sign in", parents=[jp, acc_flags])
+    areg.add_argument("--login", required=True, help="login, the service normalises it")
+    areg.add_argument("--password-stdin", action="store_true", required=True, help="read the password from the first stdin line")
+    areg.set_defaults(func=_cmd_account_register)
+    alogin = account_sub.add_parser("login", help="sign in, save the gateway token and the session", parents=[jp, acc_flags])
+    alogin.add_argument("--login", required=True, help="login, the service normalises it")
+    alogin.add_argument("--password-stdin", action="store_true", required=True, help="read the password from the first stdin line")
+    alogin.set_defaults(func=_cmd_account_login)
+    alogout = account_sub.add_parser("logout", help="close the session, the gateway token stays", parents=[jp, acc_flags])
+    alogout.set_defaults(func=_cmd_account_logout)
+    awhoami = account_sub.add_parser("whoami", help="login, role and quota of the saved session", parents=[jp, acc_flags])
+    awhoami.set_defaults(func=_cmd_account_whoami)
+    apass = account_sub.add_parser("password", help="change the password: old and new on two stdin lines", parents=[jp, acc_flags])
+    apass.add_argument("--password-stdin", action="store_true", required=True, help="old password on line one, new on line two")
+    apass.set_defaults(func=_cmd_account_password)
+
+    # тикеты и администрирование: тот же парсер, что у account, чтобы неизвестный флаг не эхал значения
+    ticket_p = sub.add_parser("ticket", help="bug reports, questions and password reset requests on the IsoCode service")
+    ticket_sub = ticket_p.add_subparsers(dest="ticket_cmd", required=True, parser_class=_AccountParser)
+    tsubmit = ticket_sub.add_parser("submit", help="send a bug report, a question or a password reset request", parents=[jp, acc_flags])
+    tsubmit.add_argument("--kind", required=True, help="bug, question or password_reset")
+    tsubmit.add_argument("--title", required=True, help="up to 120 chars")
+    tsubmit.add_argument("--body", required=True, help="up to 4000 chars")
+    tsubmit.add_argument("--contact", default=None, help="how to reach you, required for password_reset")
+    tsubmit.add_argument("--login", default=None, help="account login, required for a password reset without a session")
+    tsubmit.add_argument("--meta-json", default=None, help="json object up to 1000 bytes, version and platform are added")
+    tsubmit.set_defaults(func=_cmd_ticket_submit)
+    tlist = ticket_sub.add_parser("list", help="your tickets, newest first", parents=[jp, acc_flags])
+    tlist.set_defaults(func=_cmd_ticket_list)
+    tshow = ticket_sub.add_parser("show", help="one of your tickets with its comments", parents=[jp, acc_flags])
+    tshow.add_argument("--id", required=True, help="ticket number")
+    tshow.set_defaults(func=_cmd_ticket_show)
+    tcomment = ticket_sub.add_parser("comment", help="comment on your open ticket", parents=[jp, acc_flags])
+    tcomment.add_argument("--id", required=True, help="ticket number")
+    tcomment.add_argument("--body", required=True, help="up to 2000 chars")
+    tcomment.set_defaults(func=_cmd_ticket_comment)
+
+    admin_p = sub.add_parser("admin", help="moderation for admins: users, roles, blocks, password resets, tickets")
+    admin_sub = admin_p.add_subparsers(dest="admin_cmd", required=True, parser_class=_AccountParser)
+    ausers = admin_sub.add_parser("users", help="all accounts with role and flags", parents=[jp, acc_flags])
+    ausers.set_defaults(func=_cmd_admin_users)
+    arole = admin_sub.add_parser("role", help="set the role of an account", parents=[jp, acc_flags])
+    arole.add_argument("--id", required=True, help="user id from admin users")
+    arole.add_argument("--role", required=True, help="user or admin")
+    arole.set_defaults(func=_cmd_admin_role)
+    adisable = admin_sub.add_parser("disable", help="block an account, --enable unblocks it", parents=[jp, acc_flags])
+    adisable.add_argument("--id", required=True, help="user id from admin users")
+    adisable.add_argument("--enable", action="store_true", help="unblock instead of block")
+    adisable.set_defaults(func=_cmd_admin_disable)
+    areset = admin_sub.add_parser("reset-password", help="one-time temp password for an account", parents=[jp, acc_flags])
+    areset.add_argument("--id", required=True, help="user id from admin users")
+    areset.set_defaults(func=_cmd_admin_reset_password)
+    atickets = admin_sub.add_parser("tickets", help="tickets of all users, with filters", parents=[jp, acc_flags])
+    atickets.add_argument("--status", default=None, help="open, in_progress or closed")
+    atickets.add_argument("--kind", default=None, help="bug, question or password_reset")
+    atickets.add_argument("--limit", default=None, help="1 to 200, the service default is 50")
+    atickets.add_argument("--offset", default=None, help="0 or more")
+    atickets.set_defaults(func=_cmd_admin_tickets)
+    aticket = admin_sub.add_parser("ticket", help="one ticket with its comments", parents=[jp, acc_flags])
+    aticket.add_argument("--id", required=True, help="ticket number")
+    aticket.set_defaults(func=_cmd_admin_ticket)
+    acomment = admin_sub.add_parser("ticket-comment", help="reply to any ticket, closed ones too", parents=[jp, acc_flags])
+    acomment.add_argument("--id", required=True, help="ticket number")
+    acomment.add_argument("--body", required=True, help="up to 2000 chars")
+    acomment.set_defaults(func=_cmd_admin_ticket_comment)
+    astatus = admin_sub.add_parser("ticket-status", help="set a ticket to open, in_progress or closed", parents=[jp, acc_flags])
+    astatus.add_argument("--id", required=True, help="ticket number")
+    astatus.add_argument("--status", required=True, help="open, in_progress or closed")
+    astatus.set_defaults(func=_cmd_admin_ticket_status)
 
     git_p = sub.add_parser("git", help="git on this machine: status, portable install, commit identity")
     git_sub = git_p.add_subparsers(dest="git_cmd", required=True)

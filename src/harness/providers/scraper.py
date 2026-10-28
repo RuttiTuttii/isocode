@@ -15,6 +15,11 @@ _FALLBACK_FAMILIES: dict[str, list[str]] = {
 _PROBE_TEXT = "ping"
 
 
+def family_hints(protocol: str) -> list[str]:
+    # встроенные подсказки протокола, отдаются только когда сервер не назвал моделей
+    return list(_FALLBACK_FAMILIES.get(protocol, []))
+
+
 def discover_models(adapter: ProviderAdapter, timeout_s: float = 10.0) -> list[str]:
     # first trust the adapter, only scrape if it comes back empty
     direct = adapter.list_models(timeout_s=timeout_s)
