@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 
+from harness import models
 from harness.clarifier.engine import ClarifierEngine
 from harness.clarifier.repository import create_task, finish_task, load_history, save_answer, save_question
 from harness.clarifier.spec import write_spec_files
@@ -442,6 +443,8 @@ class _AccountParser(argparse.ArgumentParser):
         # "ignored explicit argument 'x'" цитирует само значение, оставляем только факт
         if "ignored explicit argument" in message:
             message = "this option takes no value"
+        # "invalid choice: 'x'" и "invalid int value: 'x'" тоже цитируют введённое значение
+        message = re.sub(r"(invalid (?:choice|int value|float value))[^:]*: '[^']*'", r"\1", message)
         super().error(message)
 
 
@@ -996,6 +999,207 @@ def _cmd_provider_list(args: argparse.Namespace) -> int:
         tell(args, f"{row['name']}: {row['base_url']} ({row['protocol_type']}) model={row['default_model'] or '-'} key={'yes' if row['has_key'] else 'no'}")
     if is_json(args):
         emit_ok({"providers": rows})  # keys themselves never leave the core
+    return 0
+
+
+def _models_fail(args: argparse.Namespace, exc: models.ModelsError, code: int = 2) -> int:
+    # отказ модуля models: reason из кода, текст уже без введённых значений и ключей
+    return fail(args, exc.message, code, reason=exc.code)
+
+
+def _cmd_models_list(args: argparse.Namespace) -> int:
+    """Models per provider, probed in parallel under --timeout; a dead or hung provider only fills its own row."""
+    try:
+        config = models.load_for_cli(_config_file(args))
+    except models.ModelsError as exc:
+        return _models_fail(args, exc)
+    if args.provider:
+        # один провайдер берём даже неактивный, для проверки перед включением
+        chosen = [p for p in config.providers if p.name == args.provider]
+        if not chosen:
+            return fail(args, f"no provider named {args.provider!r} in config", 2, reason="unknown_provider")
+    else:
+        chosen = config.active_providers()
+    if not 0 < args.timeout <= 120:
+        return fail(args, "--timeout must be above 0 and at most 120 seconds", 2, reason="bad_request")
+    rows = models.list_rows(config, chosen, args.timeout)
+    for row in rows:
+        # человеку: одна строка на провайдера, подсказки и отказы видны сразу
+        head = f"{row['name']} ({row['protocol']}){' primary' if row['primary'] else ''}"
+        if row["source"] == "none":
+            tail = f"{row['reason']}: {row['error']}"
+        else:
+            tail = f"{row['source']}, {len(row['models'])} models"
+        tell(args, f"{head}: {tail}")
+    if is_json(args):
+        emit_ok({"providers": rows})
+    return 0
+
+
+def _cmd_models_pull(args: argparse.Namespace) -> int:
+    """Pull an ollama model with progress; under --json stdout is ndjson and its last line is the envelope."""
+    if not models.PULL_NAME.fullmatch(args.model):
+        return fail(args, "model name: 1 to 128 chars of letters, digits and . _ : / -", 2, reason="bad_request")
+    try:
+        config = models.load_for_cli(_config_file(args))
+    except models.ModelsError as exc:
+        return _models_fail(args, exc)
+    provider = next((p for p in config.providers if p.name == args.provider), None)
+    if provider is None:
+        return fail(args, f"no provider named {args.provider!r} in config", 2, reason="unknown_provider")
+    if provider.protocol_type != "ollama":
+        return fail(args, "pull works only for ollama providers", 2, reason="unsupported")
+    refusal = models.check_url(provider.base_url)
+    if refusal:
+        return fail(args, refusal, 2, reason="bad_url")
+
+    def on_event(event: dict) -> None:
+        # json: строка ndjson на stdout; текст: строка для человека, тоже на stdout
+        if is_json(args):
+            print(json.dumps(event, ensure_ascii=False), flush=True)
+        else:
+            print(f"{event['status']} {event['completed']}/{event['total']}", flush=True)
+
+    result = models.pull_model(provider.base_url, args.model, on_event)
+    if not result["ok"]:
+        return fail(args, result["error"], 1, reason=result["reason"])
+    if is_json(args):
+        emit_ok({"model": args.model})
+    else:
+        print(f"pulled {args.model}")
+    return 0
+
+
+def _cmd_provider_test(args: argparse.Namespace) -> int:
+    """Check a provider without saving anything: by saved name, or by address with the key on stdin."""
+    if bool(args.name) == bool(args.base_url):
+        return fail(args, "give either --name or --base-url", 2, reason="bad_request")
+    if args.name:
+        if args.protocol or args.key_stdin:
+            return fail(args, "--name uses the saved settings, drop --protocol and --key-stdin", 2, reason="bad_request")
+        try:
+            config = models.load_for_cli(_config_file(args))
+        except models.ModelsError as exc:
+            return _models_fail(args, exc)
+        saved = next((p for p in config.providers if p.name == args.name), None)
+        if saved is None:
+            return fail(args, f"no provider named {args.name!r} in config", 2, reason="unknown_provider")
+        name, protocol, base_url, api_key = saved.name, saved.protocol_type, saved.base_url, saved.api_key
+        model = args.model or saved.default_model
+    else:
+        if not args.protocol:
+            return fail(args, "--protocol is needed with --base-url", 2, reason="bad_request")
+        api_key = ""
+        if args.key_stdin:
+            # ключ только из stdin, в argv он не попадает
+            api_key = sys.stdin.readline().strip()
+            if not api_key:
+                return fail(args, "--key-stdin given but stdin was empty", 2, reason="bad_request")
+        name, protocol, base_url, model = "test", args.protocol, args.base_url.strip(), args.model
+    result = models.provider_test(protocol, base_url, api_key, name, model, probe=args.probe)
+    if not result["ok"]:
+        # bad_url это ошибка использования (код 2), остальные отказы провайдера (код 1)
+        code = 2 if result["reason"] == "bad_url" else 1
+        return fail(args, result["error"], code, reason=result["reason"])
+    tell(args, f"reachable, {result['source']}, {result['models_count']} models")
+    if "probe" in result:
+        verdict = "ok" if result["probe"]["ok"] else f"failed: {result['probe']['error']}"
+        tell(args, f"probe {verdict}")
+    if is_json(args):
+        emit(result)
+    return 0
+
+
+def _cmd_provider_set(args: argparse.Namespace) -> int:
+    """Change only the given fields of a saved provider; the config is checked before the old file is replaced."""
+    import os
+
+    import yaml
+
+    root = Path(args.root).resolve()
+    path = _config_file(args)
+    key = ""
+    if args.key_stdin:
+        key = sys.stdin.readline().strip()
+        if not key:
+            return fail(args, "--key-stdin given but stdin was empty", 2, reason="bad_request")
+    try:
+        data = _read_raw_config(path)
+    except yaml.YAMLError:
+        return fail(args, "config.yaml is not valid yaml, fix it by hand", 2, reason="bad_config")
+    providers = data.get("providers") or []
+    try:
+        env_name = models.edit_provider(
+            providers, args.name, model=args.model, active=args.active, primary=args.primary,
+            max_concurrency=args.max_concurrency, fallback=args.fallback, no_fallback=args.no_fallback,
+            base_url=args.base_url, key=bool(key),
+        )
+        data["providers"] = providers
+        tmp, config = models.stage_config(path, data)
+    except models.ModelsError as exc:
+        return _models_fail(args, exc)
+    try:
+        # секрет пишется после проверки конфига: при отказе старый ключ остаётся на месте
+        if key:
+            write_secret(root, env_name, key)
+        os.replace(tmp, path)
+    except (OSError, ValueError) as exc:
+        return fail(args, f"provider not saved: {exc}", 1, reason="write_failed")
+    finally:
+        tmp.unlink(missing_ok=True)
+    entry = next(p for p in config.providers if p.name == args.name)
+    first_active = next((p.name for p in config.providers if p.is_active), "")
+    view = {
+        "name": args.name,
+        "is_active": entry.is_active,
+        "primary": first_active == args.name,
+        "default_model": entry.default_model,
+        "max_concurrency": entry.max_concurrency,
+        "fallback": entry.fallback,
+        "key_saved": bool(key),
+    }
+    tell(args, f"provider {args.name} saved" + (f", key in {SECRETS_HINT}" if key else ""))
+    if is_json(args):
+        emit_ok(view)
+    return 0
+
+
+def _cmd_provider_remove(args: argparse.Namespace) -> int:
+    """Delete a provider: fallbacks pointing to it are cleared, a key only this provider used is deleted."""
+    import os
+
+    import yaml
+
+    from harness import account
+
+    root = Path(args.root).resolve()
+    path = _config_file(args)
+    try:
+        data = _read_raw_config(path)
+    except yaml.YAMLError:
+        return fail(args, "config.yaml is not valid yaml, fix it by hand", 2, reason="bad_config")
+    providers = data.get("providers") or []
+    try:
+        removed, cleared = models.remove_provider(providers, args.name)
+        orphans = models.unused_env_refs(providers, removed)
+        data["providers"] = providers
+        tmp, config = models.stage_config(path, data)
+    except models.ModelsError as exc:
+        return _models_fail(args, exc)
+    try:
+        os.replace(tmp, path)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        return fail(args, f"provider not removed: {exc}", 1, reason="write_failed")
+    # секреты стираем после замены конфига: лишний секрет безвреден, а потерянный ключ нет
+    for ref in orphans:
+        try:
+            account.drop_secret(root, ref)
+        except OSError as exc:
+            tell(args, f"secret {ref} not removed: {exc}")
+    tell(args, f"provider {args.name} removed")
+    if is_json(args):
+        emit_ok({"removed": args.name, "fallbacks_cleared": cleared, "active_left": len(config.active_providers())})
     return 0
 
 
@@ -1713,9 +1917,10 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     # keep cli declarative, handlers above do the real work
-    parser = argparse.ArgumentParser(prog="harness", description="agent git harness")
+    parser = _AccountParser(prog="harness", description="agent git harness")
     jp = json_parser()
-    sub = parser.add_subparsers(dest="command", required=True)
+    # все группы и команды на одном классе: неизвестный токен и его значение не попадают в stderr
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_AccountParser)
 
     init_p = sub.add_parser("init", help="create config.yaml and init sqlite db", parents=[jp])
     init_p.add_argument("--root", default=".", help="project root")
@@ -1786,6 +1991,52 @@ def build_parser() -> argparse.ArgumentParser:
     plist.add_argument("--root", default=".", help="project root")
     plist.add_argument("--config", default=None, help="config path override")
     plist.set_defaults(func=_cmd_provider_list)
+    ptest = provider_sub.add_parser("test", help="check a provider without saving it: model list, optional probe", parents=[jp])
+    ptest.add_argument("--root", default=".", help="project root")
+    ptest.add_argument("--config", default=None, help="config path override")
+    ptest.add_argument("--name", default="", help="saved provider to check, its key comes from the config")
+    ptest.add_argument("--base-url", default="", help="address to check, instead of --name")
+    ptest.add_argument("--protocol", default=None, choices=["openai", "anthropic", "ollama"], help="protocol for --base-url")
+    ptest.add_argument("--key-stdin", action="store_true", help="read the key from the first stdin line")
+    ptest.add_argument("--model", default="", help="model for the probe, default the saved one or the first listed")
+    ptest.add_argument("--probe", action="store_true", help="send one short ping to the model")
+    ptest.set_defaults(func=_cmd_provider_test)
+    pset = provider_sub.add_parser("set", help="change only the given fields of a saved provider", parents=[jp])
+    pset.add_argument("--root", default=".", help="project root")
+    pset.add_argument("--config", default=None, help="config path override")
+    pset.add_argument("--name", required=True, help="provider id")
+    pset.add_argument("--model", default=None, help="default model id")
+    state = pset.add_mutually_exclusive_group()
+    state.add_argument("--active", dest="active", action="store_true", default=None, help="switch the provider on")
+    state.add_argument("--inactive", dest="active", action="store_false", default=None, help="switch the provider off")
+    pset.add_argument("--primary", action="store_true", help="move it to the front and switch it on")
+    pset.add_argument("--max-concurrency", type=int, default=None, help="parallel requests, 1 to 32")
+    link = pset.add_mutually_exclusive_group()
+    link.add_argument("--fallback", default=None, help="provider to hand over to when this one fails")
+    link.add_argument("--no-fallback", dest="no_fallback", action="store_true", help="clear the fallback")
+    pset.add_argument("--base-url", default=None, help="new endpoint root")
+    pset.add_argument("--key-stdin", action="store_true", help="read the new key from the first stdin line")
+    pset.set_defaults(func=_cmd_provider_set)
+    prem = provider_sub.add_parser("remove", help="delete a provider, clear fallbacks to it, drop keys nobody else uses", parents=[jp])
+    prem.add_argument("--root", default=".", help="project root")
+    prem.add_argument("--config", default=None, help="config path override")
+    prem.add_argument("--name", required=True, help="provider id")
+    prem.set_defaults(func=_cmd_provider_remove)
+
+    models_p = sub.add_parser("models", help="models of the providers: list them, pull an ollama model")
+    models_sub = models_p.add_subparsers(dest="models_cmd", required=True)
+    mlist = models_sub.add_parser("list", help="models per provider with their source: live, hint or none", parents=[jp])
+    mlist.add_argument("--root", default=".", help="project root")
+    mlist.add_argument("--config", default=None, help="config path override")
+    mlist.add_argument("--provider", default="", help="one provider, active or not; default every active one")
+    mlist.add_argument("--timeout", type=float, default=8.0, help="seconds per provider, default 8")
+    mlist.set_defaults(func=_cmd_models_list)
+    mpull = models_sub.add_parser("pull", help="download an ollama model, progress as ndjson under --json", parents=[jp])
+    mpull.add_argument("--root", default=".", help="project root")
+    mpull.add_argument("--config", default=None, help="config path override")
+    mpull.add_argument("--provider", required=True, help="ollama provider from config")
+    mpull.add_argument("--model", required=True, help="model name, e.g. qwen2.5:7b")
+    mpull.set_defaults(func=_cmd_models_pull)
 
     guest_p = sub.add_parser("guest", help="guest mode: free quota from the IsoCode service, no key needed")
     guest_sub = guest_p.add_subparsers(dest="guest_cmd", required=True)

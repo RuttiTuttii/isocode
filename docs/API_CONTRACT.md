@@ -93,6 +93,66 @@ Shared rules for both groups:
 
 ---
 
+## models
+
+Model lists of the providers, the spec is in `docs/MODELS.md`. Every command takes `--root`, `--config` and `--json`. A key comes from stdin only (`--key-stdin`, one line), never from argv: an unknown option is refused without echoing its value, and no key appears in stdout, stderr, json or an error text.
+
+- `harness models list [--provider NAME] [--timeout S] --json`
+  - one request per provider, all in parallel, each limited to `--timeout` seconds (default 8, above 0 and at most 120). A hung provider does not delay the others. Without `--provider` every active provider is listed; `--provider` takes one provider, active or not.
+  - **ok:** `{"ok": true, "providers": [{"name", "protocol", "active", "primary", "reachable", "source", "reason", "error", "models": [{"id", "window", "local", "default"}]}]}`
+  - `source`: `live` (the server sent a list), `hint` (the server answered without a list, the built-in hints are shown and the interface must say so), `none` (no list, `models` is empty).
+  - `reason` is set only with `source: none`: `unreachable` (no connection), `timeout`, `unauthorized` (http 401 or 403), `bad_response` (http 5xx, not json, or no model list in the answer). `reachable` is true whenever the server answered.
+  - `window` is `context_length`, `context_window` or `max_context_length` from the model object when it is an integer, otherwise `null`.
+  - `local` is true for protocol `ollama` and for localhost, 127.0.0.0/8, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and fc00::/7.
+  - `default` is true for the model equal to the provider's `default_model`. `primary` is the first active provider in config order.
+  - model ids: control and invisible characters are removed, ids longer than 200 characters are dropped, at most 500 models per provider. `error` never contains a key, a header or a query string.
+  - a provider that needs a key and has none gets `source: none, reason: unauthorized`; the other providers are unaffected.
+  - an unknown `--provider` gives `{"ok": false, "reason": "unknown_provider"}`, exit 2. Failed providers do not change the exit code, their state is in the payload.
+
+- `harness models pull --provider NAME --model M --json`
+  - only for protocol `ollama`, otherwise `{"ok": false, "reason": "unsupported"}`, exit 2. `M` must match `[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}`, otherwise `bad_request` before any request.
+  - the core sends `POST <base_url>/api/pull` with `{"model": M, "stream": true}` and no key, and writes nothing to the config.
+  - under `--json` stdout carries only ndjson: progress lines `{"event": "progress", "status": "...", "completed": 0, "total": 0}` and, as the last line, the envelope. Progress is written at most 4 times per second. When the stream ends, the last progress event that the throttle skipped is written after a short pause (so the rate still holds) and before the envelope.
+  - **ok:** `{"ok": true, "model": "M"}`. **failure:** `{"ok": false, "reason": "...", "error": "..."}`, exit 1.
+  - reasons: `unreachable`, `timeout` (no data for 60 seconds in a row, a connect timeout included), `pull_failed` (the server sent an `error`, or the stream ended before `success`). `unsupported`, `bad_request`, `bad_url` and `unknown_provider` are checked before the request and exit 2.
+  - text mode prints `status completed/total` lines to stdout and `pulled M` at the end.
+
+- `harness provider test` checks a provider and saves nothing: no config or secrets write, the key from stdin only.
+  - by name: `--name N [--model M] [--probe]`, the saved key and settings are used.
+  - without saving: `--base-url U --protocol openai|anthropic|ollama [--key-stdin] [--model M] [--probe]`.
+  - `--name` and `--base-url` are exclusive, `--name` does not combine with `--protocol` or `--key-stdin`.
+  - **ok:** `{"ok": true, "reachable": true, "latency_ms": 123, "source": "live", "models_count": 3, "models": ["a", "b", "c"], "probe": {"ok": true, "ms": 900, "error": ""}}`. `models` holds at most 50 ids, `models_count` counts all of them (up to 500). `source` can be `hint` as in `models list`.
+  - `probe` appears only with `--probe`: one request with one user message `ping` and `max_tokens` 8. The model is `--model`, else the saved `default_model`, else the first listed model. A failed probe does not fail the command: `probe.ok` is false and `probe.error` says why. The ollama adapter does not send `max_tokens`, so its probe is not capped.
+  - **failure:** `{"ok": false, "reason": "unreachable|unauthorized|timeout|bad_response|bad_url|unknown_provider", "error": "..."}`. `bad_url` and `unknown_provider` exit 2, the others exit 1.
+  - each request has a 10 second limit.
+
+- `harness provider set --name N [--model M] [--active|--inactive] [--primary] [--max-concurrency N] [--fallback F|--no-fallback] [--base-url U] [--key-stdin] --json`
+  - changes only the given fields. `--primary` moves the provider to the front of the list and switches it on, the first active provider is the primary. `--primary` with `--inactive` is refused.
+  - `--fallback F` takes only the name of another existing provider. A cycle (A to B and B back to A, or longer) is refused with `bad_request`, and a provider cannot fall back to itself.
+  - `--max-concurrency` is from 1 to 32. `--base-url` must be http or https with a host.
+  - `--key-stdin` writes the key into `.harness/secrets.env` under the variable the provider already uses. If another provider uses that variable too, the key goes to a new variable (`NAME_API_KEY`, then `NAME_API_KEY_2`, ...), so the other provider keeps its key.
+  - the new config is written to a temporary file next to `config.yaml`, checked with `load_config`, and only then replaces the file. A refused change leaves the config and the secrets as they were.
+  - **ok:** `{"ok": true, "name": "N", "is_active": true, "primary": false, "default_model": "", "max_concurrency": 3, "fallback": "", "key_saved": false}`.
+  - **failure:** `{"ok": false, "reason": "unknown_provider|bad_request|bad_url|bad_config|write_failed", "error": "..."}`. usage and validation errors exit 2, write errors exit 1.
+
+- `harness provider remove --name N --json`
+  - deletes the entry. Providers whose `fallback` pointed to it get the field cleared. A secret that the removed provider used is deleted from `.harness/secrets.env` only when no other provider references it.
+  - any provider can be removed, the last active one and the guest `isocode` included. The core does not refuse; the interface warns when `active_left` will be 0.
+  - the new config is validated and replaces the old file first, the secret is deleted after that. A failed secret removal is reported as a warning on stderr and leaves an unused secret behind.
+  - **ok:** `{"ok": true, "removed": "N", "fallbacks_cleared": ["X"], "active_left": 2}`.
+  - **failure:** `{"ok": false, "reason": "unknown_provider", "error": "..."}`, exit 2. A broken config file gives `bad_config`.
+
+### which provider the worker and clarify commands use
+
+When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review run` take the first active provider in config order, the same one that `models list` marks `primary`. The code was checked and already does this, nothing changed for it.
+
+- `clarify` without an active provider asks offline questions; `worker run` and `review run` run offline (templates, rules-only review).
+- `worker fix` needs a model: with no active provider it fails with exit 1, `--offline` is refused.
+- `--provider NAME` is used as given. It is not checked against the config or the active flag before the run starts, so the interface must pass a name from the `models list` output.
+- `--model` defaults to the `default_model` of the chosen provider when it is `default` or empty.
+
+---
+
 ## doctor
 
 `harness doctor --root R --json`
