@@ -125,3 +125,34 @@ def test_glob_and_list_dir(reg: Registry, tmp_path: Path) -> None:
     assert "relative" in _call(reg, "glob", pattern="../*").error
     assert _call(reg, "list_dir").result.splitlines() == ["src/"]
     assert _call(reg, "list_dir", path="src").result.splitlines() == ["a.py", "b.txt"]
+
+
+def test_crlf_files_read_without_the_carriage_return_and_hash_like_lf_files(reg: Registry, tmp_path: Path) -> None:
+    (tmp_path / "w.txt").write_bytes(b"one\r\ntwo\r\n")
+    (tmp_path / "u.txt").write_bytes(b"one\ntwo\n")
+    crlf = _call(reg, "read_file", path="w.txt").result.splitlines()[1:]
+    lf = _call(reg, "read_file", path="u.txt").result.splitlines()[1:]
+    assert crlf == lf and all("\r" not in row for row in crlf)
+    assert _call(reg, "grep", pattern="two", path="w.txt").result == f"w.txt:2:{line_hash('two')}  two"
+
+
+def test_edit_keeps_the_line_endings_of_the_file_and_matches_multiline_text(reg: Registry, tmp_path: Path) -> None:
+    (tmp_path / "w.txt").write_bytes(b"a = 1\r\nb = 2\r\nc = 3\r\n")
+    _call(reg, "read_file", path="w.txt")
+    assert _call(reg, "edit_file", path="w.txt", old="b = 2\nc = 3", new="b = 20\nc = 30").ok
+    assert (tmp_path / "w.txt").read_bytes() == b"a = 1\r\nb = 20\r\nc = 30\r\n"
+    assert _call(reg, "edit_file", path="w.txt", old="a = 1", new="a = 10").ok
+    (tmp_path / "u.txt").write_bytes(b"x\ny\n")
+    _call(reg, "read_file", path="u.txt")
+    assert _call(reg, "edit_file", path="u.txt", old="x\ny", new="x\nz").ok and (tmp_path / "u.txt").read_bytes() == b"x\nz\n"
+
+
+def test_write_file_stores_exactly_the_hashed_bytes_and_keeps_crlf_when_overwriting(reg: Registry, tmp_path: Path) -> None:
+    assert _call(reg, "write_file", path="new.txt", content="a\nb\n").ok
+    assert (tmp_path / "new.txt").read_bytes() == b"a\nb\n"
+    # the hash matches what is on disk, so an edit right after the write needs no second read
+    assert _call(reg, "edit_file", path="new.txt", old="a", new="A").ok
+    (tmp_path / "w.txt").write_bytes(b"old\r\nlines\r\n")
+    _call(reg, "read_file", path="w.txt")
+    assert _call(reg, "write_file", path="w.txt", content="new\nlines\n").ok
+    assert (tmp_path / "w.txt").read_bytes() == b"new\r\nlines\r\n"

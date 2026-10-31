@@ -59,7 +59,8 @@ def _lines(data: bytes) -> list[str]:
     lines = data.decode("utf-8", errors="replace").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
-    return lines
+    # in a CRLF file the \r is a line ending, not part of the line: it must not reach the model or the hash
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
 def _read_file(ctx: ToolContext, args: dict[str, Any]) -> str:
@@ -107,15 +108,21 @@ def _write_file(ctx: ToolContext, args: dict[str, Any]) -> str:
     if rel == "." or target.is_dir():
         raise ValueError(f"not a file path: {rel}")
     content = args["content"]
-    if len(content.encode()) > MAX_WRITE_BYTES:
-        raise ValueError(f"content over {MAX_WRITE_BYTES} bytes, split the file")
+    existing = target.read_bytes() if target.exists() else b""
     if target.exists():
         _check_unchanged(ctx, rel, target)
+    # a file that used CRLF keeps it, otherwise a rewrite would turn every line into a diff
+    if b"\r\n" in existing and "\r\n" not in content:
+        content = content.replace("\n", "\r\n")
+    data = content.encode("utf-8")
+    if len(data) > MAX_WRITE_BYTES:
+        raise ValueError(f"content over {MAX_WRITE_BYTES} bytes, split the file")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    # bytes in, the same bytes on disk and in the hash: write_text would turn \n into \r\n on windows
+    target.write_bytes(data)
     # what we just wrote counts as read, so a follow-up edit does not need a second read_file
-    ctx.reads[rel] = _sha(content.encode())
-    return f"wrote {rel} ({content.count(chr(10)) + 1} lines)"
+    ctx.reads[rel] = _sha(data)
+    return f"wrote {rel} ({args['content'].count(chr(10)) + 1} lines)"
 
 
 def _edit_file(ctx: ToolContext, args: dict[str, Any]) -> str:
@@ -126,17 +133,20 @@ def _edit_file(ctx: ToolContext, args: dict[str, Any]) -> str:
     old, new = args["old"], args["new"]
     if not old:
         raise ValueError("old must not be empty, use write_file for new content")
-    text = target.read_text(encoding="utf-8")
+    text = target.read_bytes().decode("utf-8")
+    # the model writes \n, the file may use \r\n: both texts are fitted to the file, its endings stay as they are
+    eol = "\r\n" if "\r\n" in text else "\n"
+    old, new = (s.replace("\r\n", "\n").replace("\n", eol) for s in (old, new))
     count = text.count(old)
     if count == 0:
         raise ValueError("old text not found, copy it exactly from read_file without the line prefix")
     if count > 1:
         raise ValueError(f"old text matches {count} places, add neighbouring lines to make it unique")
-    updated = text.replace(old, new, 1)
-    if len(updated.encode()) > MAX_WRITE_BYTES:
+    data = text.replace(old, new, 1).encode("utf-8")
+    if len(data) > MAX_WRITE_BYTES:
         raise ValueError(f"result over {MAX_WRITE_BYTES} bytes")
-    target.write_text(updated, encoding="utf-8")
-    ctx.reads[rel] = _sha(updated.encode())
+    target.write_bytes(data)
+    ctx.reads[rel] = _sha(data)
     return f"edited {rel}"
 
 

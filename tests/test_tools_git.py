@@ -25,6 +25,9 @@ def _sh(root: Path, *argv: str) -> str:
 @pytest.fixture()
 def repo(tmp_path: Path) -> Path:
     _sh(tmp_path, "init", "-q", "-b", "main")
+    # a ci runner has no global git identity, the tool commits as whoever the repository says
+    _sh(tmp_path, "config", "user.name", "t")
+    _sh(tmp_path, "config", "user.email", "t@x")
     (tmp_path / "a.py").write_text("one\n")
     (tmp_path / ".gitignore").write_text("ignored.txt\n.harness/\n")
     _sh(tmp_path, "add", ".")
