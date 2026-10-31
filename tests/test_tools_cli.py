@@ -469,3 +469,72 @@ def test_chooser_defaults_to_the_chat_model_and_tolerates_bad_input(monkeypatch,
 
     monkeypatch.setattr("builtins.input", lambda prompt="": "")
     assert chat_cli.make_compact_chooser(_NoList(), "p", "m")() == ("p", "m")
+
+
+class _SpyNative:
+    # scripted native answers, keeps every request so the test can read what the model was shown
+    def __init__(self, *turns):
+        self.turns = list(turns)
+        self.requests: list = []
+
+    def chat(self, provider, request, timeout_s=60.0):
+        self.requests.append(request)
+        return self.turns.pop(0)
+
+
+def test_a_later_chat_finds_and_reads_an_earlier_one(tmp_path: Path, monkeypatch, capsys) -> None:
+    from harness.providers.base import ToolCallRequest
+
+    root = _project(tmp_path)
+    first = _SpyNative(ChatResponse(text="noted, the deploy host is msk", model="m"))
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: first)
+    assert main(["chat", "remember that the deploy host is msk and the codename is plum", "--root", str(root), "--mode", "direct", "--tools", "native"]) == 0
+    first_out = capsys.readouterr().out
+    session = [w.strip("[]") for w in first_out.split() if w.startswith("[chat:")][0]
+    assert "chat_search" not in {t.name for t in first.requests[0].tools}
+
+    second = _SpyNative(
+        ChatResponse(text="", tool_calls=[ToolCallRequest(id="c1", name="chat_search", args={"query": "which host do we deploy to"})], model="m"),
+        ChatResponse(text="", tool_calls=[ToolCallRequest(id="c2", name="chat_open", args={"chat": session, "lines": "1-10"})], model="m"),
+        ChatResponse(text="it was msk", model="m"),
+    )
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: second)
+    assert main(["chat", "where did we say we deploy?", "--root", str(root), "--mode", "direct", "--tools", "native"]) == 0
+    assert "it was msk" in capsys.readouterr().out
+    assert {"chat_search", "chat_open"} <= {t.name for t in second.requests[0].tools}
+    results = [m.content for m in second.requests[-1].messages if m.role == "tool"]
+    assert session in results[0] and "[deploy] [host]" in results[0] and f"chat_open {session} lines=" in results[0]
+    assert "[user] remember that the deploy host is msk" in results[1] and "[assistant] noted, the deploy host is msk" in results[1]
+
+
+def test_history_off_saves_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = _project(tmp_path)
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _SpyNative(ChatResponse(text="ok", model="m")))
+    assert main(["chat", "private thing", "--root", str(root), "--mode", "direct", "--tools", "native", "--history", "off"]) == 0
+    assert "[chat:" not in capsys.readouterr().out
+    assert main(["chats", "list", "--root", str(root), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["chats"] == []
+
+
+def test_chats_commands_list_search_show_and_remove(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = str(_project(tmp_path))
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _SpyNative(ChatResponse(text="the answer is 42", model="m")))
+    assert main(["chat", "what is the answer to everything", "--root", root, "--mode", "direct", "--tools", "native"]) == 0
+    capsys.readouterr()
+    assert main(["chats", "list", "--root", root, "--json"]) == 0
+    (row,) = json.loads(capsys.readouterr().out)["chats"]
+    assert row["messages"] == 2 and row["title"] == "what is the answer to everything"
+    assert main(["chats", "search", "answer everything", "--root", root, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["hits"][0]["chat"] == row["id"]
+    assert main(["chats", "show", row["id"], "--root", root, "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["total_lines"] == 2 and shown["lines"][1] == "[assistant] the answer is 42"
+    assert main(["chats", "show", row["id"], "--root", root, "--lines", "x"]) == 2
+    assert main(["chats", "show", "chat:deadbeef", "--root", root]) == 2
+    assert main(["chats", "show", "../x", "--root", root]) == 2
+    capsys.readouterr()
+    assert main(["chats", "rm", row["id"], "--root", root, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["messages"] == 2
+    assert main(["chats", "rm", row["id"], "--root", root]) == 2
+    assert main(["chats", "list", "--root", root]) == 0
+    assert "no saved chats" in capsys.readouterr().out

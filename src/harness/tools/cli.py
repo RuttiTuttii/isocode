@@ -15,6 +15,7 @@ from harness.mcp.servers import McpManager, load_specs
 from harness.providers.gateway import build_gateway
 from harness.skills import SkillManager
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
+from harness.tools.chats import ChatStore, normalize, register_chats
 from harness.tools.context import DEFAULT_WINDOW
 from harness.tools.fs import register_fs
 from harness.tools.git import register_git
@@ -152,6 +153,8 @@ def _observer(args: argparse.Namespace):
                 tell(args, line)
         elif kind == "compaction":
             tell(args, f"[{'auto ' if payload['auto'] else ''}compacted: ~{payload['before']} -> ~{payload['after']} tokens, {payload['model']}]")
+        elif kind == "history_failed":
+            tell(args, f"[the chat is not being saved: {payload['error']}]")
         elif kind == "compaction_failed":
             tell(args, f"[compaction failed: {payload['error']}]")
         elif kind == "todo":
@@ -217,6 +220,13 @@ def cmd_chat(args: argparse.Namespace) -> int:
     manager = McpManager(specs)
     if specs:
         register_mcp(registry, manager)
+    # the chat is also saved in the project database so later chats can search it, --history off skips that
+    chats = ChatStore(root / config.database.path) if args.history == "on" else None
+    session = chats.new_session() if chats else ""
+    if chats and chats.sessions(1):
+        register_chats(registry, chats, session)
+    if session:
+        tell(args, f"[{session}]")
     skills = skill_manager(root)
     if any(s.status == "on" for s in skills.skills):
         register_skills(registry, skills)
@@ -227,6 +237,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
         observer=_observer(args), native=resolve_native(args.tools, config, provider), skills=skills,
         window=resolve_window(args.context_window, config, provider), auto_compact=args.auto_compact == "on",
         mcp=manager, compact_target=load_compact_target(), save_compact_target=save_compact_target,
+        chats=chats, session=session,
     )
     if interactive:
         loop.choose_compact_target = make_compact_chooser(loop.gateway, provider, loop.model)
@@ -289,7 +300,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             pass
     if is_json(args):
         emit_ok({"replies": replies, "prompt_tokens": loop.prompt_tokens, "completion_tokens": loop.completion_tokens,
-                 "context": loop.context_report().as_dict()})
+                 "context": loop.context_report().as_dict(), "chat": session})
     return 0
 
 
@@ -309,6 +320,7 @@ def register_chat_command(sub, json_parent=None) -> None:
                         help="web_fetch: auto is on in direct mode and where the sandbox network is not none")
     chat_p.add_argument("--context-window", default=0, type=int, help="tokens the model reads at once, default from the provider config")
     chat_p.add_argument("--auto-compact", choices=("on", "off"), default="on")
+    chat_p.add_argument("--history", choices=("on", "off"), default="on", help="save this chat in the project database for chat_search")
     chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)
     chat_p.set_defaults(func=cmd_chat)
 
@@ -481,3 +493,78 @@ def register_skill_commands(sub, json_parent=None) -> None:
         if needs_name:
             p.add_argument("name")
         p.set_defaults(func=cmd_skill)
+
+
+def _chat_store(args: argparse.Namespace) -> ChatStore:
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    return ChatStore(Path(args.db) if args.db else root / config.database.path)
+
+
+def cmd_chats(args: argparse.Namespace) -> int:
+    store = _chat_store(args)
+    try:
+        if args.chats_cmd == "list":
+            rows = store.sessions(args.limit)
+            if is_json(args):
+                emit_ok({"chats": rows})
+            for r in rows:
+                tell(args, f"{r['id']} {str(r['started'])[:16]} {r['messages']} messages  {r['title']}")
+            if not rows:
+                tell(args, "no saved chats in this project")
+        elif args.chats_cmd == "search":
+            hits = store.search(args.query, limit=args.limit)
+            if is_json(args):
+                emit_ok({"hits": hits})
+            for h in hits:
+                tell(args, f"{h['chat']} {str(h['when'])[:16]} {h['role']}: {h['snippet'][:160]} (line {h['line']})")
+            if not hits:
+                tell(args, "no past chats match")
+        elif args.chats_cmd == "show":
+            session = normalize(args.id)
+            lines, _ = store.transcript(session)
+            if not lines:
+                return fail(args, f"unknown chat {session}", 2)
+            a, _, b = args.lines.partition("-")
+            if not (a.isdigit() and b.isdigit() and 1 <= int(a) <= int(b)):
+                return fail(args, "--lines must look like 1-120", 2)
+            shown = lines[int(a) - 1:int(b)]
+            if is_json(args):
+                emit_ok({"chat": session, "total_lines": len(lines), "from": int(a), "lines": shown})
+            else:
+                for n, line in enumerate(shown, int(a)):
+                    tell(args, f"{n}: {line}")
+        else:
+            session = normalize(args.id)
+            removed = store.delete(session)
+            if not removed:
+                return fail(args, f"unknown chat {session}", 2)
+            if is_json(args):
+                emit_ok({"removed": session, "messages": removed})
+            else:
+                tell(args, f"removed {session} ({removed} messages)")
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    return 0
+
+
+def register_chats_commands(sub, json_parent=None) -> None:
+    parents = [json_parent] if json_parent is not None else []
+    chats_p = sub.add_parser("chats", help="chats saved in this project")
+    chats_sub = chats_p.add_subparsers(dest="chats_cmd", required=True)
+    for name, help_text in (("list", "saved chats, newest first"), ("search", "search saved chats by words"),
+                            ("show", "print a saved chat with line numbers"), ("rm", "delete one saved chat")):
+        p = chats_sub.add_parser(name, help=help_text, parents=parents)
+        p.add_argument("--root", default=".")
+        p.add_argument("--config", default=None)
+        p.add_argument("--db", default=None)
+        if name == "search":
+            p.add_argument("query")
+        if name in ("show", "rm"):
+            p.add_argument("id", help="chat:xxxxxxxx")
+        if name == "show":
+            p.add_argument("--lines", default="1-120")
+        if name in ("list", "search"):
+            p.add_argument("--limit", type=int, default=30 if name == "list" else 8)
+        p.set_defaults(func=cmd_chats)

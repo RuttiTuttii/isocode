@@ -35,7 +35,7 @@ from harness.sandbox.install import InstallError, install_image
 from harness.sandbox.probe import probe_machine
 from harness.sandbox.runner import build_runner, detect_runtime, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
-from harness.tools.cli import register_chat_command, register_mcp_commands, register_memory_commands, register_skill_commands
+from harness.tools.cli import register_chat_command, register_mcp_commands, register_memory_commands, register_skill_commands, register_chats_commands
 
 
 def _find_example_config() -> Path | None:
@@ -2320,6 +2320,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_chat_command(sub, jp)
     register_mcp_commands(sub, jp)
     register_skill_commands(sub, jp)
+    register_chats_commands(sub, jp)
     return parser
 
 
