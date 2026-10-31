@@ -227,6 +227,19 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 ---
 
+## chat
+
+`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--backend B] [--max-steps 20]`
+
+- the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root` and shell tools (`run`, `read_output`). protocol and tool list: `docs/PLAN_TOOLS.md`.
+- `--mode strict` (default) runs commands in the configured sandbox backend. without any isolation the command fails with exit 2 and a hint to use `--mode direct`. `direct` runs commands locally in the project folder, without isolation.
+- with a message: one turn. without it: an interactive prompt, `/exit` or end of input leaves. under `--json` use a message, stdout carries one object.
+- **ok:** `{"ok": true, "replies": ["..."], "prompt_tokens": 14, "completion_tokens": 6}`
+- **failure:** `{"ok": false, "error": "..."}`, exit 1 for the step limit or a model that keeps breaking the tool format, exit 2 for a missing config or sandbox.
+- not yet: no timeline events (`record_event`), no `show_user`, no compaction. the history lives only for the run.
+
+---
+
 ## stream
 
 `harness stream --root R --task T --json [--follow] [--new] [--timeout S]`
