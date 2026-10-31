@@ -8,10 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from harness.mcp.types import ToolResult
+from harness.providers.base import ToolSpec
 from harness.sandbox.types import SandboxRunner
 from harness.tools.memory import MemoryStore
 from harness.tools.protocol import ToolCall
 from harness.tools.store import OutputStore
+
+
+_JSON_TYPES = {str: "string", int: "integer", bool: "boolean", list: "array", dict: "object"}
 
 
 @dataclass
@@ -74,6 +78,22 @@ class Registry:
             params = ", ".join(f"{k}{'' if p.required else '?'}" for k, p in tool.params.items())
             lines.append(f"- {tool.name}({params}): {tool.doc}")
         return "\n".join(lines)
+
+    def specs(self) -> list[ToolSpec]:
+        # json schemas for native tool calling, built from the same Param table the checker uses
+        out = []
+        for tool in self._tools.values():
+            props: dict[str, dict[str, Any]] = {}
+            for key, param in tool.params.items():
+                kind = param.type[0] if isinstance(param.type, tuple) else param.type
+                props[key] = {"type": _JSON_TYPES[kind], "description": param.doc}
+                if kind is list:
+                    # lists here hold small objects (questions, todo items), their shape is checked by the tool itself
+                    props[key]["items"] = {"type": "object"}
+            required = [k for k, p in tool.params.items() if p.required]
+            out.append(ToolSpec(name=tool.name, description=tool.doc,
+                                parameters={"type": "object", "properties": props, "required": required}))
+        return out
 
     def call(self, call: ToolCall) -> ToolResult:
         tool = self._tools.get(call.name)

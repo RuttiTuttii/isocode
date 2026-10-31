@@ -9,10 +9,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from harness.mcp.types import ToolResult
 from harness.providers.base import ChatMessage, ChatRequest
 from harness.stream import clip_lines, redact
 from harness.tools.memory import memory_block
-from harness.tools.protocol import ToolFormatError, format_result, parse_tool_calls
+from harness.tools.protocol import ToolCall, ToolFormatError, format_result, parse_tool_calls
 from harness.tools.registry import Registry
 
 MAX_STEPS = 20
@@ -20,18 +21,29 @@ MAX_FORMAT_ERRORS = 3
 # one result in the history, bigger ones are cut, the full text stays in the output store
 MAX_RESULT_CHARS = 30_000
 
-SYSTEM_PROMPT = """you work inside a project folder and can use tools.
+_RULES = """- read a file before you edit or overwrite it. edit_file takes one exact unique piece of text.
+- run returns only a short stub. use read_output(ref, lines|tail|grep) when you need details.
+- to show the person output or code, call show_user with a reference (out#N or a file path and lines). never retype it.
+- ask_user for choices only you cannot make. remember only lasting facts, and pass quote only with their exact words.
+"""
+
+# text mode: the model asks for tools in fenced blocks, works with any model
+SYSTEM_PROMPT = (
+    """you work inside a project folder and can use tools.
 - to use a tool, answer with a fenced block and nothing else of value after it:
 ```tool
 {"tool": "read_file", "args": {"path": "src/a.py"}}
 ```
 - several blocks in one answer run in order. you get the results in the next message.
-- read a file before you edit or overwrite it. edit_file takes one exact unique piece of text.
-- run returns only a short stub. use read_output(ref, lines|tail|grep) when you need details.
-- to show the person output or code, call show_user with a reference (out#N or a file path and lines). never retype it.
-- ask_user for choices only you cannot make. remember only lasting facts, and pass quote only with their exact words.
-- when the task is done, answer in plain text without a tool block.
 """
+    + _RULES
+    + "- when the task is done, answer in plain text without a tool block.\n"
+)
+
+# native mode: tools come as schemas in the request, the prompt only keeps the working rules
+NATIVE_PROMPT = (
+    "you work inside a project folder and can use tools.\n" + _RULES + "- when the task is done, answer in plain text without calling a tool.\n"
+)
 
 
 class ChatLoopError(RuntimeError):
@@ -45,7 +57,10 @@ class ChatLoop:
     provider: str
     model: str
     registry: Registry
-    system_prompt: str = SYSTEM_PROMPT
+    # empty picks the prompt that fits the mode
+    system_prompt: str = ""
+    # native: tools travel as schemas and calls come back structured; text: fenced blocks, any model
+    native: bool = False
     max_steps: int = MAX_STEPS
     max_tokens: int = 4096
     # optional (event_type, payload) hook, same shapes as Hub.observer so the ui timeline reuses its blocks
@@ -73,23 +88,37 @@ class ChatLoop:
         ctx.user_texts = lambda: list(self.typed)
 
     def _messages(self) -> list[ChatMessage]:
-        parts = [self.system_prompt, self.registry.prompt(), memory_block(self.registry.ctx.memory)]
-        system = "\n".join(p for p in parts if p)
+        prompt = self.system_prompt or (NATIVE_PROMPT if self.native else SYSTEM_PROMPT)
+        # in native mode the schemas already describe the tools, listing them again would only cost tokens
+        listing = "" if self.native else self.registry.prompt()
+        system = "\n".join(p for p in (prompt, listing, memory_block(self.registry.ctx.memory)) if p)
         return [ChatMessage(role="system", content=system), *self.history]
 
     def send(self, text: str) -> str:
-        # one user turn: loops until the model answers without a tool block
+        # one user turn: loops until the model answers without a tool call
         self.typed.append(text)
         self.history.append(ChatMessage(role="user", content=text))
         format_errors = 0
         for _ in range(self.max_steps):
             resp = self.gateway.chat(
                 self.provider,
-                ChatRequest(messages=self._messages(), model=self.model, max_tokens=self.max_tokens),
+                ChatRequest(
+                    messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
+                    tools=self.registry.specs() if self.native else [],
+                ),
             )
             self.prompt_tokens += resp.prompt_tokens
             self.completion_tokens += resp.completion_tokens
             self._notify("usage", {"input": resp.prompt_tokens, "output": resp.completion_tokens, "model": resp.model})
+            if self.native:
+                self.history.append(ChatMessage(role="assistant", content=resp.text, tool_calls=resp.tool_calls))
+                if not resp.tool_calls:
+                    return resp.text
+                # every call gets exactly one answer by id, a provider rejects a history with a dangling call
+                for call in resp.tool_calls:
+                    body = self._run(ToolCall(call.name, call.args), bad_args=call.error)
+                    self.history.append(ChatMessage(role="tool", content=body, tool_call_id=call.id))
+                continue
             self.history.append(ChatMessage(role="assistant", content=resp.text))
             try:
                 calls = parse_tool_calls(resp.text)
@@ -108,13 +137,17 @@ class ChatLoop:
             self.history.append(ChatMessage(role="user", content="\n\n".join(results)))
         raise ChatLoopError(f"step limit reached ({self.max_steps}) without a final answer")
 
-    def _run(self, call) -> str:
+    def _run(self, call: ToolCall, bad_args: str = "") -> str:
         # observed wrapper around one tool call, the registry itself never raises
         call_id = uuid.uuid4().hex[:8]
         args_text = redact(json.dumps(call.args, default=str, ensure_ascii=False))[:200]
         self._notify("tool_call_started", {"call_id": call_id, "server": "builtin", "tool": call.name, "args": args_text})
         started = time.monotonic()
-        result = self.registry.call(call)
+        if bad_args:
+            # the model sent arguments that are not a json object, tell it instead of running with empty ones
+            result = ToolResult(tool=call.name, ok=False, error=f"bad arguments: {bad_args}")
+        else:
+            result = self.registry.call(call)
         body = result.result if result.ok else result.error
         text = body if isinstance(body, str) else json.dumps(body, default=str, ensure_ascii=False)
         self._notify(

@@ -113,3 +113,87 @@ def test_huge_result_is_cut_in_the_history(tmp_path: Path) -> None:
     loop = _loop(tmp_path, script)
     loop.send("read")
     assert "[cut at 30000 chars" in script.requests[1].messages[-1].content
+
+
+# native tool calling: structured calls in, tool messages out, same registry and same safety rules
+from harness.providers.base import ToolCallRequest  # noqa: E402
+from harness.tools.interact import register_interact  # noqa: E402
+
+
+class _NativeScript:
+    def __init__(self, *turns: ChatResponse):
+        self.turns = list(turns)
+        self.requests: list[ChatRequest] = []
+
+    def chat(self, provider: str, request: ChatRequest, timeout_s: float = 60.0) -> ChatResponse:
+        self.requests.append(request.model_copy(deep=True))
+        return self.turns.pop(0)
+
+
+def _turn(text: str = "", *calls: ToolCallRequest) -> ChatResponse:
+    return ChatResponse(text=text, tool_calls=list(calls), model="m", prompt_tokens=10, completion_tokens=5)
+
+
+def _native(tmp_path: Path, script: _NativeScript, **kw) -> ChatLoop:
+    reg = Registry(ToolContext(root=tmp_path, store=OutputStore()))
+    register_fs(reg)
+    register_interact(reg)
+    return ChatLoop(gateway=script, provider="p", model="m", registry=reg, native=True, **kw)
+
+
+def test_native_turn_runs_calls_and_answers_each_by_id(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("alpha\n")
+    script = _NativeScript(
+        _turn("looking", ToolCallRequest(id="c1", name="read_file", args={"path": "a.txt"}),
+              ToolCallRequest(id="c2", name="list_dir")),
+        _turn("it says alpha"),
+    )
+    loop = _native(tmp_path, script)
+    assert loop.send("what is in a.txt?") == "it says alpha"
+    first, second = script.requests
+    assert first.tools and {t.name for t in first.tools} >= {"read_file", "list_dir", "show_user"}
+    assert [m.role for m in second.messages] == ["system", "user", "assistant", "tool", "tool"]
+    assert [m.tool_call_id for m in second.messages if m.role == "tool"] == ["c1", "c2"]
+    assert second.messages[2].tool_calls[0].id == "c1" and "alpha" in second.messages[3].content
+
+
+def test_native_prompt_has_no_text_protocol_and_no_tool_listing(tmp_path: Path) -> None:
+    script = _NativeScript(_turn("hi"))
+    _native(tmp_path, script).send("hello")
+    system = script.requests[0].messages[0].content
+    assert "```tool" not in system and "read_file(path" not in system and "read a file before you edit" in system
+
+
+def test_native_bad_arguments_and_unknown_tools_come_back_as_errors(tmp_path: Path) -> None:
+    script = _NativeScript(
+        _turn("", ToolCallRequest(id="c1", name="read_file", error="arguments are not valid json: x"),
+              ToolCallRequest(id="c2", name="nope")),
+        _turn("sorry"),
+    )
+    assert _native(tmp_path, script).send("go") == "sorry"
+    results = [m.content for m in script.requests[1].messages if m.role == "tool"]
+    assert "bad arguments: arguments are not valid json" in results[0] and "unknown tool: nope" in results[1]
+
+
+def test_native_step_limit_and_events(tmp_path: Path) -> None:
+    seen: list[str] = []
+    script = _NativeScript(*[_turn("", ToolCallRequest(id=f"c{i}", name="list_dir")) for i in range(5)])
+    loop = _native(tmp_path, script, max_steps=2, observer=lambda kind, payload: seen.append(kind))
+    with pytest.raises(ChatLoopError, match="step limit"):
+        loop.send("go")
+    assert seen == ["usage", "tool_call_started", "tool_call_finished"] * 2
+
+
+def test_specs_are_json_schemas_built_from_the_param_table(tmp_path: Path) -> None:
+    reg = Registry(ToolContext(root=tmp_path, store=OutputStore()))
+    register_fs(reg)
+    register_interact(reg)
+    specs = {s.name: s.parameters for s in reg.specs()}
+    assert specs["read_file"] == {
+        "type": "object",
+        "properties": {"path": {"type": "string", "description": "relative path"},
+                       "lines": {"type": "string", "description": "range a-b"}},
+        "required": ["path"],
+    }
+    assert specs["grep"]["properties"]["ignore_case"]["type"] == "boolean"
+    assert specs["ask_user"]["properties"]["questions"] == {"type": "array", "description": "1..6 questions", "items": {"type": "object"}}
