@@ -165,6 +165,8 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 - **additive:** `"sandbox": {"active": "docker|podman|wasi|null", "docker": "docker|null", "wasi": true}`.
   `runtime` stays the container runtime only; `wasi` is the built-in WebAssembly sandbox (python only),
   `active` is what `backend: auto` would use.
+- **additive:** `"mcp": [{"name": "rea", "enabled": true, "state": "ok|down|off", "tools": 207, "error": ""}]`, one row per server in `$HARNESS_HOME/mcp.json`, empty array without the file.
+  every enabled server is started once and its tools are listed. a down server does not change `ok` or the exit code. `error` carries the exit code and the end of stderr.
 
 ---
 
@@ -224,6 +226,73 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
   re-verifies, re-reviews until APPROVED or the round cap.
 - **ok:** `{"ok": true, "rounds": 1, "verdict": "APPROVED", "shas": ["abc..."]}`
 - **still red:** exit 1 with the last verdict in the payload.
+
+---
+
+## chat
+
+`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--web auto|on|off] [--context-window N] [--auto-compact on|off] [--history on|off] [--backend B] [--max-steps 20]`
+
+- the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
+- `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
+- past chats, see `docs/CHATS.md`: with `--history on` (default) the chat is saved in the project database, the first line printed is `[chat:xxxxxxxx]` (stderr under `--json`, the id is also the `chat` field of the json answer). once another saved chat exists the model gets `chat_search(query, limit?)` and `chat_open(chat, lines?)`. there is no resume.
+- context and compaction, see `docs/CONTEXT.md`: `/context` prints the window by segment, `/compact [focus]` and automatic compaction replace older messages by a summary, `/compact-model` chooses the model that writes it (asked once before the first compaction in a terminal, saved in `$HARNESS_HOME/compact.json`). `--context-window` overrides the provider's `context_window` (config field, 0 = unknown, then 128000). under `--json` the payload gains `context`: `{window, used_estimate, measured_last_request, free, reserve, compact_at, deferred_mcp_tokens, estimate: true, segments: [{name, tokens, detail}], usage: {chat|compaction: {input, output, calls}}}`. every number is an estimate (characters / 4) except `measured_last_request` and `usage`, which come from the provider.
+- skills and inputs, see `docs/SKILLS.md`: `skill_load(name, file?)` is registered when at least one skill is `on`, and the one-line listing of every `on` skill rides in the system prompt (3000 characters at most). `/skill:name request`, `/command args` and `@path` in the message are expanded before the model sees it; the person's typed text is what `remember` quotes are checked against. an unusable command (unknown skill, switched off, unknown `/word`) exits 2 in one-shot mode and prints the reason in the interactive prompt without sending anything to the model.
+- mcp: with a `$HARNESS_HOME/mcp.json` the model also gets `tool_search`, `mcp_call` and `mcp_servers` for external stdio servers, see `docs/MCP.md`. no file means no mcp tools, a broken file only prints `mcp warning: ...`.
+- memory: the system prompt carries the enabled entries of the global memory (`$HARNESS_HOME/memory/global.json`) and the project memory (`<root>/.harness/memory/project.json`), capped at 3000 characters. an entry made by `remember` with a `quote` is stored as `user_said` only when the quote is an exact piece of something typed in the chat, otherwise as `inferred`.
+- `--tools auto` (default) sends the tools as json schemas and reads structured calls for `openai` and `anthropic` providers, and uses fenced ```tool blocks for the rest. `native` and `text` force one. the ollama adapter refuses native calls on purpose, and a fallback chain that lands on it fails with a 400 instead of running without tools.
+- git tools: `git_status`, `git_diff`, `git_log`, `git_commit(message, paths)`, `checkpoint`, `restore`. they run on the host with hooks, `core.fsmonitor`, external diff and pathspec magic switched off. `git_commit` takes explicit files or folders only (never the whole tree, no `-a`) and skips protected files such as `.env`, `config.yaml` and databases. `checkpoint` snapshots the working tree including untracked files into `refs/isocode/checkpoints/cpN` without touching the index or the tree; `restore` writes a checkpoint back, removes files created after it, never touches ignored or protected files, and saves the state it replaced first so a restore can be undone.
+- background jobs: `job_start`, `job_status`, `job_tail`, `job_wait(id, timeout, pattern)`, `job_kill`. output streams into an `out#N` entry while the command runs (stderr merged in order), `job_wait` returns when the job exits, a line matches the regex, or the timeout passes. at most 5 running jobs, all are killed when the chat ends. supported by the local and docker backends, wasi and vm answer that they cannot.
+- `web_fetch(url)`: public http(s) pages as text. the dns answer is judged, not the name: loopback, private, link-local, CGNAT and reserved ranges (including `::ffff:` forms) are refused, every redirect hop is checked again, at most 5 redirects, 1 MB, 15 s, text content types only. the result is marked as untrusted data and long pages go to an `out#N` ref. `--web auto` enables it in `direct` mode and in `strict` only when the configured sandbox network is not `none`, because the request leaves from the host and would step around a closed sandbox network. known gap: a dns answer can change between the check and the connection (rebinding).
+- `--mode strict` (default) runs commands in the configured sandbox backend. without any isolation the command fails with exit 2 and a hint to use `--mode direct`. `direct` runs commands locally in the project folder, without isolation.
+- with a message: one turn. without it: an interactive prompt, `/exit` or end of input leaves. under `--json` use a message, stdout carries one object.
+- **ok:** `{"ok": true, "replies": ["..."], "prompt_tokens": 14, "completion_tokens": 6}`
+- **failure:** `{"ok": false, "error": "..."}`, exit 1 for the step limit or a model that keeps breaking the tool format, exit 2 for a missing config or sandbox.
+- not yet: no timeline events (`record_event`), no `--resume`. what the model sees of a chat lives only for the run, the saved copy is for search and reading.
+
+---
+
+## chats list / search / show / rm
+
+`harness chats list|search QUERY [--limit N] [--json]`, `harness chats show ID [--lines 1-120] [--json]`, `harness chats rm ID [--json]` (all take `--root R`, `--config`, `--db`).
+
+- **list ok:** `{"ok": true, "chats": [{"id": "chat:1a2b3c4d", "started": "2026-10-31 11:33:02", "last": "...", "messages": 9, "title": "first user message, 80 chars"}]}`, newest first, times in UTC.
+- **search ok:** `{"ok": true, "hits": [{"chat": "chat:...", "when": "...", "role": "user", "tool": "", "snippet": "... [matched] words", "line": 5}]}`, at most two hits per chat.
+- **show ok:** `{"ok": true, "chat": "chat:...", "total_lines": 31, "from": 1, "lines": ["[user] ..."]}`.
+- **rm ok:** `{"ok": true, "removed": "chat:...", "messages": 9}`.
+- **errors:** bad id (`chat:` plus 4 to 16 hex characters), unknown chat, bad `--lines`: `{"ok": false, "error": "..."}`, exit 2.
+
+---
+
+## skill list / check / show / on / off
+
+`harness skill list|check [--json]`, `harness skill show|on|off NAME [--json]` (all take `--root R`).
+
+- **list ok:** `{"ok": true, "skills": [{"name": "pdf-tools", "status": "on|off|invalid|shadowed", "source": "user|project", "auto": true, "description": "...", "path": "...", "error": "", "listing_tokens": 31, "body_tokens": 240}]}`. token numbers are estimates (characters / 4).
+- **check:** same payload plus `"invalid": N`, exit 1 when N > 0.
+- **show:** `{"ok": true, "skill": {...}, "text": "..."}`, `text` is what the model gets from `skill_load` (the description for a switched off skill).
+- **on / off:** state is kept in `$HARNESS_HOME/skills-state.json`. unknown name: `{"ok": false, "error": "unknown skill ..."}`, exit 2.
+
+---
+
+## mcp check
+
+`harness mcp check [--json]`
+
+- reads only `$HARNESS_HOME/mcp.json`, no config and no db needed. starts every enabled server once, lists its tools, closes it.
+- **ok:** `{"ok": true, "servers": [{"name": "rea", "enabled": true, "state": "ok|down|off", "tools": 207, "error": ""}], "warnings": []}`
+- exit 1 when any server is `down` (the json is still printed), 0 otherwise, including no file at all.
+
+---
+
+## memory list / add / edit / on / off / rm
+
+`harness memory list [--scope all|global|project] [--all] --json`, `harness memory add --scope S --text T --json`, `harness memory edit ID --text T`, `harness memory on|off|rm ID` (all take `--root R`). ids are `g<N>` for global and `p<N>` for project and are not reused.
+
+- **list ok:** `{"ok": true, "entries": [{"id": "g1", "scope": "global", "text": "...", "source": "user_said", "quote": "...", "message_id": 1, "created_at": 1.7e9, "enabled": true}]}`. `--all` includes switched off entries.
+- `source` is `user_said` or `inferred`. an entry added or edited here counts as `user_said` with an empty quote, because the person typed it.
+- **errors:** unknown id, bad id prefix, empty or over 500 characters text, or text that looks like a key: `{"ok": false, "error": "..."}`, exit 2.
+- the existing `harness memory search` (dialog index) is unchanged.
 
 ---
 

@@ -50,6 +50,9 @@ class OllamaAdapter:
             return []
 
     def chat(self, request: ChatRequest, timeout_s: float = 120.0) -> ChatResponse:
+        # older builds drop `tools` without a word, the model would then work blind: refuse, the caller uses text mode
+        if request.tools or any(m.role == "tool" or m.tool_calls for m in request.messages):
+            raise ProviderError(self.name, "native tool calling is not supported by this adapter, use text tools", 400)
         # reuse openai chat shape, most ollama builds understand it
         payload = {
             "model": request.model,

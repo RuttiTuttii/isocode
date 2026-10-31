@@ -1,0 +1,326 @@
+"""chat loop: the model asks for tools in text, the core runs them and feeds the results back."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from harness.mcp.types import ToolResult
+from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError
+from harness.skills import SkillManager
+from harness.stream import clip_lines, redact
+from harness.tools import compact as cmp
+from harness.tools.chats import ChatStore
+from harness.tools.context import DEFAULT_WINDOW, ContextReport, build_report, keep_recent_for, reserve_for
+from harness.tools.memory import memory_block
+from harness.tools.protocol import ToolCall, ToolFormatError, format_result, parse_tool_calls
+from harness.tools.registry import Registry
+
+MAX_STEPS = 20
+MAX_FORMAT_ERRORS = 3
+# one result in the history, bigger ones are cut, the full text stays in the output store
+MAX_RESULT_CHARS = 30_000
+
+_RULES = """- read a file before you edit or overwrite it. edit_file takes one exact unique piece of text.
+- run returns only a short stub. use read_output(ref, lines|tail|grep) when you need details.
+- to show the person output or code, call show_user with a reference (out#N or a file path and lines). never retype it.
+- ask_user for choices only you cannot make. remember only lasting facts, and pass quote only with their exact words.
+"""
+
+# text mode: the model asks for tools in fenced blocks, works with any model
+SYSTEM_PROMPT = (
+    """you work inside a project folder and can use tools.
+- to use a tool, answer with a fenced block and nothing else of value after it:
+```tool
+{"tool": "read_file", "args": {"path": "src/a.py"}}
+```
+- several blocks in one answer run in order. you get the results in the next message.
+"""
+    + _RULES
+    + "- when the task is done, answer in plain text without a tool block.\n"
+)
+
+# native mode: tools come as schemas in the request, the prompt only keeps the working rules
+NATIVE_PROMPT = (
+    "you work inside a project folder and can use tools.\n" + _RULES + "- when the task is done, answer in plain text without calling a tool.\n"
+)
+
+
+class ChatLoopError(RuntimeError):
+    # the loop gave up, the message says why and how far it got
+    pass
+
+
+@dataclass
+class ChatLoop:
+    gateway: Any
+    provider: str
+    model: str
+    registry: Registry
+    # empty picks the prompt that fits the mode
+    system_prompt: str = ""
+    # native: tools travel as schemas and calls come back structured; text: fenced blocks, any model
+    native: bool = False
+    max_steps: int = MAX_STEPS
+    max_tokens: int = 4096
+    # optional (event_type, payload) hook, same shapes as Hub.observer so the ui timeline reuses its blocks
+    observer: Callable[[str, dict[str, Any]], None] | None = None
+    history: list[ChatMessage] = field(default_factory=list)
+    # only what the person typed, tool results and format errors are also user-role messages but not theirs
+    typed: list[str] = field(default_factory=list)
+    # skills whose one-line listing rides in the system prompt, the full text comes through skill_load
+    skills: SkillManager | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    # tokens the model can read at once; compaction starts before the window minus a reserve is reached
+    window: int = DEFAULT_WINDOW
+    auto_compact: bool = True
+    # (provider, model) that writes summaries, None until the person chose or the session fell back to the chat model
+    compact_target: tuple[str, str] | None = None
+    # asked once, before the first compaction: returns the choice or None for "same as the chat"
+    choose_compact_target: Callable[[], tuple[str, str] | None] | None = None
+    save_compact_target: Callable[[str, str], None] | None = None
+    # lets the meter count the mcp schemas that are known but not in the context
+    mcp: Any = None
+    # every billed call, chat and compaction alike: a compaction is paid for even though no transcript shows it
+    usage_log: list[dict[str, Any]] = field(default_factory=list)
+    measured: int = 0
+    compactions: int = 0
+    # every message of this chat is also written to the project database, so later chats can search it
+    chats: ChatStore | None = None
+    session: str = ""
+    history_failed: bool = False
+
+    def _notify(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self.observer is None:
+            return
+        try:
+            self.observer(event_type, payload)
+        except Exception:
+            # a broken listener must never stop the agent
+            pass
+
+    def __post_init__(self) -> None:
+        # tools reach the timeline and the person's words through the loop that owns them
+        ctx = self.registry.ctx
+        if ctx.emit is None:
+            ctx.emit = self._notify
+        ctx.user_texts = lambda: list(self.typed)
+
+    def _parts(self) -> dict[str, str]:
+        prompt = self.system_prompt or (NATIVE_PROMPT if self.native else SYSTEM_PROMPT)
+        # in native mode the schemas already describe the tools, listing them again would only cost tokens
+        return {
+            "prompt": prompt,
+            "listing": "" if self.native else self.registry.prompt(),
+            "skills": self.skills.block() if self.skills else "",
+            "memory": memory_block(self.registry.ctx.memory),
+        }
+
+    def _messages(self) -> list[ChatMessage]:
+        parts = self._parts()
+        system = "\n".join(p for p in (parts["prompt"], parts["listing"], parts["skills"], parts["memory"]) if p)
+        return [ChatMessage(role="system", content=system), *self.history]
+
+    def context_report(self) -> ContextReport:
+        parts = self._parts()
+        if self.native:
+            tools = {s.name: json.dumps(s.model_dump(), ensure_ascii=False) for s in self.registry.specs()}
+        else:
+            lines = parts["listing"].splitlines()[1:]
+            tools = {m.group(1): line for line in lines if (m := re.match(r"^- (\w+)\(", line))}
+        deferred = sum(len(json.dumps(tool, ensure_ascii=False)) // 4 for tool in self.mcp.cached_tools()) if self.mcp else 0
+        totals: dict[str, dict[str, int]] = {}
+        for row in self.usage_log:
+            slot = totals.setdefault(row["kind"], {"input": 0, "output": 0, "calls": 0})
+            slot["input"] += row["input"]
+            slot["output"] += row["output"]
+            slot["calls"] += 1
+        stores = self.registry.ctx.memory.values()
+        return build_report(
+            window=self.window, system_prompt=parts["prompt"], tools=tools,
+            mcp_tool_names={"tool_search", "mcp_call", "mcp_servers"} & set(tools),
+            skills_block=parts["skills"], skills_count=sum(1 for s in (self.skills.skills if self.skills else []) if s.status == "on" and s.auto),
+            memory_block=parts["memory"], memory_count=sum(len(s.list()) for s in stores), messages=self.history,
+            measured=self.measured, deferred_mcp=deferred, usage=totals,
+        )
+
+    def _log(self, role: str, content: str, tool_name: str | None = None) -> None:
+        # the saved copy is a convenience: a full disk or a locked database must never stop the work
+        if self.chats is None or not self.session:
+            return
+        try:
+            self.chats.record(self.session, role, content, tool_name)
+        except Exception as exc:
+            if not self.history_failed:
+                self.history_failed = True
+                self._notify("history_failed", {"error": f"{type(exc).__name__}: {exc}"})
+
+    def _record_usage(self, resp: ChatResponse, kind: str) -> None:
+        self.prompt_tokens += resp.prompt_tokens
+        self.completion_tokens += resp.completion_tokens
+        self.usage_log.append({"kind": kind, "model": resp.model, "input": resp.prompt_tokens, "output": resp.completion_tokens})
+        if kind == "chat":
+            self.measured = resp.prompt_tokens
+        self._notify("usage", {"input": resp.prompt_tokens, "output": resp.completion_tokens, "model": resp.model,
+                               "kind": kind, "window": self.window, "used": self.measured})
+
+    @staticmethod
+    def _is_overflow(exc: ProviderError) -> bool:
+        return exc.status in (400, 413) and bool(re.search(r"context|too many tokens|maximum.*length|token limit|too long", str(exc), re.I))
+
+    def _chat(self) -> ChatResponse:
+        request = ChatRequest(
+            messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
+            tools=self.registry.specs() if self.native else [],
+        )
+        try:
+            return self.gateway.chat(self.provider, request)
+        except ProviderError as exc:
+            if not (self.auto_compact and self._is_overflow(exc)):
+                raise
+            overflow = exc
+        # the provider said the context is too long: one compaction, one retry, then the error stands
+        try:
+            # our estimate said it fits and the provider disagrees, so the estimate is off: keep only a quarter
+            self.compact(auto=True, keep_tokens=max(200, self.context_report().used // 4))
+        except ChatLoopError:
+            # nothing could be compacted, the provider's own error is the honest one
+            raise overflow from None
+        return self.gateway.chat(
+            self.provider,
+            ChatRequest(messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
+                        tools=self.registry.specs() if self.native else []),
+        )
+
+    def _target(self) -> tuple[str, str]:
+        if self.compact_target is None:
+            choice = self.choose_compact_target() if self.choose_compact_target else None
+            self.compact_target = choice or (self.provider, self.model)
+            if choice and self.save_compact_target:
+                self.save_compact_target(*choice)
+        return self.compact_target
+
+    def compact(self, instructions: str = "", auto: bool = False, keep_tokens: int | None = None) -> str:
+        # older messages become one summary, the recent tail stays as it was; the call is billed and logged
+        cut = cmp.choose_cut(self.history, keep_recent_for(self.window) if keep_tokens is None else keep_tokens)
+        if cut == 0:
+            raise ChatLoopError("nothing to compact: the recent messages already fit")
+        provider, model = self._target()
+        before = self.context_report().used
+        old, previous, rest = self.history[:cut], "", self.history[:cut]
+        if old and cmp.is_summary(old[0]):
+            previous, request = cmp.split_summary(old[0])
+            rest = ([ChatMessage(role="user", content=request, typed=True)] if request else []) + old[1:]
+        prev_read, prev_modified = cmp.previous_files(previous)
+        previous = re.sub(r"^files (read|modified): .*$", "", previous, flags=re.MULTILINE).strip()
+        read, modified = cmp.file_ops(rest)
+        request = ChatRequest(
+            messages=[ChatMessage(role="system", content=cmp.SUMMARY_SYSTEM),
+                      ChatMessage(role="user", content=cmp.summarizer_input(rest, previous, instructions))],
+            model=model, max_tokens=2048,
+        )
+        try:
+            resp = self.gateway.chat(provider, request, timeout_s=180.0)
+        except ProviderError as exc:
+            raise ChatLoopError(f"compaction failed: {exc}") from exc
+        self._record_usage(resp, "compaction")
+        if not resp.text.strip():
+            raise ChatLoopError("compaction failed: the summary model returned nothing")
+        merged_read = prev_read + [p for p in read if p not in prev_read]
+        merged_modified = prev_modified + [p for p in modified if p not in prev_modified]
+        self.history = cmp.apply_summary(self.history, cut, cmp.render_summary(resp.text, merged_read, merged_modified))
+        self.compactions += 1
+        after = self.context_report().used
+        self._notify("compaction", {"auto": auto, "before": before, "after": after, "model": f"{provider}/{model}",
+                                    "summarized": cut, "count": self.compactions})
+        return f"compacted: ~{before} -> ~{after} tokens, {cut} messages summarized by {provider}/{model}"
+
+    def _maybe_compact(self) -> None:
+        if not self.auto_compact or self.context_report().used < self.window - reserve_for(self.window):
+            return
+        try:
+            self.compact(auto=True)
+        except ChatLoopError as exc:
+            # a failed or pointless compaction must not stop the work: the provider's own overflow error is the backstop
+            self._notify("compaction_failed", {"error": str(exc)})
+
+    def send(self, text: str, expanded: str | None = None) -> str:
+        # one user turn: loops until the model answers without a tool call. `text` is what the person typed,
+        # `expanded` is what the model gets (a skill, a command or attached files): quotes are checked against
+        # the typed text only, otherwise the content of an attached file could pass as the person's words
+        self.typed.append(text)
+        self.history.append(ChatMessage(role="user", content=expanded if expanded is not None else text, typed=True))
+        self._log("user", text)
+        format_errors = 0
+        for _ in range(self.max_steps):
+            self._maybe_compact()
+            resp = self._chat()
+            self._record_usage(resp, "chat")
+            if self.native:
+                self.history.append(ChatMessage(role="assistant", content=resp.text, tool_calls=resp.tool_calls))
+                if resp.text:
+                    self._log("assistant", resp.text)
+                if not resp.tool_calls:
+                    return resp.text
+                # every call gets exactly one answer by id, a provider rejects a history with a dangling call
+                for call in resp.tool_calls:
+                    self._log("tool", f"call {json.dumps(call.args, ensure_ascii=False, default=str)}", call.name)
+                    body = self._run(ToolCall(call.name, call.args), bad_args=call.error)
+                    self._log("tool", body, call.name)
+                    self.history.append(ChatMessage(role="tool", content=body, tool_call_id=call.id))
+                continue
+            self.history.append(ChatMessage(role="assistant", content=resp.text))
+            self._log("assistant", resp.text)
+            try:
+                calls = parse_tool_calls(resp.text)
+            except ToolFormatError as exc:
+                format_errors += 1
+                if format_errors >= MAX_FORMAT_ERRORS:
+                    raise ChatLoopError(f"model kept breaking the tool format: {exc}") from exc
+                self.history.append(ChatMessage(role="user", content=f"[format error] {exc}. fix the block and try again."))
+                continue
+            format_errors = 0
+            if not calls:
+                return resp.text
+            results = []
+            for call in calls:
+                results.append(self._run(call))
+                self._log("tool", results[-1], call.name)
+            self.history.append(ChatMessage(role="user", content="\n\n".join(results)))
+        raise ChatLoopError(f"step limit reached ({self.max_steps}) without a final answer")
+
+    def _run(self, call: ToolCall, bad_args: str = "") -> str:
+        # observed wrapper around one tool call, the registry itself never raises
+        call_id = uuid.uuid4().hex[:8]
+        args_text = redact(json.dumps(call.args, default=str, ensure_ascii=False))[:200]
+        self._notify("tool_call_started", {"call_id": call_id, "server": "builtin", "tool": call.name, "args": args_text})
+        started = time.monotonic()
+        if bad_args:
+            # the model sent arguments that are not a json object, tell it instead of running with empty ones
+            result = ToolResult(tool=call.name, ok=False, error=f"bad arguments: {bad_args}")
+        else:
+            result = self.registry.call(call)
+        body = result.result if result.ok else result.error
+        text = body if isinstance(body, str) else json.dumps(body, default=str, ensure_ascii=False)
+        self._notify(
+            "tool_call_finished",
+            {
+                "call_id": call_id,
+                "server": "builtin",
+                "tool": call.name,
+                "ok": result.ok,
+                "fallback": False,
+                "error": redact(result.error)[:200],
+                "result": clip_lines(text, max_lines=8, max_chars=160),
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            },
+        )
+        if len(text) > MAX_RESULT_CHARS:
+            text = text[:MAX_RESULT_CHARS] + f"\n[cut at {MAX_RESULT_CHARS} chars, ask for a narrower slice]"
+        return format_result(call.name, result.ok, text)

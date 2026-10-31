@@ -10,10 +10,30 @@ from pydantic import BaseModel, Field
 Role = Literal["system", "user", "assistant", "tool"]
 
 
+class ToolCallRequest(BaseModel):
+    # one native tool call, protocol-neutral so a fallback to another provider can replay the history
+    id: str
+    name: str
+    args: dict = Field(default_factory=dict)
+    # set when the model sent arguments that are not a json object, the loop reports it back
+    error: str = ""
+
+
+class ToolSpec(BaseModel):
+    # neutral tool description, adapters wrap it as openai function or anthropic input_schema
+    name: str
+    description: str
+    parameters: dict
+
+
 class ChatMessage(BaseModel):
-    # one message in a chat, no fancy unions for now
+    # one message in a chat; assistant messages may carry tool calls, role "tool" answers one by id
     role: Role
     content: str
+    tool_calls: list[ToolCallRequest] = Field(default_factory=list)
+    tool_call_id: str = ""
+    # the person typed this one: compaction cuts only at such messages or at assistant messages, never inside a tool exchange
+    typed: bool = False
 
 
 class ChatRequest(BaseModel):
@@ -22,11 +42,14 @@ class ChatRequest(BaseModel):
     model: str = "default"
     max_tokens: int = Field(default=1024, gt=0, le=200000)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    # empty means plain chat, adapters that cannot do native tools must refuse instead of ignoring them
+    tools: list[ToolSpec] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):
     # what adapters return, core only trusts this shape
     text: str
+    tool_calls: list[ToolCallRequest] = Field(default_factory=list)
     model: str
     prompt_tokens: int = 0
     completion_tokens: int = 0

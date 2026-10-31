@@ -35,6 +35,7 @@ from harness.sandbox.install import InstallError, install_image
 from harness.sandbox.probe import probe_machine
 from harness.sandbox.runner import build_runner, detect_runtime, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
+from harness.tools.cli import register_chat_command, register_mcp_commands, register_memory_commands, register_skill_commands, register_chats_commands
 
 
 def _find_example_config() -> Path | None:
@@ -166,6 +167,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     tell(args, f"vm: best accelerator {vm.best} ({vm.speed})")
     for hint in vm.hints:
         tell(args, f"vm hint: {hint}")
+    # mcp servers are reported but never fail doctor: an optional sidecar must not block the first task
+    from harness.mcp.servers import probe_servers
+
+    mcp_rows, mcp_warnings = probe_servers()
+    for warning in mcp_warnings:
+        tell(args, f"mcp warning: {warning}")
+    if not mcp_rows:
+        tell(args, "mcp: no servers configured")
+    for row in mcp_rows:
+        detail = f", {row['tools']} tools" if row["tools"] is not None else ""
+        tell(args, f"mcp {row['name']}: {row['state']}{detail}{' - ' + row['error'] if row['error'] else ''}")
     ok = not failed and active is not None
     if is_json(args):
         emit(
@@ -177,6 +189,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "runtime": runtime,
                 "sandbox": {"active": active, "docker": runtime, "wasi": wasi},
                 "vm": probe_machine().model_dump(),
+                "mcp": mcp_rows,
             }
         )
     return 0 if ok else 1
@@ -1944,7 +1957,7 @@ def build_parser() -> argparse.ArgumentParser:
     events_p.add_argument("--limit", type=int, default=100, help="maximum events")
     events_p.set_defaults(func=_cmd_events)
 
-    memory_p = sub.add_parser("memory", help="dialog index")
+    memory_p = sub.add_parser("memory", help="dialog index and saved memory")
     memory_sub = memory_p.add_subparsers(dest="memory_cmd", required=True)
     search_p = memory_sub.add_parser("search", help="full-text search over past dialog turns", parents=[jp])
     search_p.add_argument("query")
@@ -1954,6 +1967,7 @@ def build_parser() -> argparse.ArgumentParser:
     search_p.add_argument("--config", default=None, help="config path override")
     search_p.add_argument("--db", default=None, help="db path override")
     search_p.set_defaults(func=_cmd_memory_search)
+    register_memory_commands(memory_sub, jp)
 
     pre_p = sub.add_parser("preflight", help="check this machine before the first task", parents=[jp])
     pre_p.add_argument("--root", default=".", help="project root")
@@ -2303,6 +2317,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_pr_commands(sub, jp)
     register_review_commands(sub, jp)
+    register_chat_command(sub, jp)
+    register_mcp_commands(sub, jp)
+    register_skill_commands(sub, jp)
+    register_chats_commands(sub, jp)
     return parser
 
 

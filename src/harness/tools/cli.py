@@ -1,0 +1,570 @@
+"""harness chat: talk to a model that can read, edit and run things in the project folder."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+from harness.config import HarnessConfig, default_config_path, load_config, resolve_model
+from harness.jsonout import emit_ok, fail, is_json, tell
+from harness.mcp.servers import McpManager, load_specs
+from harness.providers.gateway import build_gateway
+from harness.skills import SkillManager
+from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
+from harness.tools.chats import ChatStore, normalize, register_chats
+from harness.tools.context import DEFAULT_WINDOW
+from harness.tools.fs import register_fs
+from harness.tools.git import register_git
+from harness.tools.inputs import InputError, expand_input, load_commands
+from harness.tools.interact import register_interact
+from harness.tools.jobs import register_jobs
+from harness.tools.loop import MAX_STEPS, ChatLoop, ChatLoopError
+from harness.tools.mcp_tools import register_mcp
+from harness.tools.memory import SCOPES, MemoryStore
+from harness.tools.registry import Registry, ToolContext
+from harness.tools.shell import register_shell
+from harness.tools.skill_tools import register_skills
+from harness.tools.store import OutputStore
+from harness.tools.web import register_web
+
+MODES = ("strict", "direct")
+
+
+def memory_stores(root: Path) -> dict[str, MemoryStore]:
+    # global memory follows the person across projects, project memory stays inside the folder
+    from harness.projects import user_root
+
+    return {
+        "global": MemoryStore(user_root() / "memory" / "global.json", "global"),
+        "project": MemoryStore(root / ".harness" / "memory" / "project.json", "project"),
+    }
+
+
+def skill_manager(root: Path) -> SkillManager:
+    # user skills follow the person, project skills live in the ignored .harness folder, never in tracked files
+    from harness.projects import user_root
+
+    home = user_root()
+    return SkillManager(home / "skills", root / ".harness" / "skills", home / "skills-state.json")
+
+
+def command_dirs(root: Path) -> list[Path]:
+    from harness.projects import user_root
+
+    return [user_root() / "commands", root / ".harness" / "commands"]
+
+
+def _ask_terminal(questions: list[dict[str, Any]]) -> dict[str, str] | None:
+    # plain numbered prompt, enter on an empty line skips; end of input skips everything
+    answers: dict[str, str] = {}
+    try:
+        for q in questions:
+            print(f"? {q['prompt']}")
+            options = q.get("options", [])
+            for i, opt in enumerate(options, 1):
+                print(f"  {i}. {opt['label']}")
+            hint = "number or your own text" if options and q.get("allow_other", True) else "number" if options else "text"
+            raw = input(f"  ({hint}) > ").strip()
+            if not raw:
+                continue
+            chosen = options[int(raw) - 1]["value"] if raw.isdigit() and 1 <= int(raw) <= len(options) else raw
+            answers[q["id"]] = chosen
+    except EOFError:
+        return None
+    return answers or None
+
+
+def resolve_window(requested: int, config: HarnessConfig, provider: str) -> int:
+    # --context-window wins, then the provider's own setting, then the default guess
+    if requested > 0:
+        return requested
+    configured = next((p.context_window for p in config.providers if p.name == provider), 0)
+    return configured or DEFAULT_WINDOW
+
+
+def _compact_state_path() -> Path:
+    from harness.projects import user_root
+
+    return user_root() / "compact.json"
+
+
+def load_compact_target() -> tuple[str, str] | None:
+    # the model that writes summaries is chosen once and remembered across sessions
+    try:
+        data = json.loads(_compact_state_path().read_text(encoding="utf-8"))
+        return (str(data["provider"]), str(data["model"]))
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def save_compact_target(provider: str, model: str) -> None:
+    path = _compact_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"provider": provider, "model": model}, indent=1), encoding="utf-8")
+
+
+def make_compact_chooser(gateway: Any, provider: str, model: str):
+    # the first compaction stops and asks which model writes the summary: a cheap one is enough for that job
+    def choose() -> tuple[str, str] | None:
+        try:
+            others = [m for m in gateway.available_models(provider) if m != model][:7]
+        except Exception:
+            others = []
+        options = [model, *others]
+        width = max(40, min(shutil.get_terminal_size((80, 24)).columns, 100))
+        bar = "+" + "-" * (width - 2) + "+"
+
+        def line(text: str) -> str:
+            return "| " + text[: width - 4].ljust(width - 4) + " |"
+
+        print("\n".join([
+            bar, line("Context compaction"), line(""),
+            line("The conversation is long, older messages will become a short summary."),
+            line("Choose the model that writes it. A cheaper model is fine for this."),
+            line("The choice is saved, change it later with /compact-model."), line(""),
+            *[line(f"{i}. {m}" + ("   (same as the chat, default)" if i == 1 else "")) for i, m in enumerate(options, 1)],
+            bar,
+        ]))
+        try:
+            raw = input(f"model [1-{len(options)}, enter = 1] > ").strip()
+        except EOFError:
+            return None
+        picked = options[int(raw) - 1] if raw.isdigit() and 1 <= int(raw) <= len(options) else options[0]
+        return (provider, picked)
+
+    return choose
+
+
+def _observer(args: argparse.Namespace):
+    # snippets and the todo list reach the terminal, under --json they go to stderr so stdout stays one object
+    def on_event(kind: str, payload: dict[str, Any]) -> None:
+        if kind == "tool_call_started":
+            tell(args, f"> {payload['tool']} {payload['args']}")
+        elif kind == "tool_call_finished" and not payload["ok"]:
+            tell(args, f"  failed: {payload['error']}")
+        elif kind == "snippet":
+            nums = payload["numbers"]
+            tell(args, f"--- {payload['title']} [{payload['kind']}] {payload['source']}:{nums[0]}-{nums[-1]}")
+            for line in payload["lines"]:
+                tell(args, line)
+        elif kind == "compaction":
+            tell(args, f"[{'auto ' if payload['auto'] else ''}compacted: ~{payload['before']} -> ~{payload['after']} tokens, {payload['model']}]")
+        elif kind == "history_failed":
+            tell(args, f"[the chat is not being saved: {payload['error']}]")
+        elif kind == "compaction_failed":
+            tell(args, f"[compaction failed: {payload['error']}]")
+        elif kind == "todo":
+            tell(args, "todo: " + "; ".join(f"[{i['status']}] {i['content']}" for i in payload["items"]))
+
+    return on_event
+
+
+def _make_runner(args: argparse.Namespace, config: HarnessConfig, root: Path):
+    # strict runs commands in the configured sandbox, direct runs them locally in the project folder
+    if args.mode == "direct":
+        return LocalSandbox(root)
+    backend = args.backend or config.sandbox.backend
+    return build_runner(resolve_backend(backend), root, image=config.sandbox.image, network=config.sandbox.network)
+
+
+def resolve_native(choice: str, config: HarnessConfig, provider: str) -> bool:
+    # auto: native where the wire format supports it (openai, anthropic), text blocks everywhere else
+    if choice != "auto":
+        return choice == "native"
+    protocol = next((p.protocol_type for p in config.providers if p.name == provider), "")
+    return protocol in ("openai", "anthropic")
+
+
+def web_enabled(choice: str, mode: str, config: HarnessConfig) -> bool:
+    # web_fetch runs on the host, so it would step around a sandbox that has the network switched off
+    if choice != "auto":
+        return choice == "on"
+    return mode == "direct" or config.sandbox.network != "none"
+
+
+def cmd_chat(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    if not config_path.is_file():
+        return fail(args, f"no config at {config_path}, run `harness init` first", 2)
+    config = load_config(config_path)
+    active = config.active_providers()
+    if not active:
+        return fail(args, "no active providers, add one with `harness provider set`", 1)
+    provider = args.provider or active[0].name
+    try:
+        runner = _make_runner(args, config, root)
+        runner.start()
+    except RuntimeError as exc:
+        return fail(args, f"{exc}; or pass --mode direct to run commands without isolation", 2)
+    interactive = sys.stdin.isatty() and not is_json(args)
+    registry = Registry(ToolContext(
+        root=root, store=OutputStore(root / ".harness" / "outputs"), runner=runner,
+        memory=memory_stores(root), ask=_ask_terminal if interactive else None,
+    ))
+    register_fs(registry)
+    register_shell(registry)
+    register_git(registry)
+    jobs = register_jobs(registry)
+    if web_enabled(args.web, args.mode, config):
+        register_web(registry)
+    register_interact(registry)
+    # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
+    specs, mcp_warnings = load_specs()
+    for warning in mcp_warnings:
+        tell(args, f"mcp warning: {warning}")
+    manager = McpManager(specs)
+    if specs:
+        register_mcp(registry, manager)
+    # the chat is also saved in the project database so later chats can search it, --history off skips that
+    chats = ChatStore(root / config.database.path) if args.history == "on" else None
+    session = chats.new_session() if chats else ""
+    if chats and chats.sessions(1):
+        register_chats(registry, chats, session)
+    if session:
+        tell(args, f"[{session}]")
+    skills = skill_manager(root)
+    if any(s.status == "on" for s in skills.skills):
+        register_skills(registry, skills)
+    commands = load_commands(command_dirs(root))
+    loop = ChatLoop(
+        gateway=build_gateway(config, root), provider=provider,
+        model=resolve_model(config, provider, args.model), registry=registry, max_steps=int(args.max_steps),
+        observer=_observer(args), native=resolve_native(args.tools, config, provider), skills=skills,
+        window=resolve_window(args.context_window, config, provider), auto_compact=args.auto_compact == "on",
+        mcp=manager, compact_target=load_compact_target(), save_compact_target=save_compact_target,
+        chats=chats, session=session,
+    )
+    if interactive:
+        loop.choose_compact_target = make_compact_chooser(loop.gateway, provider, loop.model)
+    if args.mode == "direct":
+        tell(args, "mode direct: commands run on this machine without isolation")
+    replies: list[str] = []
+
+    def turn(text: str) -> None:
+        # /skill:name, /command and @file become the text the model gets, the typed text stays what was typed
+        expanded, notes = expand_input(text, registry.ctx, skills, commands)
+        for note in notes:
+            tell(args, f"[{note}]")
+        replies.append(loop.send(text, expanded if expanded != text else None))
+        tell(args, replies[-1])
+
+    try:
+        if args.message:
+            turn(args.message)
+        else:
+            # repl: an empty line is skipped, /exit or end of input leaves
+            while True:
+                try:
+                    text = input("> ").strip()
+                except EOFError:
+                    break
+                if text == "/exit":
+                    break
+                if text == "/skills":
+                    _print_skills(args, skills)
+                    continue
+                if text == "/context":
+                    tell(args, loop.context_report().render())
+                    continue
+                if text == "/compact-model":
+                    loop.compact_target = None
+                    loop.choose_compact_target = make_compact_chooser(loop.gateway, provider, loop.model)
+                    tell(args, "compaction model: {}/{}".format(*loop._target()))
+                    continue
+                if text == "/compact" or text.startswith("/compact "):
+                    try:
+                        tell(args, loop.compact(text[len("/compact"):].strip()))
+                    except ChatLoopError as exc:
+                        tell(args, str(exc))
+                    continue
+                if text:
+                    try:
+                        turn(text)
+                    except InputError as exc:
+                        tell(args, str(exc))
+    except InputError as exc:
+        return fail(args, str(exc), 2)
+    except ChatLoopError as exc:
+        return fail(args, str(exc), 1)
+    finally:
+        jobs.close()
+        manager.close()
+        try:
+            runner.stop()
+        except Exception:
+            pass
+    if is_json(args):
+        emit_ok({"replies": replies, "prompt_tokens": loop.prompt_tokens, "completion_tokens": loop.completion_tokens,
+                 "context": loop.context_report().as_dict(), "chat": session})
+    return 0
+
+
+def register_chat_command(sub, json_parent=None) -> None:
+    parents = [json_parent] if json_parent is not None else []
+    chat_p = sub.add_parser("chat", help="chat with a model that can use file and shell tools", parents=parents)
+    chat_p.add_argument("message", nargs="?", default="", help="one message; without it an interactive prompt opens")
+    chat_p.add_argument("--root", default=".", help="project root, the jail for all file tools")
+    chat_p.add_argument("--config", default=None)
+    chat_p.add_argument("--provider", default="")
+    chat_p.add_argument("--model", default="default")
+    chat_p.add_argument("--mode", choices=MODES, default="strict", help="strict: sandboxed commands, direct: local")
+    chat_p.add_argument("--backend", default="", help="sandbox backend override for strict mode")
+    chat_p.add_argument("--tools", choices=("auto", "native", "text"), default="auto",
+                        help="auto: native tool calls for openai and anthropic providers, text blocks otherwise")
+    chat_p.add_argument("--web", choices=("auto", "on", "off"), default="auto",
+                        help="web_fetch: auto is on in direct mode and where the sandbox network is not none")
+    chat_p.add_argument("--context-window", default=0, type=int, help="tokens the model reads at once, default from the provider config")
+    chat_p.add_argument("--auto-compact", choices=("on", "off"), default="on")
+    chat_p.add_argument("--history", choices=("on", "off"), default="on", help="save this chat in the project database for chat_search")
+    chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)
+    chat_p.set_defaults(func=cmd_chat)
+
+
+def _store_for(args: argparse.Namespace, entry_id: str) -> MemoryStore:
+    # the id prefix names the scope: g1 is global, p3 is project
+    scope = {"g": "global", "p": "project"}.get(entry_id[:1])
+    if scope is None:
+        raise KeyError(f"bad memory id: {entry_id}, expected g<N> or p<N>")
+    return memory_stores(Path(args.root).resolve())[scope]
+
+
+def cmd_memory_list(args: argparse.Namespace) -> int:
+    stores = memory_stores(Path(args.root).resolve())
+    rows = [e for s in SCOPES if args.scope in ("all", s) for e in stores[s].list(enabled_only=not args.all)]
+    if is_json(args):
+        emit_ok({"entries": [e.__dict__ for e in rows]})
+        return 0
+    for e in rows:
+        tag = "user" if e.source == "user_said" else "inferred"
+        tell(args, f"{e.id} [{e.scope}, {tag}{'' if e.enabled else ', off'}] {e.text}")
+        if e.quote:
+            tell(args, f"     you said: \"{e.quote}\"")
+    return 0
+
+
+def cmd_memory_add(args: argparse.Namespace) -> int:
+    # an entry typed by the person is their own words, no quote needed
+    store = memory_stores(Path(args.root).resolve())[args.scope]
+    try:
+        entry = store.add(args.text, "user_said")
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    if is_json(args):
+        emit_ok({"entry": entry.__dict__})
+    else:
+        tell(args, f"added {entry.id}")
+    return 0
+
+
+def cmd_memory_change(args: argparse.Namespace) -> int:
+    # edit, on, off and rm share one path: find the store by id prefix, apply, report
+    try:
+        store = _store_for(args, args.id)
+        if args.action == "rm":
+            store.delete(args.id)
+            entry = None
+        else:
+            entry = store.update(args.id, text=getattr(args, "text", None), enabled={"on": True, "off": False}.get(args.action))
+    except (KeyError, ValueError) as exc:
+        return fail(args, str(exc.args[0]), 2)
+    if is_json(args):
+        emit_ok({"entry": entry.__dict__ if entry else None, "removed": args.id if entry is None else ""})
+    else:
+        tell(args, f"{args.action} {args.id}: done")
+    return 0
+
+
+def register_memory_commands(memory_sub, json_parent=None) -> None:
+    # the person's side of memory: list it, add to it, fix it, switch entries off or delete them
+    parents = [json_parent] if json_parent is not None else []
+
+    def base(name: str, help_text: str) -> argparse.ArgumentParser:
+        p = memory_sub.add_parser(name, help=help_text, parents=parents)
+        p.add_argument("--root", default=".", help="project root, project memory lives there")
+        return p
+
+    list_p = base("list", "show saved memory with where each entry came from")
+    list_p.add_argument("--scope", choices=("all", *SCOPES), default="all")
+    list_p.add_argument("--all", action="store_true", help="include switched off entries")
+    list_p.set_defaults(func=cmd_memory_list)
+    add_p = base("add", "add an entry in your own words")
+    add_p.add_argument("--scope", choices=SCOPES, required=True)
+    add_p.add_argument("--text", required=True)
+    add_p.set_defaults(func=cmd_memory_add)
+    for action, help_text in (("edit", "change an entry text"), ("on", "switch an entry on"),
+                              ("off", "switch an entry off"), ("rm", "delete an entry")):
+        p = base(action, help_text)
+        p.add_argument("id", help="g<N> for global, p<N> for project")
+        if action == "edit":
+            p.add_argument("--text", required=True)
+        p.set_defaults(func=cmd_memory_change, action=action)
+
+
+def cmd_mcp_check(args: argparse.Namespace) -> int:
+    # needs no config and no db: only $HARNESS_HOME/mcp.json, so it works in any folder
+    from harness.mcp.servers import mcp_config_path, probe_servers
+
+    rows, warnings = probe_servers()
+    for warning in warnings:
+        tell(args, f"warning: {warning}")
+    if not rows:
+        tell(args, f"no mcp servers configured in {mcp_config_path()}")
+    for row in rows:
+        detail = f", {row['tools']} tools" if row["tools"] is not None else ""
+        tell(args, f"{row['name']}: {row['state']}{detail}{' - ' + row['error'] if row['error'] else ''}")
+    if is_json(args):
+        emit_ok({"servers": rows, "warnings": warnings})
+    # a server that is down is the whole point of asking, so here it does turn the exit code red
+    return 1 if any(r["state"] == "down" for r in rows) else 0
+
+
+def register_mcp_commands(sub, json_parent=None) -> None:
+    parents = [json_parent] if json_parent is not None else []
+    mcp_p = sub.add_parser("mcp", help="external mcp servers from $HARNESS_HOME/mcp.json")
+    mcp_sub = mcp_p.add_subparsers(dest="mcp_cmd", required=True)
+    check_p = mcp_sub.add_parser("check", help="start every enabled server once and list its tools", parents=parents)
+    check_p.set_defaults(func=cmd_mcp_check)
+
+
+def _skill_row(skill) -> dict[str, Any]:
+    return {"name": skill.name, "status": skill.status, "source": skill.source, "auto": skill.auto,
+            "description": skill.description, "path": str(skill.path), "error": skill.error,
+            "listing_tokens": skill.listing_tokens, "body_tokens": skill.body_tokens}
+
+
+def _print_skills(args: argparse.Namespace, manager: SkillManager) -> None:
+    if not manager.skills:
+        tell(args, f"no skills in {manager.user_dir} or {manager.project_dir}")
+    for s in manager.skills:
+        extra = f" - {s.error}" if s.error else ""
+        manual = "" if s.auto else ", manual only"
+        tell(args, f"{s.name} [{s.status}{manual}] {s.source}, ~{s.listing_tokens} tokens listed, ~{s.body_tokens} when loaded{extra}")
+
+
+def cmd_skill(args: argparse.Namespace) -> int:
+    manager = skill_manager(Path(args.root).resolve())
+    if args.skill_cmd == "list":
+        if is_json(args):
+            emit_ok({"skills": [_skill_row(s) for s in manager.skills]})
+        else:
+            _print_skills(args, manager)
+        return 0
+    if args.skill_cmd == "check":
+        bad = [s for s in manager.skills if s.status == "invalid"]
+        if is_json(args):
+            emit_ok({"skills": [_skill_row(s) for s in manager.skills], "invalid": len(bad)})
+        else:
+            _print_skills(args, manager)
+        return 1 if bad else 0
+    try:
+        if args.skill_cmd == "show":
+            skill = manager.get(args.name)
+            text = manager.load(args.name, by_person=True) if skill.status == "on" else skill.description
+            if is_json(args):
+                emit_ok({"skill": _skill_row(skill), "text": text})
+            else:
+                tell(args, text)
+        else:
+            manager.set_enabled(args.name, args.skill_cmd == "on")
+            if is_json(args):
+                emit_ok({"skill": _skill_row(manager.get(args.name))})
+            else:
+                tell(args, f"{args.skill_cmd} {args.name}: done")
+    except (KeyError, ValueError) as exc:
+        return fail(args, str(exc.args[0]), 2)
+    return 0
+
+
+def register_skill_commands(sub, json_parent=None) -> None:
+    parents = [json_parent] if json_parent is not None else []
+    skill_p = sub.add_parser("skill", help="skills: SKILL.md folders the model can load on demand")
+    skill_sub = skill_p.add_subparsers(dest="skill_cmd", required=True)
+    for name, help_text, needs_name in (("list", "skills with status and token cost", False),
+                                        ("check", "validate every skill, exit 1 if one is invalid", False),
+                                        ("show", "print one skill as the model gets it", True),
+                                        ("on", "switch a skill on", True), ("off", "switch a skill off", True)):
+        p = skill_sub.add_parser(name, help=help_text, parents=parents)
+        p.add_argument("--root", default=".", help="project root, project skills live in <root>/.harness/skills")
+        if needs_name:
+            p.add_argument("name")
+        p.set_defaults(func=cmd_skill)
+
+
+def _chat_store(args: argparse.Namespace) -> ChatStore:
+    root = Path(args.root).resolve()
+    config_path = Path(args.config) if args.config else default_config_path(args.root)
+    config = load_config(config_path) if config_path.is_file() else HarnessConfig()
+    return ChatStore(Path(args.db) if args.db else root / config.database.path)
+
+
+def cmd_chats(args: argparse.Namespace) -> int:
+    store = _chat_store(args)
+    try:
+        if args.chats_cmd == "list":
+            rows = store.sessions(args.limit)
+            if is_json(args):
+                emit_ok({"chats": rows})
+            for r in rows:
+                tell(args, f"{r['id']} {str(r['started'])[:16]} {r['messages']} messages  {r['title']}")
+            if not rows:
+                tell(args, "no saved chats in this project")
+        elif args.chats_cmd == "search":
+            hits = store.search(args.query, limit=args.limit)
+            if is_json(args):
+                emit_ok({"hits": hits})
+            for h in hits:
+                tell(args, f"{h['chat']} {str(h['when'])[:16]} {h['role']}: {h['snippet'][:160]} (line {h['line']})")
+            if not hits:
+                tell(args, "no past chats match")
+        elif args.chats_cmd == "show":
+            session = normalize(args.id)
+            lines, _ = store.transcript(session)
+            if not lines:
+                return fail(args, f"unknown chat {session}", 2)
+            a, _, b = args.lines.partition("-")
+            if not (a.isdigit() and b.isdigit() and 1 <= int(a) <= int(b)):
+                return fail(args, "--lines must look like 1-120", 2)
+            shown = lines[int(a) - 1:int(b)]
+            if is_json(args):
+                emit_ok({"chat": session, "total_lines": len(lines), "from": int(a), "lines": shown})
+            else:
+                for n, line in enumerate(shown, int(a)):
+                    tell(args, f"{n}: {line}")
+        else:
+            session = normalize(args.id)
+            removed = store.delete(session)
+            if not removed:
+                return fail(args, f"unknown chat {session}", 2)
+            if is_json(args):
+                emit_ok({"removed": session, "messages": removed})
+            else:
+                tell(args, f"removed {session} ({removed} messages)")
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    return 0
+
+
+def register_chats_commands(sub, json_parent=None) -> None:
+    parents = [json_parent] if json_parent is not None else []
+    chats_p = sub.add_parser("chats", help="chats saved in this project")
+    chats_sub = chats_p.add_subparsers(dest="chats_cmd", required=True)
+    for name, help_text in (("list", "saved chats, newest first"), ("search", "search saved chats by words"),
+                            ("show", "print a saved chat with line numbers"), ("rm", "delete one saved chat")):
+        p = chats_sub.add_parser(name, help=help_text, parents=parents)
+        p.add_argument("--root", default=".")
+        p.add_argument("--config", default=None)
+        p.add_argument("--db", default=None)
+        if name == "search":
+            p.add_argument("query")
+        if name in ("show", "rm"):
+            p.add_argument("id", help="chat:xxxxxxxx")
+        if name == "show":
+            p.add_argument("--lines", default="1-120")
+        if name in ("list", "search"):
+            p.add_argument("--limit", type=int, default=30 if name == "list" else 8)
+        p.set_defaults(func=cmd_chats)

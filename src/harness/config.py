@@ -94,6 +94,8 @@ class ProviderConfig(BaseModel):
     default_model: str = ""
     # name of the provider that takes over when this one is down, out of quota or unreachable; empty means no fallback
     fallback: str = ""
+    # tokens the model can read at once, 0 means unknown and the chat falls back to 128000; --context-window overrides it
+    context_window: int = Field(default=0, ge=0)
 
     @field_validator("base_url")
     @classmethod
