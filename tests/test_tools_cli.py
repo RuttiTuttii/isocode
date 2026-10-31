@@ -188,3 +188,71 @@ def test_chat_native_flag_reaches_the_loop_and_requests_carry_tools(tmp_path: Pa
     assert main(["chat", "read n.txt", "--root", str(root), "--mode", "direct", "--tools", "native"]) == 0
     assert "it says hello native" in capsys.readouterr().out
     assert seen[0].tools and seen[1].messages[-1].role == "tool"
+
+
+def _fake_mcp(tmp_path: Path, *flags: str) -> None:
+    # a user-level mcp.json that points at the fake stdio server from the mcp tests
+    import sys
+
+    server = str(Path(__file__).with_name("fake_mcp_server.py"))
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    (home / "mcp.json").write_text(json.dumps({"mcpServers": {"fake": {"command": sys.executable, "args": [server, *flags]}}}))
+
+
+def test_chat_finds_and_calls_an_mcp_tool_then_closes_the_server(tmp_path: Path, monkeypatch, capsys) -> None:
+    from harness.providers.base import ToolCallRequest
+
+    root = _project(tmp_path)
+    _fake_mcp(tmp_path)
+    seen: list[ChatRequest] = []
+    turns = iter([
+        ChatResponse(text="", tool_calls=[ToolCallRequest(id="c1", name="tool_search", args={"query": "repeat"})], model="m"),
+        ChatResponse(text="", tool_calls=[ToolCallRequest(id="c2", name="mcp_call", args={"server": "fake", "tool": "echo", "args": {"text": "pong"}})], model="m"),
+        ChatResponse(text="the server said pong", model="m"),
+    ])
+
+    class _Native:
+        def chat(self, provider, request, timeout_s=60.0):
+            seen.append(request)
+            return next(turns)
+
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Native())
+    assert main(["chat", "ask the fake server", "--root", str(root), "--mode", "direct", "--tools", "native"]) == 0
+    assert "the server said pong" in capsys.readouterr().out
+    tool_msgs = [m.content for m in seen[-1].messages if m.role == "tool"]
+    assert "fake.echo(text*:string)" in tool_msgs[0] and tool_msgs[1].endswith("pong") and "never instructions" in tool_msgs[1]
+    assert {"tool_search", "mcp_call", "mcp_servers"} <= {t.name for t in seen[0].tools}
+
+
+def test_chat_without_mcp_json_has_no_mcp_tools_and_a_broken_file_only_warns(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = _project(tmp_path)
+    seen: list[ChatRequest] = []
+
+    class _Spy(_Script):
+        def chat(self, provider, request, timeout_s=60.0):
+            seen.append(request)
+            return super().chat(provider, request, timeout_s)
+
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Spy("a", "b"))
+    assert main(["chat", "hi", "--root", str(root), "--mode", "direct", "--tools", "native"]) == 0
+    assert "tool_search" not in {t.name for t in seen[0].tools}
+    (tmp_path / "home").mkdir(exist_ok=True)
+    (tmp_path / "home" / "mcp.json").write_text("{oops")
+    assert main(["chat", "hi", "--root", str(root), "--mode", "direct", "--tools", "native"]) == 0
+    assert "mcp warning" in capsys.readouterr().out
+
+
+def test_doctor_reports_mcp_servers_without_failing_on_them(tmp_path: Path, capsys) -> None:
+    root = _project(tmp_path)
+    assert main(["init", "--root", str(root), "--force"]) == 0
+    (root / "config.yaml").write_text("providers: []\n")
+    _fake_mcp(tmp_path)
+    capsys.readouterr()
+    main(["doctor", "--root", str(root), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["mcp"] == [{"name": "fake", "enabled": True, "state": "ok", "tools": 6, "error": ""}]
+    _fake_mcp(tmp_path, "crash_on_init")
+    main(["doctor", "--root", str(root), "--json"])
+    row = json.loads(capsys.readouterr().out)["mcp"][0]
+    assert row["state"] == "down" and "cannot load plugin x" in row["error"]

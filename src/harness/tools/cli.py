@@ -9,11 +9,13 @@ from typing import Any
 
 from harness.config import HarnessConfig, default_config_path, load_config, resolve_model
 from harness.jsonout import emit_ok, fail, is_json, tell
+from harness.mcp.servers import McpManager, load_specs
 from harness.providers.gateway import build_gateway
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
 from harness.tools.fs import register_fs
 from harness.tools.interact import register_interact
 from harness.tools.loop import MAX_STEPS, ChatLoop, ChatLoopError
+from harness.tools.mcp_tools import register_mcp
 from harness.tools.memory import SCOPES, MemoryStore
 from harness.tools.registry import Registry, ToolContext
 from harness.tools.shell import register_shell
@@ -109,6 +111,13 @@ def cmd_chat(args: argparse.Namespace) -> int:
     register_fs(registry)
     register_shell(registry)
     register_interact(registry)
+    # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
+    specs, mcp_warnings = load_specs()
+    for warning in mcp_warnings:
+        tell(args, f"mcp warning: {warning}")
+    manager = McpManager(specs)
+    if specs:
+        register_mcp(registry, manager)
     loop = ChatLoop(
         gateway=build_gateway(config, root), provider=provider,
         model=resolve_model(config, provider, args.model), registry=registry, max_steps=int(args.max_steps),
@@ -136,6 +145,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
     except ChatLoopError as exc:
         return fail(args, str(exc), 1)
     finally:
+        manager.close()
         try:
             runner.stop()
         except Exception:

@@ -167,6 +167,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     tell(args, f"vm: best accelerator {vm.best} ({vm.speed})")
     for hint in vm.hints:
         tell(args, f"vm hint: {hint}")
+    # mcp servers are reported but never fail doctor: an optional sidecar must not block the first task
+    from harness.mcp.servers import probe_servers
+
+    mcp_rows, mcp_warnings = probe_servers()
+    for warning in mcp_warnings:
+        tell(args, f"mcp warning: {warning}")
+    if not mcp_rows:
+        tell(args, "mcp: no servers configured")
+    for row in mcp_rows:
+        detail = f", {row['tools']} tools" if row["tools"] is not None else ""
+        tell(args, f"mcp {row['name']}: {row['state']}{detail}{' - ' + row['error'] if row['error'] else ''}")
     ok = not failed and active is not None
     if is_json(args):
         emit(
@@ -178,6 +189,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "runtime": runtime,
                 "sandbox": {"active": active, "docker": runtime, "wasi": wasi},
                 "vm": probe_machine().model_dump(),
+                "mcp": mcp_rows,
             }
         )
     return 0 if ok else 1

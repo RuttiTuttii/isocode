@@ -165,3 +165,13 @@ class McpManager:
     def close(self) -> None:
         for client in self._clients.values():
             client.close()
+
+
+def probe_servers(path: Path | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    # what doctor shows: every enabled server is started once, its tools listed, then it is closed again
+    specs, warnings = load_specs(path)
+    manager = McpManager(specs)
+    try:
+        return manager.status(probe=True), warnings
+    finally:
+        manager.close()
