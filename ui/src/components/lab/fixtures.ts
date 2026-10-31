@@ -424,3 +424,35 @@ export const MCP: McpServerRow[] = [
 ];
 
 export const CTX_SETTINGS: ContextSettings = { window: 128_000, autoCompact: true, compactModel: "", saveChats: true };
+
+// ---------------------------------------------------------------- chats
+import type { ChatHit, ChatSummary } from "../../lib/uiTypes";
+
+export const CHATS: ChatSummary[] = [
+  { id: "chat:1a2b3c4d", started: "2026-10-31 08:12:40", last: "2026-10-31 09:02:11", messages: 9, title: "Добавь обновление access-токена в auth и покрой тестами" },
+  { id: "chat:9f8e7d6c", started: "2026-10-30 16:40:02", last: "2026-10-30 17:55:31", messages: 42, title: "Почему падает test_gitbus_merge на windows, только в ci и только по пятницам после обеда" },
+  { id: "chat:5e6f7a8b", started: "2026-10-29 10:01:00", last: "2026-10-29 10:20:45", messages: 3, title: "какой хост деплоя у staging" },
+  { id: "chat:0c0ffee0", started: "2026-10-20 12:00:00", last: "2026-10-20 12:30:00", messages: 500, title: "" }
+];
+
+export const HITS: ChatHit[] = [
+  { chat: "chat:5e6f7a8b", when: "2026-10-29 10:02:13", role: "assistant", tool: "", snippet: "staging живёт на [хосте] deploy-2, [деплой] идёт через make release", line: 5 },
+  { chat: "chat:9f8e7d6c", when: "2026-10-30 17:01:00", role: "tool", tool: "bash", snippet: "ssh [deploy]-2 'systemctl status isocode' → active (running)", line: 88 },
+  { chat: "chat:0c0ffee0", when: "2026-10-20 12:20:00", role: "user", tool: "", snippet: "напомни, на каком [хосте] крутится [деплой] прод-окружения", line: 412 }
+];
+
+// a readable transcript: a message starts with its role, long messages continue on plain lines
+export function transcript(n: number): string[] {
+  const out: string[] = [];
+  const said = [
+    "user: какой хост деплоя у staging",
+    "assistant: Сейчас посмотрю в конфигурации и в прошлых чатах.",
+    "tool chat_search: call {\"query\": \"хост деплоя staging\"}",
+    "tool chat_search: chat:9f8e7d6c 2026-10-30 assistant: staging живёт на [хосте] deploy-2",
+    "assistant: staging живёт на хосте deploy-2, деплой идёт через make release.",
+    "Проверить можно так:",
+    "  ssh deploy-2 'systemctl status isocode'"
+  ];
+  for (let i = 0; i < n; i++) out.push(said[i % said.length] ?? "");
+  return out;
+}
