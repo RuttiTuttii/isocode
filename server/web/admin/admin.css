@@ -975,3 +975,7 @@ textarea.input { height: auto; min-height: 84px; padding: var(--space-2) var(--s
 .tk-d-section > .collapse .msg-pad, .reset-card > .collapse .msg-pad { padding-top: var(--space-3); }
 .reply > .collapse { margin-top: 0; margin-bottom: calc(var(--space-2) * -1); }
 .reply > .collapse .msg-pad { padding-bottom: var(--space-2); }
+/* containers with message slots are flex columns: there a negative margin really takes the gap back (in grid the track clamps at 0) */
+.view, .auth-form, .tk-d-section, .reset-card, .reply { display: flex; flex-direction: column; }
+.reset-btn { align-self: flex-start; }
+.collapse:not(.open) .msg-pad { padding: 0; }
