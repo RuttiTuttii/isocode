@@ -78,6 +78,14 @@ def _make_runner(args: argparse.Namespace, config: HarnessConfig, root: Path):
     return build_runner(resolve_backend(backend), root, image=config.sandbox.image, network=config.sandbox.network)
 
 
+def resolve_native(choice: str, config: HarnessConfig, provider: str) -> bool:
+    # auto: native where the wire format supports it (openai, anthropic), text blocks everywhere else
+    if choice != "auto":
+        return choice == "native"
+    protocol = next((p.protocol_type for p in config.providers if p.name == provider), "")
+    return protocol in ("openai", "anthropic")
+
+
 def cmd_chat(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     config_path = Path(args.config) if args.config else default_config_path(args.root)
@@ -104,7 +112,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
     loop = ChatLoop(
         gateway=build_gateway(config, root), provider=provider,
         model=resolve_model(config, provider, args.model), registry=registry, max_steps=int(args.max_steps),
-        observer=_observer(args),
+        observer=_observer(args), native=resolve_native(args.tools, config, provider),
     )
     if args.mode == "direct":
         tell(args, "mode direct: commands run on this machine without isolation")
@@ -147,6 +155,8 @@ def register_chat_command(sub, json_parent=None) -> None:
     chat_p.add_argument("--model", default="default")
     chat_p.add_argument("--mode", choices=MODES, default="strict", help="strict: sandboxed commands, direct: local")
     chat_p.add_argument("--backend", default="", help="sandbox backend override for strict mode")
+    chat_p.add_argument("--tools", choices=("auto", "native", "text"), default="auto",
+                        help="auto: native tool calls for openai and anthropic providers, text blocks otherwise")
     chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)
     chat_p.set_defaults(func=cmd_chat)
 

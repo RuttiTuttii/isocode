@@ -45,7 +45,7 @@ def test_chat_one_shot_json_reads_a_file_and_reports_tokens(tmp_path: Path, monk
     (root / "notes.txt").write_text("alpha\n")
     script = _Script(_tool("read_file", path="notes.txt"), "it says alpha")
     monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: script)
-    code = main(["chat", "what is in notes.txt", "--root", str(root), "--mode", "direct", "--json"])
+    code = main(["chat", "what is in notes.txt", "--root", str(root), "--mode", "direct", "--tools", "text", "--json"])
     out = json.loads(capsys.readouterr().out)
     assert code == 0 and out["ok"] is True
     assert out["replies"] == ["it says alpha"]
@@ -83,7 +83,7 @@ def test_strict_mode_without_isolation_suggests_direct(tmp_path: Path, monkeypat
 def test_loop_failure_becomes_a_clean_exit_code(tmp_path: Path, monkeypatch, capsys) -> None:
     root = _project(tmp_path)
     monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Script(*[_tool("list_dir")] * 5))
-    assert main(["chat", "go", "--root", str(root), "--mode", "direct", "--max-steps", "2"]) == 1
+    assert main(["chat", "go", "--root", str(root), "--mode", "direct", "--tools", "text", "--max-steps", "2"]) == 1
     assert "step limit" in capsys.readouterr().out
 
 
@@ -100,7 +100,7 @@ def test_chat_prints_a_snippet_and_saves_memory_with_the_real_quote(tmp_path: Pa
         "done",
     )
     monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: script)
-    assert main(["chat", "show me app.py lines 2-3 and keep it to short answers", "--root", str(root), "--mode", "direct"]) == 0
+    assert main(["chat", "show me app.py lines 2-3 and keep it to short answers", "--root", str(root), "--mode", "direct", "--tools", "text"]) == 0
     out = capsys.readouterr().out
     assert "--- the middle [file:excerpt] app.py:2-3" in out and "two\nthree" in out
     entry = json.loads((root / ".harness" / "memory" / "project.json").read_text())[0]
@@ -154,3 +154,37 @@ def test_ask_terminal_maps_numbers_to_values_and_keeps_custom_text(monkeypatch) 
     assert chat_cli._ask_terminal(questions) == {"db": "my", "why": "my own words"}
     monkeypatch.setattr("builtins.input", lambda prompt="": (_ for _ in ()).throw(EOFError))
     assert chat_cli._ask_terminal(questions) is None
+
+
+def test_tools_mode_auto_picks_native_for_openai_and_anthropic_only(tmp_path: Path) -> None:
+    from harness.config import HarnessConfig, ProviderConfig
+
+    cfg = HarnessConfig(providers=[
+        ProviderConfig(name="o", protocol_type="openai", base_url="http://x", api_key="k", is_active=True),
+        ProviderConfig(name="a", protocol_type="anthropic", base_url="http://x", api_key="k", is_active=True),
+        ProviderConfig(name="l", protocol_type="ollama", base_url="http://x", api_key="", is_active=True),
+    ])
+    assert [chat_cli.resolve_native("auto", cfg, n) for n in ("o", "a", "l", "missing")] == [True, True, False, False]
+    assert chat_cli.resolve_native("text", cfg, "o") is False and chat_cli.resolve_native("native", cfg, "l") is True
+
+
+def test_chat_native_flag_reaches_the_loop_and_requests_carry_tools(tmp_path: Path, monkeypatch, capsys) -> None:
+    from harness.providers.base import ToolCallRequest
+
+    root = _project(tmp_path)
+    (root / "n.txt").write_text("hello native\n")
+    seen: list[ChatRequest] = []
+    turns = iter([
+        ChatResponse(text="", tool_calls=[ToolCallRequest(id="c1", name="read_file", args={"path": "n.txt"})], model="m"),
+        ChatResponse(text="it says hello native", model="m"),
+    ])
+
+    class _Native:
+        def chat(self, provider, request, timeout_s=60.0):
+            seen.append(request)
+            return next(turns)
+
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Native())
+    assert main(["chat", "read n.txt", "--root", str(root), "--mode", "direct", "--tools", "native"]) == 0
+    assert "it says hello native" in capsys.readouterr().out
+    assert seen[0].tools and seen[1].messages[-1].role == "tool"
