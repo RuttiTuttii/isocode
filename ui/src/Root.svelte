@@ -5,6 +5,7 @@
   // in a plain browser tab the guard only runs when the address asks for it (#/?preflight=fail and friends)
   import CriticalError, { envelopeReport, isReport } from "./components/CriticalError.svelte";
   import DesignSystem from "./components/DesignSystem.svelte";
+  import Lab from "./components/lab/Lab.svelte";
   import Onboarding from "./components/Onboarding.svelte";
   import Login from "./components/login/Login.svelte";
   import TitleBar, { titleBarVisible } from "./components/TitleBar.svelte";
@@ -92,6 +93,8 @@
   <CriticalError fullscreen report={blocked} retry={startCheck} onresolved={() => (gate = "open")} />
 {:else if import.meta.env.DEV && route === "#/design"}
   <DesignSystem />
+{:else if import.meta.env.DEV && route === "#/lab"}
+  <Lab />
 {:else if route === "#/login"}
   <Login />
 {:else if route === "#/setup" || (!finished && !(settings.open && !inTauri()))}
