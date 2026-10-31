@@ -109,7 +109,7 @@ export function fade(_node: Element, o: { dur?: string; curve?: string } = {}): 
   return { duration: ms(o.dur ?? "--dur-base"), easing: ease(o.curve ?? "--ease-standard"), css: (t) => `opacity:${t}` };
 }
 
-// a row folds its height through grid rows and fades, neighbours follow in layout. the node needs one child
+// a row folds its height through grid rows and fades, neighbours follow in layout. give the node class k-fold and one child
 export function fold(_node: Element, o: { dur?: string; curve?: string } = {}): TransitionConfig {
   return {
     duration: ms(o.dur ?? "--dur-base"),

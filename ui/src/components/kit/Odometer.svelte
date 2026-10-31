@@ -7,12 +7,13 @@
 
   interface Props {
     value: number;
+    from?: number; // count up (or down) from this on mount instead of showing value at once
     format?: (n: number) => string;
     dur?: string;
   }
-  let { value, format = fmtInt, dur = "--dur-slower" }: Props = $props();
+  let { value, from, format = fmtInt, dur = "--dur-slower" }: Props = $props();
 
-  let shown = $state(untrack(() => value));
+  let shown = $state(untrack(() => from ?? value));
 
   $effect(() => {
     const to = value;

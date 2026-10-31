@@ -24,3 +24,7 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* a node with the fold transition: its only child may shrink to zero while the grid row folds */
+.k-fold { display: grid; grid-template-rows: 1fr; }
+.k-fold > * { min-height: 0; overflow: hidden; }

@@ -5,6 +5,7 @@
   import Segmented from "../kit/Segmented.svelte";
   import { STATES, type DemoState } from "./fixtures";
   import KitDemo from "./demos/KitDemo.svelte";
+  import ChatDemo from "./demos/ChatDemo.svelte";
 
   interface Group {
     id: string;
@@ -13,7 +14,8 @@
     states: DemoState[];
   }
   const groups: Group[] = [
-    { id: "kit", label: "Примитивы", view: KitDemo, states: ["normal", "loading", "error", "long"] }
+    { id: "kit", label: "Примитивы", view: KitDemo, states: ["normal", "loading", "error", "long"] },
+    { id: "chat", label: "Блоки чата", view: ChatDemo, states: ["normal", "loading", "empty", "error", "long", "other"] }
   ];
 
   type Theme = "light" | "dark";

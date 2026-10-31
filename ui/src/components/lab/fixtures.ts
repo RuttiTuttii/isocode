@@ -15,6 +15,262 @@ export const STATES: { value: DemoState; label: string }[] = [
 // a fixed "now" so relative times in the fixtures read the same on every run
 export const NOW = Date.UTC(2026, 9, 31, 12, 0, 0) / 1000;
 
-export const LONG_LOGIN = "ekaterina.vasilyeva-konstantinopolskaya40";
+export const LONG_LOGIN = "ekaterina.vasilyeva-konstantinopolskaya4"; // 40
 export const LONG_PATH =
-  "src/harness/integrations/providers/openai_compatible/streaming/adapters/legacy/compat/response_chunk_normalizer_v2.py";
+  "src/harness/integrations/providers/openai_compatible/streaming/adapters/legacy/compat/response_chunk_normalizer_v2_0.py"; // 120
+
+// ---------------------------------------------------------------- chat blocks
+import type {
+  AskData,
+  CheckpointChipData,
+  CompactionNoticeData,
+  JobData,
+  MemoryChipData,
+  SkillChipData,
+  SnippetData,
+  TodoData,
+  ToolCallData
+} from "../../lib/uiTypes";
+
+const E = "\u001b[";
+const range = (from: number, n: number) => Array.from({ length: n }, (_, i) => from + i);
+
+export const SNIP_TERMINAL: SnippetData = {
+  id: "s1",
+  kind: "terminal",
+  title: "Упавший тест",
+  source: "out#12",
+  numbers: range(1, 16),
+  truncated: false,
+  lines: [
+    `${E}35m$${E}0m pytest tests/test_auth.py -q`,
+    `${E}1m============================= test session starts ==============================${E}0m`,
+    "collected 14 items",
+    "",
+    `tests/test_auth.py ${E}32m..........${E}0m${E}31mF${E}0m${E}32m...${E}0m`,
+    "",
+    `${E}1m${E}31m___________________________ test_refresh_expired ____________________________${E}0m`,
+    "",
+    "    def test_refresh_expired(client):",
+    "        token = make_token(expires_in=-1)",
+    `>       assert client.refresh(token).status == ${E}1m401${E}22m`,
+    `${E}31mE       AssertionError: assert 500 == 401${E}0m`,
+    "",
+    `${E}2mtests/test_auth.py:48: AssertionError${E}0m`,
+    `${E}33m1 failed${E}0m, ${E}32m13 passed${E}0m in 0.42s`,
+    `${E}38;5;208mextended colors are ignored${E}0m and ${E}4munderline${E}24m stays`
+  ]
+};
+
+export const SNIP_EXCERPT: SnippetData = {
+  id: "s2",
+  kind: "file:excerpt",
+  title: "Где обновляется токен",
+  source: "src/auth/session.py",
+  numbers: range(40, 21),
+  truncated: false,
+  lines: [
+    "def refresh(self, token: str) -> Session:",
+    '    """swap an expired access token for a new one"""',
+    "    claims = decode(token, verify_exp=False)",
+    "    if claims.kind != \"refresh\":",
+    "        raise AuthError(\"not a refresh token\")",
+    "    if claims.expired:",
+    "        raise ExpiredRefresh(claims.sub)",
+    "",
+    "    user = self.users.get(claims.sub)",
+    "    if user is None or user.disabled:",
+    "        raise AuthError(\"user is gone\")",
+    "",
+    "    access = issue(user, kind=\"access\", ttl=ACCESS_TTL)",
+    "    refresh = issue(user, kind=\"refresh\", ttl=REFRESH_TTL)",
+    "    self.store.rotate(claims.jti, refresh.jti)",
+    "    return Session(access=access, refresh=refresh)",
+    "",
+    "",
+    "def revoke(self, jti: str) -> None:",
+    "    self.store.drop(jti)",
+    "    log.info(\"revoked %s\", jti)"
+  ]
+};
+
+export const SNIP_GREP: SnippetData = {
+  id: "s3",
+  kind: "file:excerpt",
+  title: "Вызовы refresh",
+  source: "src/auth/session.py",
+  numbers: [12, 13, 48, 49, 50, 112, 210],
+  truncated: false,
+  lines: [
+    "from .tokens import decode, issue",
+    "from .errors import AuthError, ExpiredRefresh",
+    "    claims = decode(token, verify_exp=False)",
+    "    if claims.kind != \"refresh\":",
+    "        raise AuthError(\"not a refresh token\")",
+    "        session = self.refresh(old)",
+    "    return self.refresh(token)"
+  ]
+};
+
+export const SNIP_NEW: SnippetData = {
+  id: "s4",
+  kind: "file:new",
+  title: "Тест на истёкший refresh",
+  source: "tests/test_refresh.py",
+  numbers: range(1, 9),
+  truncated: false,
+  lines: [
+    "import pytest",
+    "from auth.session import ExpiredRefresh",
+    "",
+    "",
+    "def test_refresh_expired(client, make_token):",
+    "    token = make_token(kind=\"refresh\", expires_in=-1)",
+    "    with pytest.raises(ExpiredRefresh):",
+    "        client.session.refresh(token)"
+  ]
+};
+
+export const SNIP_DIFF: SnippetData = {
+  id: "s5",
+  kind: "diff",
+  title: "Правка обработчика",
+  source: "src/auth/middleware.py",
+  numbers: range(30, 12),
+  truncated: false,
+  stale: true,
+  lines: [
+    "@@ -30,9 +30,12 @@ class AuthMiddleware:",
+    "     def __call__(self, request):",
+    "         try:",
+    "             return self.app(request)",
+    "-        except Expired:",
+    "-            return error(500)",
+    "+        except ExpiredAccess:",
+    "+            session = self.sessions.refresh(request.refresh_token)",
+    "+            return self.app(request.with_session(session))",
+    "+        except ExpiredRefresh:",
+    "+            return error(401, \"session expired\")",
+    "         finally:"
+  ]
+};
+
+// 2000 lines of a build log with colors, for the chunked render
+export const SNIP_HUGE: SnippetData = {
+  id: "s6",
+  kind: "output",
+  title: "Сборка целиком",
+  source: "out#31",
+  numbers: range(1, 2000),
+  truncated: true,
+  lines: range(1, 2000).map((i) =>
+    i % 97 === 0
+      ? `${E}31merror${E}0m[E0${i % 900}]: mismatched types in ${E}1mmodule_${i}.rs${E}0m`
+      : i % 13 === 0
+        ? `${E}33mwarning${E}0m: unused variable \`tmp_${i}\``
+        : `${E}32m   Compiling${E}0m crate_${String(i).padStart(4, "0")} v0.${i % 10}.${i % 7} ${E}2m(/work/target/${i})${E}0m`
+  )
+};
+
+export const SNIP_EMPTY: SnippetData = { id: "s7", kind: "output", title: "Пустой вывод", source: "out#40", numbers: [], lines: [], truncated: false };
+
+export const SNIP_LONG_PATH: SnippetData = { ...SNIP_NEW, id: "s8", title: "Нормализатор потоковых ответов старого протокола совместимости", source: LONG_PATH };
+
+export const TOOLS: ToolCallData[] = [
+  { id: "t1", tool: "read_file", args: 'path="src/auth/session.py" lines=1-120', status: "ok", seconds: 0.08, result: ["120 lines, 4.1 KB", "def refresh(self, token: str) -> Session:", "def revoke(self, jti: str) -> None:"] },
+  { id: "t2", tool: "grep", args: 'pattern="refresh\\(" path="src/"', status: "ok", seconds: 0.21, result: ["src/auth/session.py:48", "src/auth/session.py:112", "src/api/routes.py:210"] },
+  { id: "t3", tool: "edit_file", args: 'path="src/auth/middleware.py" old="except Expired:" new="except ExpiredAccess:"', status: "ok", seconds: 0.05, result: ["1 replacement"] },
+  { id: "t4", tool: "bash", args: "pytest tests/test_auth.py -q", status: "running", seconds: 3.4, result: [] }
+];
+
+export const TOOL_ERROR: ToolCallData = {
+  id: "t5",
+  tool: "git_diff",
+  args: 'ref="main..task/014"',
+  status: "error",
+  seconds: 1.2,
+  result: ["fatal: ambiguous argument 'main..task/014'"],
+  error: "Команда завершилась с кодом 128. Проверь, что ветка task/014 существует"
+};
+
+export const TOOL_LONG: ToolCallData = {
+  id: "t6",
+  tool: "mcp_call",
+  args: `server="rea" tool="analyze_web_bundle" args={"url":"http://127.0.0.1:1431/assets/index-4f2a9c.js","depth":3,"include":["imports","exports","strings"],"path":"${LONG_PATH}"}`.slice(0, 200),
+  status: "ok",
+  seconds: 74,
+  result: ["bundle: 1.8 MB, 412 modules", "imports: 1 204", "exports: 388", "strings: 9 812", "longest chain: main -> router -> lab -> fixtures", "eval: none", "network: none", "done"]
+};
+
+export const TODO: TodoData = {
+  id: "td1",
+  items: [
+    { content: "Найти, где обновляется access-токен", status: "completed" },
+    { content: "Добавить обработку истёкшего refresh", status: "completed" },
+    { content: "Покрыть тестами оба случая", status: "in_progress" },
+    { content: "Прогнать весь набор тестов", status: "pending" },
+    { content: "Описать изменения в задаче", status: "pending" }
+  ]
+};
+export const TODO_DONE: TodoData = { id: "td2", items: TODO.items.map((t) => ({ ...t, status: "completed" as const })) };
+export const TODO_LONG: TodoData = {
+  id: "td3",
+  items: [
+    { content: "Переписать нормализатор потоковых ответов так, чтобы он не терял последний чанк при обрыве соединения и корректно склеивал многобайтовые символы на границе", status: "in_progress" },
+    ...range(1, 9).map((i) => ({ content: `Шаг ${i}: проверить адаптер ${i}`, status: "pending" as const }))
+  ]
+};
+
+export const ASK_ONE: AskData = {
+  id: "a1",
+  questions: [
+    {
+      id: "q1",
+      prompt: "Что делать, если refresh-токен тоже истёк?",
+      allow_other: true,
+      options: [
+        { value: "logout", label: "Завершить сессию", description: "очистить токены и вернуть пользователя на экран входа" },
+        { value: "retry", label: "Повторить запрос один раз", description: "после повторной аутентификации, без потери данных формы" },
+        { value: "dialog", label: "Показать диалог входа", description: "не прерывая текущий экран" }
+      ]
+    }
+  ]
+};
+export const ASK_STEPS: AskData = {
+  id: "a2",
+  questions: [
+    ASK_ONE.questions[0]!,
+    { id: "q2", prompt: "Где хранить refresh-токен?", options: [{ value: "cookie", label: "httpOnly cookie", description: "недоступен из скриптов страницы" }, { value: "memory", label: "В памяти", description: "пропадает при перезагрузке" }] },
+    { id: "q3", prompt: "Как назвать ветку?", options: [] }
+  ]
+};
+export const ASK_ANSWERED: AskData = { ...ASK_STEPS, id: "a3", answered: { answers: { q1: "retry", q2: "cookie", q3: "task/014-refresh" } } };
+export const ASK_SKIPPED: AskData = { ...ASK_ONE, id: "a4", answered: { skipped: true } };
+
+export const MEM_USED: MemoryChipData = {
+  id: "m1",
+  kind: "used",
+  entries: [
+    { id: "g1", scope: "global", source: "user_said", text: "Отвечать по-русски, коротко, без вступлений", quote: "пиши по-русски и без воды" },
+    { id: "p3", scope: "project", source: "inferred", text: "Тесты запускаются через pytest -q из корня репозитория", quote: "" },
+    { id: "p4", scope: "project", source: "user_said", text: "Ветки задач называются task/<номер>-<слово>", quote: "ветки называй task/номер-слово" }
+  ]
+};
+export const MEM_SAVED: MemoryChipData = {
+  id: "m2",
+  kind: "saved",
+  entries: [{ id: "p5", scope: "project", source: "inferred", text: "Refresh-токен хранится в httpOnly cookie", quote: "" }]
+};
+export const SKILL: SkillChipData = { id: "sk1", name: "pdf-tools" };
+export const CP_SAVED: CheckpointChipData = { id: "c1", checkpoint: "cp3", files: 12, state: "saved" };
+export const CP_RESTORED: CheckpointChipData = { ...CP_SAVED, id: "c2", state: "restored" };
+export const COMPACT_DONE: CompactionNoticeData = { id: "n1", auto: true, state: "done", before: 43_600, after: 12_100, model: "deepseek/deepseek-v4.1-flash" };
+export const COMPACT_FAIL: CompactionNoticeData = { id: "n2", auto: false, state: "failed", before: 43_600, after: 0, model: "deepseek/deepseek-v4.1-flash", error: "провайдер ответил 429, лимит запросов. Повтори через минуту" };
+
+export const JOB_LINES = range(1, 60).map((i) =>
+  i % 9 === 0 ? `${E}33mwarn${E}0m slow request /api/tasks ${i * 7} ms` : `${E}2m12:0${i % 10}:${String(i).padStart(2, "0")}${E}0m GET /api/tasks ${E}32m200${E}0m ${i % 40} ms`
+);
+export const JOB_RUN: JobData = { id: "j1", job: "job1", cmd: "npm run dev -- --port 1431", state: "running", seconds: 128, lines: JOB_LINES.slice(0, 30) };
+export const JOB_EXIT: JobData = { id: "j2", job: "job2", cmd: "pytest -q", state: "exit", code: 0, seconds: 4.2, lines: [`${E}32m14 passed${E}0m in 0.61s`] };
+export const JOB_FAIL: JobData = { id: "j3", job: "job3", cmd: "cargo build --release", state: "exit", code: 101, seconds: 41, lines: SNIP_HUGE.lines.slice(90, 100) };
+export const JOB_KILLED: JobData = { id: "j4", job: "job4", cmd: `python -m http.server --directory ${LONG_PATH}`, state: "killed", seconds: 900, lines: [] };

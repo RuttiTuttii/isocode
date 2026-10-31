@@ -114,7 +114,7 @@
   </div>
   {#if hint}<p class="hint" id="{id}-h">{hint}</p>{/if}
   {#if error}
-    <div transition:fold>
+    <div class="k-fold" transition:fold>
       <p class="err" id="{id}-e" role="alert">{error}</p>
     </div>
   {/if}
