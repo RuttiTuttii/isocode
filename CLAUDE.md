@@ -77,7 +77,9 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * в план добавлены память (две области, источник и цитата у записи, экран в настройках), поиск по прошлым чатам и раздел «что берём из pi и opencode» (оба MIT, читались выборочно)
 * срез 2 частично готов и закоммичен на ветке `feat/tool-loop` (от `feat/design-system`, не запушена): `tools/protocol.py`, `registry.py`, `fs.py` (read, write, edit, grep, glob, list), `shell.py` (run, read_output), `loop.py`, `harness chat` с режимами strict и direct. 622 passed, 7 skipped. не сделано: `show_user`, `ask_user`, `remember`, `recall`, `todo`, git-тулы, `checkpoint`, фоновые `job_*`, `web_fetch`, события в таймлайн, compact
 * `chat` ни разу не гонялся против настоящей модели, только на скриптовом шлюзе. LocalSandbox режет каждый поток до 8000 символов, полный вывод в хранилище пока не попадает
-* дальше: оставшиеся P0-тулы среза 2, затем срез 3 (mcp), срез 3 (mcp stdio, rea внешним сервером), срез 4 (скиллы), срез 5 (ui)
+* добавлено и закоммичено: `show_user` (копия на стороне ядра, с `kind`, ANSI и sha файла), `ask_user`, `todo_write`, `remember` (цитата принимается как слова пользователя только если она точный кусок его сообщения), `recall`, память в двух областях (`$HARNESS_HOME/memory/global.json`, `<проект>/.harness/memory/project.json`), блок памяти в системном промпте, `harness memory list|add|edit|on|off|rm`. 652 passed, 7 skipped
+* не сделано из P0: git-тулы, `checkpoint`, фоновые `job_*`, `web_fetch`, события в таймлайн, compact, `chat_search`. экрана памяти в UI нет, есть только cli
+* дальше: срез 3 (mcp stdio, rea, doctor), затем оставшиеся тулы, срез 3 (mcp stdio, rea внешним сервером), срез 4 (скиллы), срез 5 (ui)
 
 ## как работаю с субагентами
 
