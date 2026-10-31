@@ -659,3 +659,40 @@ textarea.input { height: auto; min-height: 84px; padding: var(--space-2) var(--s
 .screen-in { animation: m-rise var(--dur-slow) var(--ease-out) both; }
 .screen-out { animation: screen-out var(--dur-fast) var(--ease-in) both; pointer-events: none; }
 .boot { display: grid; place-items: center; min-height: 100vh; color: var(--text-muted); }
+
+/* ---------- sign-in and password change ---------- */
+.auth { min-height: 100vh; display: grid; place-items: center; padding: var(--space-7) var(--space-4); }
+.auth-col { width: min(var(--login-w), 100%); display: grid; gap: var(--space-4); }
+.auth-card {
+  display: grid; gap: var(--space-5);
+  padding: var(--space-6) var(--space-6) var(--space-5);
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--surface-raised); box-shadow: var(--shadow-2);
+}
+.auth-head { display: grid; justify-items: center; gap: var(--space-2); text-align: center; }
+.auth-head > * { animation: m-rise var(--dur-slow) var(--ease-out) both; }
+.auth-head > :nth-child(2) { animation-delay: var(--stagger); }
+.auth-head > :nth-child(3) { animation-delay: calc(var(--stagger) * 2); }
+.auth-mark { font-size: var(--fs-2xl); margin-bottom: var(--space-3); }
+.auth-title { font: 400 var(--fs-xl) / var(--lh-snug) var(--font-display); letter-spacing: var(--tracking-tight); }
+.auth-sub { color: var(--text-muted); }
+.auth-form { display: grid; gap: var(--space-4); }
+.auth-form > .field, .auth-form > .btn { animation: m-rise var(--dur-slow) var(--ease-out) both; }
+.auth-form > :nth-child(2) { animation-delay: calc(var(--stagger) * 3); }
+.auth-form > :nth-child(3) { animation-delay: calc(var(--stagger) * 4); }
+.auth-form > :nth-child(4) { animation-delay: calc(var(--stagger) * 5); }
+.auth-form > :nth-child(5) { animation-delay: calc(var(--stagger) * 6); }
+.auth-form > :nth-child(6) { animation-delay: calc(var(--stagger) * 7); }
+.auth-form > .collapse { margin-bottom: calc(var(--space-4) * -1); }
+.auth-form > .collapse.open { margin-bottom: 0; }
+.auth-form .btn.wide { margin-top: var(--space-1); }
+.auth-form .btn.ghost.wide { margin-top: calc(var(--space-3) * -1); }
+.auth-foot, .auth-demo { display: flex; align-items: center; justify-content: center; gap: var(--space-2); font-size: var(--fs-xs); color: var(--text-muted); text-align: center; animation: m-fade var(--dur-slow) var(--ease-standard) both; animation-delay: var(--dur-base); }
+.auth-demo { display: block; padding: var(--space-2) var(--space-3); border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); line-height: var(--lh-body); }
+.auth-demo .mono { color: var(--text); }
+.msg-pad { padding-bottom: 1px; }
+.state-actions { display: flex; gap: var(--space-2); }
+
+/* the brand slash is drawn with one pen stroke */
+.mark-ink { width: 0.5em; height: 1em; margin-left: 1px; align-self: center; fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-linecap: round; overflow: visible; }
+.mark-ink .m-ink { animation-delay: var(--dur-base); }

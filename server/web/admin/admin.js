@@ -680,7 +680,7 @@
       return MOCK ? await mockApi(method, path, body) : await netApi(method, path, body);
     } catch (e) {
       const err = e instanceof ApiError ? e : new ApiError(0, 'network');
-      if (err.status === 401 && err.code !== 'invalid_credentials' && hooks.unauthorized) {
+      if (err.status === 401 && err.code !== 'invalid_credentials' && path !== '/v1/auth/logout' && hooks.unauthorized) {
         err.handled = true;
         hooks.unauthorized();
       } else if (err.code === 'must_change_password' && hooks.mustChange) {
@@ -979,11 +979,281 @@
     screens.start();
   }
 
-  // filled by the parts below
-  const screens = {
-    start() {
-      showScreen(stateView({ art: 'wait', title: 'Каркас готов', text: 'Экраны появятся в следующих частях.' }));
+  const screens = {};
+
+  /* ==================== sign-in ==================== */
+
+  // brand mark: serif "isocode" and a slash drawn like a pen stroke
+  function brandMark(cls) {
+    const slash = document.createElementNS(SVG_NS, 'svg');
+    slash.setAttribute('viewBox', '0 0 10 20');
+    slash.setAttribute('class', 'mark-ink');
+    slash.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', 'M8 2.5 2.5 17.5');
+    p.setAttribute('pathLength', '1');
+    p.setAttribute('class', 'm-ink');
+    slash.appendChild(p);
+    return h('span', { class: 'mark' + (cls ? ' ' + cls : ''), role: 'img', 'aria-label': 'isocode' }, h('span', { 'aria-hidden': 'true', text: 'isocode' }), slash);
+  }
+
+  function inputField({ label, name, type, autocomplete, iconName, placeholder, reveal, maxlength }) {
+    const id = 'f-' + name;
+    const input = h('input', {
+      class: 'input', id, name, type: type || 'text', autocomplete, placeholder, maxlength,
+      spellcheck: 'false', autocapitalize: 'none', required: true
+    });
+    const wrap = h('div', { class: 'input-wrap' }, iconName ? icon(iconName) : null, input);
+    if (reveal) {
+      const eye = iconBtn('eye', 'Показать пароль', null, 'eye');
+      eye.setAttribute('aria-pressed', 'false');
+      eye.setAttribute('aria-controls', id);
+      eye.addEventListener('click', () => {
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        eye.setAttribute('aria-pressed', String(show));
+        eye.setAttribute('aria-label', show ? 'Скрыть пароль' : 'Показать пароль');
+        eye.title = eye.getAttribute('aria-label');
+        eye.replaceChild(icon(show ? 'eyeOff' : 'eye'), eye.firstChild);
+      });
+      wrap.appendChild(eye);
     }
+    return { el: h('div', { class: 'field' }, h('label', { for: id, text: label }), wrap), input };
+  }
+
+  /* a message slot that opens through grid rows and can be replaced in place */
+  function messageSlot() {
+    const inner = h('div', { class: 'msg-pad' });
+    const el = collapse(inner);
+    return {
+      el,
+      show(node) {
+        clear(inner).appendChild(node);
+        el.classList.add('open');
+      },
+      hide() { el.classList.remove('open'); }
+    };
+  }
+
+  function authFrame(card, foot) {
+    return h('main', { class: 'auth' },
+      h('div', { class: 'auth-col' }, card,
+        foot || null,
+        MOCK ? h('p', { class: 'auth-demo' },
+          'Демо: ', h('span', { class: 'mono', text: 'admin' }), ' и любой пароль от 10 символов. Сценарии: ',
+          h('span', { class: 'mono', text: 'locked' }), ', ', h('span', { class: 'mono', text: 'limit' }), ', ',
+          h('span', { class: 'mono', text: 'mira' }), ' (не админ), ', h('span', { class: 'mono', text: 'fresh' }), ' (смена пароля), ',
+          h('span', { class: 'mono', text: 'offline' }), '.') : null));
+  }
+
+  /* opts.notice = {tone, text} for a message that waits on the form (session expired, no rights, password changed) */
+  screens.login = function (opts) {
+    const o = opts || {};
+    document.title = 'Вход · isocode';
+    const login = inputField({ label: 'Логин', name: 'login', autocomplete: 'username', iconName: 'user', placeholder: 'Логин администратора', maxlength: 64 });
+    const pass = inputField({ label: 'Пароль', name: 'password', type: 'password', autocomplete: 'current-password', iconName: 'lock', placeholder: 'Пароль', reveal: true, maxlength: 128 });
+    const submit = btn('Войти', { type: 'submit', variant: 'primary', wide: true, cls: 'auth-submit' });
+    const msg = messageSlot();
+    let countdown = 0;
+
+    const form = h('form', { class: 'auth-form', novalidate: true, 'aria-label': 'Вход для администраторов' }, msg.el, login.el, pass.el, submit);
+    const card = h('section', { class: 'auth-card', 'aria-labelledby': 'auth-title' },
+      h('div', { class: 'auth-head' },
+        brandMark('auth-mark'),
+        h('h1', { id: 'auth-title', class: 'auth-title', text: 'Вход для администраторов' }),
+        h('p', { class: 'auth-sub', text: 'Пользователи и обращения шлюза isocode' })),
+      form);
+    const foot = h('p', { class: 'auth-foot' }, icon('lock'), 'Сессия живёт только в этой вкладке и закрывается вместе с ней');
+
+    const say = (tone, text, action) => msg.show(notice(tone, text, action));
+    const fail = (text, action) => {
+      say('danger', text, action);
+      replay(card, 'm-shake');
+    };
+    const stopCountdown = () => { clearInterval(countdown); countdown = 0; submit.disabled = false; setBtnText(submit, 'Войти'); };
+    const startCountdown = (secs) => {
+      let left = Math.max(1, secs);
+      submit.disabled = true;
+      const tick = () => {
+        if (screenEl !== frame) { clearInterval(countdown); return; }
+        if (left <= 0) { stopCountdown(); msg.hide(); return; }
+        const text = `Слишком много попыток. Повтори через ${left}${NBSP}с`;
+        const t = msg.el.querySelector('.notice-text');
+        if (t && msg.el.classList.contains('open')) t.textContent = text;
+        else say('danger', text);
+        setBtnText(submit, `Войти через ${left}${NBSP}с`);
+        left--;
+      };
+      clearInterval(countdown);
+      tick();
+      countdown = setInterval(tick, 1000);
+    };
+
+    async function attempt() {
+      const l = login.input.value.trim();
+      const p = pass.input.value;
+      login.input.removeAttribute('aria-invalid');
+      pass.input.removeAttribute('aria-invalid');
+      if (!l || !p) {
+        const empty = !l ? login.input : pass.input;
+        empty.setAttribute('aria-invalid', 'true');
+        fail(!l ? 'Введи логин' : 'Введи пароль');
+        empty.focus();
+        return;
+      }
+      setLoading(submit, true);
+      msg.hide();
+      let res;
+      try {
+        res = await api('POST', '/v1/auth/login', { login: l, password: p });
+      } catch (err) {
+        setLoading(submit, false);
+        if (err.code === 'locked') { startCountdown(err.retryAfter || 60); replay(card, 'm-shake'); return; }
+        if (err.code === 'network' || err.code === 'timeout') {
+          fail('Сервер не отвечает', btn('Повторить', { size: 'sm', onClick: attempt }));
+          return;
+        }
+        if (err.code === 'invalid_credentials') {
+          pass.input.value = '';
+          pass.input.setAttribute('aria-invalid', 'true');
+          pass.input.focus();
+        }
+        fail(errorText(err));
+        return;
+      }
+      // the password leaves memory right away; the gateway token is not needed here and is not kept
+      pass.input.value = '';
+      session.set(res.session);
+      if (res.must_change_password) { setLoading(submit, false); screens.changePassword(); return; }
+      await enter({ fromLogin: { submit, fail } });
+    }
+
+    form.addEventListener('submit', (e) => { e.preventDefault(); if (!submit.disabled) attempt(); });
+    const frame = authFrame(card, foot);
+    showScreen(frame);
+    if (o.notice) say(o.notice.tone, o.notice.text);
+    if (o.lockedFor) startCountdown(o.lockedFor);
+    requestAnimationFrame(() => login.input.focus());
+  };
+
+  /* forced password change: old, new, repeat, then sign in again */
+  screens.changePassword = function () {
+    document.title = 'Смена пароля · isocode';
+    const oldF = inputField({ label: 'Текущий пароль', name: 'old', type: 'password', autocomplete: 'current-password', iconName: 'lock', placeholder: 'Временный или старый пароль', reveal: true, maxlength: 128 });
+    const newF = inputField({ label: 'Новый пароль', name: 'new', type: 'password', autocomplete: 'new-password', iconName: 'key', placeholder: 'От 10 до 128 символов', reveal: true, maxlength: 128 });
+    const repF = inputField({ label: 'Повтор', name: 'repeat', type: 'password', autocomplete: 'new-password', iconName: 'key', placeholder: 'Ещё раз новый пароль', reveal: true, maxlength: 128 });
+    const submit = btn('Сменить пароль', { type: 'submit', variant: 'primary', wide: true });
+    const leave = btn('Выйти', { variant: 'ghost', wide: true, onClick: () => logout() });
+    const msg = messageSlot();
+    const form = h('form', { class: 'auth-form', novalidate: true, 'aria-label': 'Смена пароля' }, msg.el, oldF.el, newF.el, repF.el, submit, leave);
+    const card = h('section', { class: 'auth-card', 'aria-labelledby': 'auth-title' },
+      h('div', { class: 'auth-head' },
+        brandMark('auth-mark'),
+        h('h1', { id: 'auth-title', class: 'auth-title', text: 'Смена пароля' }),
+        h('p', { class: 'auth-sub', text: 'Пароль был сброшен. Придумай новый, потом войди с ним' })),
+      form);
+    const fail = (field, text) => {
+      msg.show(notice('danger', text));
+      replay(card, 'm-shake');
+      if (field) { field.input.setAttribute('aria-invalid', 'true'); field.input.focus(); }
+    };
+    const wipe = () => { oldF.input.value = ''; newF.input.value = ''; repF.input.value = ''; };
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      [oldF, newF, repF].forEach((f) => f.input.removeAttribute('aria-invalid'));
+      const oldV = oldF.input.value;
+      const newV = newF.input.value;
+      if (!oldV) return fail(oldF, 'Введи текущий пароль');
+      if (newV.length < 10 || newV.length > 128) return fail(newF, 'Новый пароль: от 10 до 128 символов');
+      if (newV !== repF.input.value) return fail(repF, 'Пароли не совпадают');
+      if (newV === oldV) return fail(newF, 'Новый пароль совпадает с текущим');
+      setLoading(submit, true);
+      msg.hide();
+      try {
+        await api('POST', '/v1/auth/password', { old: oldV, new: newV });
+      } catch (err) {
+        setLoading(submit, false);
+        if (err.handled) return;
+        if (err.code === 'invalid_credentials') return fail(oldF, 'Текущий пароль не подходит');
+        if (err.code === 'weak_password') return fail(newF, errorText(err));
+        if (err.code === 'locked') { wipe(); session.clear(); screens.login({ lockedFor: err.retryAfter || 60 }); return; }
+        return fail(null, errorText(err));
+      }
+      wipe();
+      await logout({ tone: 'ok', text: 'Пароль изменён. Войди с новым паролем' });
+    });
+    showScreen(authFrame(card));
+    requestAnimationFrame(() => oldF.input.focus());
+  };
+
+  /* after sign-in or on reload: who am I, and am I an admin */
+  async function enter(opts) {
+    const fromLogin = opts && opts.fromLogin;
+    let me;
+    try {
+      me = await api('GET', '/v1/auth/me');
+    } catch (err) {
+      if (err.handled) return;
+      if (fromLogin) {
+        setLoading(fromLogin.submit, false);
+        fromLogin.fail(errorText(err), err.code === 'network' || err.code === 'timeout' ? btn('Повторить', { size: 'sm', onClick: () => enter(opts) }) : null);
+        return;
+      }
+      showScreen(h('main', { class: 'auth' }, stateView({
+        art: 'offline', tone: 'danger', title: errorText(err), text: 'Сессия сохранена в этой вкладке, можно повторить.',
+        action: h('div', { class: 'state-actions' }, btn('Повторить', { variant: 'primary', onClick: () => { showScreen(bootScreen()); enter(); } }), btn('Выйти', { variant: 'ghost', onClick: () => logout() }))
+      })));
+      return;
+    }
+    if (me.must_change_password) { screens.changePassword(); return; }
+    if (me.role !== 'admin') {
+      await logout({ tone: 'danger', text: 'У этой учётной записи нет прав администратора' });
+      return;
+    }
+    state.me = { login: String(me.login || ''), role: me.role };
+    screens.shell();
+  }
+
+  // closing the session on the server is best effort, locally it is always wiped
+  async function logout(noticeSpec) {
+    if (session.get()) {
+      try { await api('POST', '/v1/auth/logout'); } catch (_) { /* the session is dropped locally anyway */ }
+    }
+    session.clear();
+    resetData();
+    screens.login(noticeSpec ? { notice: noticeSpec } : null);
+  }
+
+  let expiring = false;
+  hooks.unauthorized = () => {
+    if (expiring) return;
+    expiring = true;
+    session.clear();
+    resetData();
+    for (const l of [...layerStack]) l.close(true);
+    screens.login({ notice: { tone: 'warn', text: 'Сессия истекла. Войди снова' } });
+    setTimeout(() => { expiring = false; }, 500);
+  };
+  hooks.mustChange = () => {
+    for (const l of [...layerStack]) l.close(true);
+    screens.changePassword();
+  };
+
+  // forget everything the admin saw when the session ends
+  function resetData() {
+    state.me = null;
+    if (screens.resetViews) screens.resetViews();
+  }
+
+  screens.start = function () {
+    if (!session.get()) { screens.login(); return; }
+    showScreen(bootScreen());
+    enter();
+  };
+
+  screens.shell = function () {
+    showScreen(stateView({ art: 'wait', title: 'Вход выполнен', text: 'Оболочка появится в следующей части.' }));
   };
 
   document.addEventListener('DOMContentLoaded', main);
