@@ -15,6 +15,7 @@ from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, Provi
 from harness.skills import SkillManager
 from harness.stream import clip_lines, redact
 from harness.tools import compact as cmp
+from harness.tools.chats import ChatStore
 from harness.tools.context import DEFAULT_WINDOW, ContextReport, build_report, keep_recent_for, reserve_for
 from harness.tools.memory import memory_block
 from harness.tools.protocol import ToolCall, ToolFormatError, format_result, parse_tool_calls
@@ -90,6 +91,10 @@ class ChatLoop:
     usage_log: list[dict[str, Any]] = field(default_factory=list)
     measured: int = 0
     compactions: int = 0
+    # every message of this chat is also written to the project database, so later chats can search it
+    chats: ChatStore | None = None
+    session: str = ""
+    history_failed: bool = False
 
     def _notify(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.observer is None:
@@ -144,6 +149,17 @@ class ChatLoop:
             memory_block=parts["memory"], memory_count=sum(len(s.list()) for s in stores), messages=self.history,
             measured=self.measured, deferred_mcp=deferred, usage=totals,
         )
+
+    def _log(self, role: str, content: str, tool_name: str | None = None) -> None:
+        # the saved copy is a convenience: a full disk or a locked database must never stop the work
+        if self.chats is None or not self.session:
+            return
+        try:
+            self.chats.record(self.session, role, content, tool_name)
+        except Exception as exc:
+            if not self.history_failed:
+                self.history_failed = True
+                self._notify("history_failed", {"error": f"{type(exc).__name__}: {exc}"})
 
     def _record_usage(self, resp: ChatResponse, kind: str) -> None:
         self.prompt_tokens += resp.prompt_tokens
@@ -240,6 +256,7 @@ class ChatLoop:
         # the typed text only, otherwise the content of an attached file could pass as the person's words
         self.typed.append(text)
         self.history.append(ChatMessage(role="user", content=expanded if expanded is not None else text, typed=True))
+        self._log("user", text)
         format_errors = 0
         for _ in range(self.max_steps):
             self._maybe_compact()
@@ -247,14 +264,19 @@ class ChatLoop:
             self._record_usage(resp, "chat")
             if self.native:
                 self.history.append(ChatMessage(role="assistant", content=resp.text, tool_calls=resp.tool_calls))
+                if resp.text:
+                    self._log("assistant", resp.text)
                 if not resp.tool_calls:
                     return resp.text
                 # every call gets exactly one answer by id, a provider rejects a history with a dangling call
                 for call in resp.tool_calls:
+                    self._log("tool", f"call {json.dumps(call.args, ensure_ascii=False, default=str)}", call.name)
                     body = self._run(ToolCall(call.name, call.args), bad_args=call.error)
+                    self._log("tool", body, call.name)
                     self.history.append(ChatMessage(role="tool", content=body, tool_call_id=call.id))
                 continue
             self.history.append(ChatMessage(role="assistant", content=resp.text))
+            self._log("assistant", resp.text)
             try:
                 calls = parse_tool_calls(resp.text)
             except ToolFormatError as exc:
@@ -269,6 +291,7 @@ class ChatLoop:
             results = []
             for call in calls:
                 results.append(self._run(call))
+                self._log("tool", results[-1], call.name)
             self.history.append(ChatMessage(role="user", content="\n\n".join(results)))
         raise ChatLoopError(f"step limit reached ({self.max_steps}) without a final answer")
 
