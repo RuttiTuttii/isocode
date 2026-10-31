@@ -1,0 +1,319 @@
+// turns the events of `harness chat --events` (docs/UI_EVENTS.md, section 7) into chat blocks. pure logic like events.ts, the host decides
+// how turns, marks and counters are stored, so the workspace, the browser mock and the node tests drive the same reducer.
+// the host is the ChatHost of events.ts plus optional hooks for what is not a block: the palette, the context report, the plaque.
+
+import type { ChatHost, StreamEvent } from "./events";
+import type {
+  Block, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, SnippetBlock, TextBlock, ToolCallBlock,
+} from "./chat";
+import type { ContextReportData, MentionItem, RunMode, SlashItem } from "./uiTypes";
+
+export interface ChatStarted {
+  chat: string;
+  mode: RunMode;
+  tools: "native" | "text";
+  provider: string;
+  model: string;
+  window: number;
+  history: boolean;
+  mcp: number;
+  skills: number;
+}
+
+export interface CompactChoiceRequest {
+  provider: string;
+  current: string;
+  models: string[];
+}
+
+export interface ChatReducerHost extends ChatHost {
+  started?(info: ChatStarted): void;
+  slash?(items: SlashItem[]): void;
+  files?(query: string, items: MentionItem[]): void;
+  context?(report: ContextReportData): void;
+  compactChoice?(request: CompactChoiceRequest): void;
+  mode?(mode: RunMode): void;
+}
+
+export interface ChatReducer {
+  apply(event: StreamEvent): void;
+  // the core could not start or died: shown as an error note in the open turn
+  fail(message: string): void;
+  // the person answered (or skipped) a question form: it folds into its summary
+  answered(id: string, answers: Record<string, string> | null): void;
+}
+
+const asString = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback);
+const asNumber = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
+const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+const asRecord = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
+
+export const JOB_LINES = 200;
+const READING = new Set(["read_file", "grep", "glob", "list_dir", "git_status", "git_diff", "git_log", "read_output", "chat_search", "chat_open", "recall", "skill_load"]);
+
+// a push that returns the reactive proxy, so later mutations of the block render (same trick as events.ts)
+function put<T extends Block>(list: Block[], block: T): T {
+  list.push(block);
+  return list[list.length - 1] as T;
+}
+
+// the core shortens the arguments to 200 characters, so the json may be cut: the names are taken from it either way
+export function mcpTarget(args: string): { server: string; tool: string } | null {
+  try {
+    const parsed = asRecord(JSON.parse(args));
+    const server = asString(parsed["server"]);
+    const tool = asString(parsed["tool"]);
+    if (server && tool) return { server, tool };
+  } catch {
+    // fall through to the pattern
+  }
+  const server = /"server"\s*:\s*"([^"]+)"/.exec(args)?.[1];
+  const tool = /"tool"\s*:\s*"([^"]+)"/.exec(args)?.[1];
+  return server && tool ? { server, tool } : null;
+}
+
+export function createChatReducer(host: ChatReducerHost): ChatReducer {
+  let seq = 0;
+  const nextId = (prefix: string) => `${prefix}c${++seq}`;
+  const calls = new Map<string, ToolCallBlock | McpBlock>();
+  const jobs = new Map<string, JobBlock>();
+  // the unfinished last line of each job: output chunks may end in the middle of a line
+  const partial = new Map<string, string>();
+  let todo: Extract<Block, { kind: "todo" }> | null = null;
+
+  function open(): Block[] {
+    if (!host.live()) host.agent();
+    return host.list();
+  }
+
+  const note = (level: NoticeBlock["level"], text: string) => void put<NoticeBlock>(open(), { id: nextId("n"), kind: "notice", level, text });
+
+  function memoryChip(kind: "used" | "saved", entries: unknown[]) {
+    const rows = entries.map((raw) => {
+      const e = asRecord(raw);
+      return {
+        id: asString(e["id"]), scope: e["scope"] === "global" ? ("global" as const) : ("project" as const),
+        source: e["source"] === "user_said" ? ("user_said" as const) : ("inferred" as const),
+        text: asString(e["text"]), quote: asString(e["quote"]),
+      };
+    });
+    if (rows.length) {
+      const id = nextId("mem");
+      put<MemoryChipBlock>(open(), { id, kind: "memory", data: { id, kind, entries: rows } });
+    }
+  }
+
+  function jobText(job: string, text: string) {
+    const block = jobs.get(job);
+    if (!block) return;
+    const joined = (partial.get(job) ?? "") + text;
+    const pieces = joined.split("\n");
+    partial.set(job, pieces.pop() ?? "");
+    block.lines.push(...pieces);
+    if (block.lines.length > JOB_LINES) block.lines.splice(0, block.lines.length - JOB_LINES);
+  }
+
+  function apply(event: StreamEvent) {
+    switch (event.type) {
+      case "chat_started":
+        host.started?.({
+          chat: asString(event["chat"]), mode: event["mode"] === "direct" ? "direct" : "strict", tools: event["tools"] === "text" ? "text" : "native",
+          provider: asString(event["provider"]), model: asString(event["model"]), window: asNumber(event["window"]), history: event["history"] === true,
+          mcp: asNumber(event["mcp"]), skills: asNumber(event["skills"]),
+        });
+        return;
+      case "slash":
+        host.slash?.(asArray(event["items"]).map((raw): SlashItem => {
+          const i = asRecord(raw);
+          const kind = i["kind"] === "skill" || i["kind"] === "command" ? i["kind"] : "builtin";
+          return { kind, name: asString(i["name"]), description: asString(i["description"]), tokens: typeof i["tokens"] === "number" ? i["tokens"] : undefined, disabled: i["disabled"] === true };
+        }));
+        return;
+      case "files":
+        host.files?.(asString(event["query"]), asArray(event["items"]).map((raw): MentionItem => {
+          const i = asRecord(raw);
+          return { path: asString(i["path"]), kind: i["kind"] === "dir" ? "dir" : "file", bytes: asNumber(i["bytes"]) };
+        }));
+        return;
+      case "context":
+        host.context?.(event["report"] as ContextReportData);
+        return;
+      case "compact_choice_requested":
+        host.compactChoice?.({ provider: asString(event["provider"]), current: asString(event["current"]), models: asArray(event["models"]).map((m) => asString(m)) });
+        host.mark("waiting");
+        return;
+      case "mode_changed":
+        host.mode?.(event["mode"] === "direct" ? "direct" : "strict");
+        return;
+      case "turn_started":
+        if (!host.live()) host.agent();
+        todo = null;
+        host.mark("thinking");
+        return;
+      case "text_delta": {
+        const text = asString(event["text"]);
+        if (text) put<TextBlock>(open(), { id: nextId("t"), kind: "text", text, streaming: false });
+        host.mark("thinking");
+        return;
+      }
+      case "memory_used":
+        memoryChip("used", asArray(event["entries"]));
+        return;
+      case "memory_saved":
+        memoryChip("saved", [event]);
+        return;
+      case "skill_loaded":
+        put(open(), { id: nextId("sk"), kind: "skill", name: asString(event["name"]) });
+        return;
+      case "tool_call_started": {
+        const args = asString(event["args"]);
+        const tool = asString(event["tool"]);
+        const target = tool === "mcp_call" ? mcpTarget(args) : null;
+        const block = target
+          ? put<McpBlock>(open(), { id: nextId("m"), kind: "mcp", server: target.server, tool: target.tool, args, status: "calling", seconds: 0, result: [] })
+          : put<ToolCallBlock>(open(), { id: nextId("tc"), kind: "toolcall", tool, args, status: "running", seconds: 0, result: [] });
+        calls.set(asString(event["call_id"]), block);
+        host.mark(target ? "calling" : READING.has(tool) ? "reading" : "running");
+        return;
+      }
+      case "tool_call_finished": {
+        const id = asString(event["call_id"]);
+        const block = calls.get(id);
+        if (!block) return;
+        calls.delete(id);
+        const result = asArray(event["result"]).map((l) => asString(l));
+        const seconds = asNumber(event["duration_ms"]) / 1000;
+        const failed = event["ok"] === false;
+        block.seconds = seconds;
+        if (block.kind === "mcp") {
+          block.status = failed ? "error" : event["fallback"] === true ? "fallback" : "ok";
+          block.result = failed ? [asString(event["error"], "ошибка вызова"), ...result] : result;
+        } else {
+          block.status = failed ? "error" : "ok";
+          block.result = result;
+          if (failed) block.error = asString(event["error"], "ошибка вызова");
+        }
+        host.mark("thinking");
+        return;
+      }
+      case "snippet": {
+        const id = nextId("sn");
+        const kinds = ["terminal", "file:new", "file:excerpt", "diff", "output"] as const;
+        const kind = kinds.find((k) => k === event["kind"]) ?? "output";
+        const lines = asArray(event["lines"]).map((l) => asString(l));
+        const numbers = asArray(event["numbers"]).map((n) => asNumber(n));
+        put<SnippetBlock>(open(), {
+          id, kind: "snippet",
+          data: {
+            id, kind, title: asString(event["title"]) || asString(event["source"]), source: asString(event["source"]),
+            numbers: numbers.length === lines.length ? numbers : lines.map((_, i) => i + 1), lines, truncated: event["truncated"] === true,
+          },
+        });
+        return;
+      }
+      case "todo": {
+        const items = asArray(event["items"]).map((raw) => {
+          const i = asRecord(raw);
+          const status = i["status"] === "completed" || i["status"] === "in_progress" ? i["status"] : "pending";
+          return { content: asString(i["content"]), status } as { content: string; status: "pending" | "in_progress" | "completed" };
+        });
+        if (todo) todo.items = items;
+        else todo = put(open(), { id: nextId("td"), kind: "todo", items });
+        return;
+      }
+      case "ask_requested": {
+        const questions = asArray(event["questions"]).map((raw) => {
+          const q = asRecord(raw);
+          return {
+            id: asString(q["id"]), prompt: asString(q["prompt"]), allow_other: q["allow_other"] !== false,
+            options: asArray(q["options"]).map((o) => {
+              const opt = asRecord(o);
+              return { value: asString(opt["value"]), label: asString(opt["label"]), description: asString(opt["description"]) || undefined };
+            }),
+          };
+        });
+        put(open(), { id: asString(event["id"]), kind: "ask", questions });
+        host.mark("waiting");
+        return;
+      }
+      case "checkpoint_saved":
+        put(open(), { id: nextId("cp"), kind: "checkpoint", checkpoint: asString(event["checkpoint"]), files: asNumber(event["files"]), state: "saved" });
+        return;
+      case "checkpoint_restored":
+        put(open(), { id: nextId("cp"), kind: "checkpoint", checkpoint: asString(event["checkpoint"]), files: asNumber(event["files"]), state: "restored" });
+        return;
+      case "compaction":
+        put(open(), {
+          id: nextId("co"), kind: "compaction", auto: event["auto"] === true, state: "done",
+          before: asNumber(event["before"]), after: asNumber(event["after"]), model: asString(event["model"]),
+        });
+        return;
+      case "compaction_failed":
+        put(open(), { id: nextId("co"), kind: "compaction", auto: true, state: "failed", before: 0, after: 0, model: "", error: asString(event["error"]) });
+        return;
+      case "job_started": {
+        const job = asString(event["job"]);
+        jobs.set(job, put<JobBlock>(open(), { id: nextId("j"), kind: "job", job, cmd: asString(event["cmd"]), state: "running", seconds: 0, lines: [] }));
+        partial.set(job, "");
+        return;
+      }
+      case "job_output":
+        jobText(asString(event["job"]), asString(event["text"]));
+        return;
+      case "job_finished": {
+        const job = asString(event["job"]);
+        const block = jobs.get(job);
+        if (!block) return;
+        const rest = partial.get(job);
+        if (rest) block.lines.push(rest);
+        block.state = event["killed"] === true ? "killed" : "exit";
+        block.code = asNumber(event["code"]);
+        block.seconds = asNumber(event["seconds"]);
+        jobs.delete(job);
+        partial.delete(job);
+        return;
+      }
+      case "notice": {
+        const level = event["level"] === "error" || event["level"] === "warn" ? event["level"] : "info";
+        note(level, asString(event["message"]));
+        return;
+      }
+      case "history_failed":
+        note("warn", `Чат не сохраняется: ${asString(event["error"])}`);
+        return;
+      case "usage": {
+        const used = event["kind"] !== "compaction" && typeof event["used"] === "number" && event["used"] > 0 ? event["used"] : undefined;
+        host.usage(asNumber(event["input"]), asNumber(event["output"]), used);
+        return;
+      }
+      case "turn_finished": {
+        const status = asString(event["status"], "ok");
+        if (status === "error" && asString(event["error"])) note("error", asString(event["error"]));
+        if (status === "stopped") note("info", "Остановлено");
+        host.finish({ seconds: asNumber(event["seconds"]), tokensIn: asNumber(event["tokens_in"]), tokensOut: asNumber(event["tokens_out"]), model: asString(event["model"]) });
+        host.mark(status === "error" ? "error" : "idle");
+        calls.clear();
+        return;
+      }
+      default:
+        // unknown types are newer than this ui, ignoring them keeps old builds working
+        return;
+    }
+  }
+
+  return {
+    apply(event) {
+      if (event.type === "turn_finished" && !host.live()) return;
+      apply(event);
+    },
+    fail(message) {
+      note("error", `Ядро не смогло выполнить запуск: ${message}`);
+      host.mark("error");
+      host.finish();
+    },
+    answered(id, answers) {
+      const block = host.list().find((b) => b.kind === "ask" && b.id === id);
+      if (block && block.kind === "ask") block.answered = answers ? { answers } : { skipped: true };
+    },
+  };
+}
