@@ -99,7 +99,7 @@
 {:else if route === "#/admin"}
   <div class="adminpage">
     <a class="back" href="#/">К работе</a>
-    <AdminScreen />
+    <div class="adminbody"><AdminScreen /></div>
   </div>
 {:else if route === "#/login"}
   <Login />
@@ -113,6 +113,7 @@
 
 <style>
   .adminpage { display: flex; flex-direction: column; min-height: calc(100dvh - var(--titlebar-h)); background: var(--bg); }
+  .adminbody { width: 100%; max-width: 1180px; margin: 0 auto; padding: var(--space-4) var(--space-5) var(--space-6); box-sizing: border-box; }
   .adminpage .back { align-self: flex-start; margin: var(--space-3) var(--space-4) 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--fs-sm); text-decoration: none; }
   .adminpage .back:hover { color: var(--text); background: var(--surface-sunken); }
   /* the offline check takes a blink; the mark only shows up if it takes longer than that */
