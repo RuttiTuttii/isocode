@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,9 @@ _REF = re.compile(r"^(?:out#)?(\d+)$")
 
 STUB_CMD_MAX = 300
 STUB_FAIL_TAIL = 20
+# a runaway job must not eat the memory of the whole session
+MAX_JOB_LINES = 100_000
+CAP_NOTE = "[output capped, the job keeps running but nothing more is stored]"
 
 
 def strip_ansi(text: str) -> str:
@@ -41,6 +45,10 @@ class Entry:
     exit_code: int | None
     duration_ms: int
     lines: list[str]
+    # a background job still writing: exit_code is None until finish
+    running: bool = False
+    # the last line has no newline yet, the next chunk continues it
+    partial: bool = False
 
 
 class OutputStore:
@@ -49,6 +57,7 @@ class OutputStore:
         self._root = Path(root) if root is not None else None
         self._entries: dict[str, Entry] = {}
         self._seq = 0
+        self._lock = threading.Lock()
         if self._root is not None:
             self._root.mkdir(parents=True, exist_ok=True)
             ids = [int(p.stem) for p in self._root.glob("*.json") if p.stem.isdigit()]
@@ -56,15 +65,56 @@ class OutputStore:
 
     def put(self, cmd: str, text: str, exit_code: int | None = None, duration_ms: int = 0) -> Entry:
         # one entry per command or file read, id is what the model quotes back
-        self._seq += 1
+        with self._lock:
+            self._seq += 1
         entry = Entry(f"out#{self._seq}", cmd, exit_code, duration_ms, text.split("\n"))
         if text.endswith("\n"):
             entry.lines.pop()
         self._entries[entry.id] = entry
-        if self._root is not None:
-            payload = {"cmd": cmd, "exit_code": exit_code, "duration_ms": duration_ms, "lines": entry.lines}
-            (self._root / f"{self._seq}.json").write_text(json.dumps(payload, ensure_ascii=False))
+        self._persist(entry)
         return entry
+
+    def _persist(self, entry: Entry) -> None:
+        if self._root is not None:
+            payload = {"cmd": entry.cmd, "exit_code": entry.exit_code, "duration_ms": entry.duration_ms, "lines": entry.lines}
+            (self._root / f"{entry.id[4:]}.json").write_text(json.dumps(payload, ensure_ascii=False))
+
+    def open(self, cmd: str) -> Entry:
+        # an entry that is still being written by a background job, saved to disk only when it finishes
+        with self._lock:
+            self._seq += 1
+            entry = Entry(f"out#{self._seq}", cmd, None, 0, [], running=True)
+            self._entries[entry.id] = entry
+            return entry
+
+    def append(self, ref: str, text: str) -> None:
+        # chunks may end mid-line: the open last line is extended in place, so readers never see the list shrink
+        entry = self.get(ref)
+        if not text:
+            return
+        with self._lock:
+            if len(entry.lines) >= MAX_JOB_LINES:
+                if entry.lines[-1] != CAP_NOTE:
+                    entry.lines.append(CAP_NOTE)
+                    entry.partial = False
+                return
+            pieces = text.split("\n")
+            if entry.partial and entry.lines:
+                entry.lines[-1] += pieces.pop(0)
+            elif entry.partial:
+                entry.partial = False
+            ended = text.endswith("\n")
+            if ended:
+                pieces.pop()
+            entry.lines.extend(pieces)
+            entry.partial = not ended and bool(pieces or entry.partial)
+
+    def finish(self, ref: str, exit_code: int, duration_ms: int) -> None:
+        entry = self.get(ref)
+        with self._lock:
+            entry.running, entry.partial = False, False
+            entry.exit_code, entry.duration_ms = exit_code, duration_ms
+        self._persist(entry)
 
     def get(self, ref: str) -> Entry:
         # accepts "out#3" or "3", unknown ids raise KeyError with a readable text
@@ -122,9 +172,10 @@ class OutputStore:
         if len(cmd) > STUB_CMD_MAX:
             cmd = f"{cmd[:STUB_CMD_MAX]} [cut, full text in {entry.id}]"
         size = sum(len(line) + 1 for line in entry.lines)
+        state = "running" if entry.running else f"exit {entry.exit_code}"
         head = [
             f"{entry.id} cmd: {redact(cmd)}",
-            f"exit {entry.exit_code} | {entry.duration_ms} ms | {len(entry.lines)} lines | {size} bytes",
+            f"{state} | {entry.duration_ms} ms | {len(entry.lines)} lines | {size} bytes",
         ]
         if entry.exit_code not in (0, None):
             head.append(f"tail ({STUB_FAIL_TAIL} lines, exit != 0):\n{self.tail(ref)}")

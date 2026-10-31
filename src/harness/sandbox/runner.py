@@ -61,6 +61,45 @@ def resolve_backend(preference: str) -> str:
     raise RuntimeError("no isolation available: install Docker/Podman, add the built-in sandbox files, or explicitly choose backend=local")
 
 
+class SpawnedProcess:
+    # a long-running command whose output can be read while it runs, used for background jobs
+    def __init__(self, proc: subprocess.Popen[bytes], on_stop=None):
+        self.proc = proc
+        self.stdout = proc.stdout
+        # extra cleanup for backends where killing the local client does not kill the real process
+        self._on_stop = on_stop
+
+    def poll(self) -> int | None:
+        return self.proc.poll()
+
+    def _signal(self, sig: int) -> None:
+        import signal
+
+        try:
+            if os.name != "nt":
+                os.killpg(self.proc.pid, sig)
+            elif sig == signal.SIGTERM:
+                self.proc.terminate()
+            else:
+                self.proc.kill()
+        except (OSError, ProcessLookupError):
+            pass
+
+    def terminate(self) -> None:
+        import signal
+
+        if self._on_stop is not None:
+            self._on_stop()
+        self._signal(signal.SIGTERM)
+
+    def kill(self) -> None:
+        import signal
+
+        if self._on_stop is not None:
+            self._on_stop()
+        self._signal(getattr(signal, "SIGKILL", signal.SIGTERM))
+
+
 class LocalSandbox:
     # dev fallback without container isolation, never pretend it is zero-trust
     name = "local"
@@ -112,6 +151,16 @@ class LocalSandbox:
             stderr=completed.stderr[-8000:],
             duration_ms=elapsed,
         )
+
+
+    def spawn(self, cmd: str) -> SpawnedProcess:
+        # same scrubbed env and worktree as exec, but streaming: stderr is merged so the order is real
+        proc = subprocess.Popen(
+            ["sh", "-c", cmd], cwd=str(self.workdir), env=self._scrubbed_env(),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            start_new_session=os.name != "nt",
+        )
+        return SpawnedProcess(proc)
 
 
 def _image_present(runtime: str, ref: str) -> bool:
@@ -203,6 +252,31 @@ class DockerSandbox:
             stderr=completed.stderr[-8000:],
             duration_ms=elapsed,
         )
+
+
+    def spawn(self, cmd: str) -> SpawnedProcess:
+        # the pid goes to a file inside the container: killing the local `docker exec` client alone would
+        # leave the real process running there
+        job = uuid.uuid4().hex[:8]
+        pidfile = f"/tmp/hj-{job}.pid"
+        script = f'echo $$ > {pidfile}; exec "$@"'
+        proc = subprocess.Popen(
+            [self.runtime, "exec", "-w", "/workspace", self.container, "sh", "-c", script, "sh", "sh", "-c", cmd],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            start_new_session=os.name != "nt",
+        )
+
+        # children first, then the shell: killing only the recorded pid would orphan whatever it started.
+        # pure sh over /proc, the image needs neither ps nor setsid
+        tree_kill = (
+            'kt() { for c in $(cat /proc/$1/task/$1/children 2>/dev/null); do kt $c; done; kill -TERM $1 2>/dev/null; }; '
+            f"kt $(cat {pidfile})"
+        )
+
+        def stop_inside() -> None:
+            subprocess.run([self.runtime, "exec", self.container, "sh", "-c", tree_kill], capture_output=True, timeout=15)
+
+        return SpawnedProcess(proc, on_stop=stop_inside)
 
 
 def build_runner(
