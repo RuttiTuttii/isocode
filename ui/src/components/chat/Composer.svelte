@@ -5,6 +5,12 @@
   import ModelMenu from "./ModelMenu.svelte";
   import EffortControl from "./EffortControl.svelte";
   import ContextRing from "../ui/ContextRing.svelte";
+  import ContextPopover from "../context/ContextPopover.svelte";
+  import FileChips from "./composer/FileChips.svelte";
+  import MentionPicker from "./composer/MentionPicker.svelte";
+  import ModeSwitch from "./composer/ModeSwitch.svelte";
+  import SlashPalette from "./composer/SlashPalette.svelte";
+  import type { ContextReportData, MentionItem, RunMode, SlashItem } from "../../lib/uiTypes";
 
   interface Props {
     busy: boolean;
@@ -15,9 +21,21 @@
     placeholder?: string;
     onsend: (text: string) => void;
     onstop: () => void;
+    // the free chat: palettes for / and @, the run mode and the report behind the ring. without it the card is the plain one
+    chat?: {
+      slash: SlashItem[];
+      mentions: MentionItem[];
+      mode: RunMode;
+      report: ContextReportData | null;
+      compacting: boolean;
+      onmode: (mode: RunMode) => void;
+      onfiles: (query: string) => void;
+      onreport: () => void;
+      oncompact: (focus: string) => void;
+    };
   }
 
-  let { busy, offline = false, effort = $bindable(1), contextUsed, placeholder = "Опишите задачу или задайте вопрос", onsend, onstop }: Props = $props();
+  let { busy, offline = false, effort = $bindable(1), contextUsed, placeholder = "Опишите задачу или задайте вопрос", onsend, onstop, chat }: Props = $props();
 
   let value = $state("");
   let area = $state<HTMLTextAreaElement>();
@@ -35,10 +53,47 @@
     if (!text || busy) return;
     onsend(text);
     value = "";
+    caret = 0;
     requestAnimationFrame(grow);
   }
 
+  // the token right before the caret decides which palette is open
+  let caret = $state(0);
+  let dismissed = $state(false);
+  let card = $state<HTMLDivElement>();
+  let ringEl = $state<HTMLElement>();
+  let ctxOpen = $state(false);
+  let slash = $state<SlashPalette>();
+  let picker = $state<MentionPicker>();
+  const token = $derived.by(() => {
+    const m = /(^|\s)([/@])([^\s]*)$/.exec(value.slice(0, caret));
+    return m ? { sign: m[2] as "/" | "@", query: m[3] ?? "", at: caret - (m[3]?.length ?? 0) - 1 } : null;
+  });
+  const slashOpen = $derived(!!chat && !dismissed && token?.sign === "/");
+  const atOpen = $derived(!!chat && !dismissed && token?.sign === "@");
+  // the paths named with @ in the text are the chips above it
+  const files = $derived([...new Set([...value.matchAll(/(?:^|\s)@(\S+)/g)].map((m) => m[1]!))]);
+
+  $effect(() => {
+    if (atOpen) chat?.onfiles(token?.query ?? "");
+  });
+
+  function replaceToken(text: string) {
+    if (!token) return;
+    value = `${value.slice(0, token.at)}${text} ${value.slice(caret)}`;
+    caret = token.at + text.length + 1;
+    queueMicrotask(() => {
+      area?.setSelectionRange(caret, caret);
+      grow();
+    });
+  }
+
+  function removeFile(path: string) {
+    value = value.replace(new RegExp(`(^|\\s)@${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)\\s?`, "g"), "$1");
+  }
+
   function onkey(event: KeyboardEvent) {
+    if (slash?.key(event) || picker?.key(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       submit();
@@ -46,8 +101,17 @@
   }
 </script>
 
-<div class="composer" class:busy>
-  <textarea bind:this={area} bind:value rows="1" {placeholder} oninput={grow} onkeydown={onkey}></textarea>
+<div class="composer" class:busy bind:this={card}>
+  {#if chat}<FileChips paths={files} onremove={removeFile} />{/if}
+  <textarea
+    bind:this={area} bind:value rows="1" {placeholder}
+    aria-controls={slashOpen ? "slash-palette" : atOpen ? "mention-picker" : undefined}
+    aria-activedescendant={slashOpen ? slash?.activeId() : atOpen ? picker?.activeId() : undefined}
+    oninput={(e) => { grow(); caret = e.currentTarget.selectionStart; dismissed = false; }}
+    onclick={(e) => (caret = e.currentTarget.selectionStart)}
+    onkeyup={(e) => { if (e.key.startsWith("Arrow") && !slashOpen && !atOpen) caret = e.currentTarget.selectionStart; }}
+    onkeydown={onkey}
+  ></textarea>
   <div class="bar">
     <div class="left">
       {#if offline}
@@ -61,9 +125,14 @@
         <ModelMenu />
       {/if}
       <EffortControl bind:level={effort} />
+      {#if chat}<ModeSwitch mode={chat.mode} onchange={chat.onmode} disabled={busy} />{/if}
     </div>
     <div class="right">
-      <ContextRing used={contextUsed} size={windowSize} />
+      {#if chat}
+        <span bind:this={ringEl} role="presentation" onclick={() => { ctxOpen = !ctxOpen; if (ctxOpen) chat.onreport(); }}><ContextRing used={chat.report?.used_estimate ?? contextUsed} size={chat.report?.window || windowSize} notip /></span>
+      {:else}
+        <ContextRing used={contextUsed} size={windowSize} />
+      {/if}
       <button class="send m-press" class:stop={busy} onclick={busy ? onstop : submit} disabled={!busy && !value.trim()} aria-label={busy ? "остановить" : "отправить"} title={busy ? "Остановить" : "Отправить · Enter"}>
         <svg viewBox="0 0 20 20" aria-hidden="true">
           <path class="arrow" d="M10 15.5V5M5.5 9.5L10 5l4.5 4.5" />
@@ -73,6 +142,14 @@
     </div>
   </div>
 </div>
+
+{#if chat}
+  <SlashPalette bind:this={slash} items={chat.slash} query={token?.query ?? ""} open={slashOpen} anchor={card ?? null} onpick={(it) => replaceToken(it.kind === "skill" ? `/skill:${it.name}` : `/${it.name}`)} onclose={() => (dismissed = true)} />
+  <MentionPicker bind:this={picker} items={chat.mentions} query={token?.query ?? ""} open={atOpen} anchor={card ?? null} onpick={(it) => replaceToken(`@${it.path}`)} onclose={() => (dismissed = true)} />
+  {#if chat.report}
+    <ContextPopover report={chat.report} compacting={chat.compacting} open={ctxOpen} anchor={ringEl ?? null} onclose={() => (ctxOpen = false)} oncompact={(focus) => { ctxOpen = false; chat.oncompact(focus); }} />
+  {/if}
+{/if}
 
 <style>
   .composer { position: relative; padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-2); transition: border-color var(--dur-base) var(--ease-standard), box-shadow var(--dur-base) var(--ease-standard); }

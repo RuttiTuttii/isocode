@@ -1,6 +1,6 @@
 <script lang="ts">
   // how full the model's context window is. the ring fills smoothly and shifts pastel -> amber -> red
-  let { used, size: windowSize }: { used: number; size: number } = $props();
+  let { used, size: windowSize, notip = false }: { used: number; size: number; notip?: boolean } = $props();
 
   const R = 8.5;
   const C = 2 * Math.PI * R;
@@ -15,11 +15,13 @@
     <circle class="fillring" cx="12" cy="12" r={R} stroke-dasharray={C} stroke-dashoffset={C * (1 - pct)} />
   </svg>
   <b class="t-num">{Math.round(pct * 100)}%</b>
+  {#if !notip}
   <span class="tip">
     <strong>Контекст</strong>
     <span>{fmt(Math.round(used))} из {fmt(windowSize)} токенов</span>
     <small>{pct > 0.9 ? "почти заполнен, история будет сжата" : pct > 0.7 ? "скоро потребуется сжатие истории" : "места достаточно"}</small>
   </span>
+  {/if}
 </button>
 
 <style>

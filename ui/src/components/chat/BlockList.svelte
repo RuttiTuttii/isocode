@@ -11,6 +11,16 @@
   import RepairNotice from "./RepairNotice.svelte";
   import TaskCard from "./TaskCard.svelte";
   import Delegation from "./Delegation.svelte";
+  import AskForm from "./blocks/AskForm.svelte";
+  import CheckpointChip from "./blocks/CheckpointChip.svelte";
+  import CompactionNotice from "./blocks/CompactionNotice.svelte";
+  import JobBlock from "./blocks/JobBlock.svelte";
+  import MemoryChip from "./blocks/MemoryChip.svelte";
+  import SkillChip from "./blocks/SkillChip.svelte";
+  import SnippetBlock from "./blocks/SnippetBlock.svelte";
+  import TodoBlock from "./blocks/TodoBlock.svelte";
+  import ToolCallRow from "./blocks/ToolCallRow.svelte";
+  import Notice from "../kit/Notice.svelte";
 
   interface Props {
     blocks: Block[];
@@ -18,9 +28,16 @@
     onpick: (id: string) => void;
     onmerge: () => void;
     onstop: () => void;
+    // the free chat: answers to the agent's questions, restore of a checkpoint, killing a job, opening a file from a snippet
+    onanswer?: (id: string, answers: Record<string, string>) => void;
+    onskip?: (id: string) => void;
+    onrestore?: (checkpoint: string) => void;
+    onkill?: (job: string) => void;
+    onopenfile?: (path: string) => void;
+    onmemory?: () => void;
   }
 
-  let { blocks, oninspect, onpick, onmerge, onstop }: Props = $props();
+  let { blocks, oninspect, onpick, onmerge, onstop, onanswer, onskip, onrestore, onkill, onopenfile, onmemory }: Props = $props();
 </script>
 
 {#each blocks as block (block.id)}
@@ -37,6 +54,16 @@
     {:else if block.kind === "repair"}<RepairNotice {block} />
     {:else if block.kind === "task"}<TaskCard {block} />
     {:else if block.kind === "delegation"}<Delegation {block} {oninspect} {onpick} {onmerge} {onstop} />
+    {:else if block.kind === "toolcall"}<ToolCallRow data={block} />
+    {:else if block.kind === "snippet"}<SnippetBlock data={block.data} onopen={onopenfile} />
+    {:else if block.kind === "todo"}<TodoBlock data={block} />
+    {:else if block.kind === "ask"}<AskForm data={block} onsubmit={(a) => onanswer?.(block.id, a)} onskip={() => onskip?.(block.id)} />
+    {:else if block.kind === "memory"}<MemoryChip data={block.data} onedit={onmemory} onremove={onmemory} />
+    {:else if block.kind === "skill"}<SkillChip data={block} />
+    {:else if block.kind === "checkpoint"}<CheckpointChip data={block} onrestore={onrestore} />
+    {:else if block.kind === "compaction"}<CompactionNotice data={block} />
+    {:else if block.kind === "job"}<JobBlock data={block} onkill={onkill} />
+    {:else if block.kind === "notice"}<Notice tone={block.level === "error" ? "danger" : block.level}>{block.text}</Notice>
     {/if}
   </div>
 {/each}
