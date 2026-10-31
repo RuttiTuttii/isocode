@@ -125,3 +125,74 @@
 2. **готово.** интерфейс: `ui/src/lib/events.ts` превращает события в блоки из `lib/chat.ts`, `ui/src/lib/live.ts` выбирает источник (ядро, запись `#/?replay=offline`, демо `#/?demo`). запуск: `#/?task=<id>&root=<путь>` в настольном приложении. записи лежат в `ui/src/mocks/stream-*.ndjson`, обновляются `scripts/record_stream_fixtures.py`.
 3. **настройка провайдеров, моделей и окружения:** экран фазы 0 (мастер настройки) подключается к реальному `doctor` и `init`.
 4. **экран настройки агентов:** роли, модель и уровень рассуждения для каждой, лимит параллельных субагентов.
+
+---
+
+## 7. свободный чат: `harness chat --events`
+
+второй источник событий рядом с конвейером задач. приложение держит **один долгоживущий процесс на открытый проект**: события идут из его stdout, команды в stdin. вся реализация в `src/harness/tools/events.py`, на стороне ui это `ui/src/lib/chatCore.ts` (процесс), `chatReducer.ts` (события в блоки), `mocks/chat-stub.ts` (тот же протокол для браузерного превью).
+
+```
+запуск: harness chat --events --root R --mode=strict|direct [--provider=P --model=M] [--context-window=N --auto-compact=off --history=off]
+
+ядро ──stdout──► {"v":1,"seq":N,"ts":"...","type":"...",...}\n   по одному объекту в строке, как у `harness stream`
+ядро ◄──stdin─── {"cmd":"send","text":"..."}\n
+```
+
+сбой запуска (нет конфига, нет провайдера, нет песочницы) приходит **конвертом** `{"ok": false, "error": "...", "reason": "..."}` и код возврата 2, как у остальных команд. после старта `stdout` содержит только события.
+
+### события ядро -> ui
+
+| type | поля | что делает ui |
+|---|---|---|
+| `chat_started` | `chat`, `mode`, `tools` (`native` или `text`), `provider`, `model`, `window`, `history`, `mcp`, `skills` | заголовок, режим, окно для кольца контекста |
+| `slash` | `items`: `{kind: skill\|command\|builtin, name, description, tokens?, disabled?}` | палитра по `/` |
+| `files` | `query`, `items`: `{path, kind: file\|dir, bytes}` | подсказки по `@` |
+| `turn_started` | `text` | открывает ход агента |
+| `text_delta` | `text`, `final` | блок текста (целиком, потока по символам пока нет) |
+| `tool_call_started` | `call_id`, `server` (`builtin`), `tool`, `args` (до 200 символов) | строка вызова, для `mcp_call` блок mcp с настоящими именами из аргументов |
+| `tool_call_finished` | `call_id`, `ok`, `fallback`, `error`, `result` (до 8 строк), `duration_ms` | статус строки |
+| `snippet` | `kind`, `title`, `source`, `sha`, `numbers`, `lines`, `truncated` | сворачиваемый сниппет, строки содержат ANSI |
+| `todo` | `items`: `{content, status}` | один список на ход, обновляется на месте |
+| `ask_requested` | `id`, `questions` | форма вопросов, **ядро ждёт** команду `answer` |
+| `memory_used` | `entries`: `{id, scope, source, text, quote}` | чип «из памяти» в начале хода |
+| `memory_saved` | `id`, `scope`, `source`, `text`, `quote`, `chat` | чип «запомнил» |
+| `skill_loaded` | `name` | чип скилла |
+| `attached` | `path` | файл из `@` приложен к сообщению |
+| `command_used` | `name` | сработала команда `/имя` |
+| `checkpoint_saved`, `checkpoint_restored` | `checkpoint`, `files` (+ `removed`, `safety`) | чип точки отката |
+| `job_started`, `job_output`, `job_finished` | `job`, `ref`, `cmd` / `text` / `code`, `killed`, `seconds` | живой терминал фоновой задачи |
+| `usage` | `input`, `output`, `model`, `kind` (`chat` или `compaction`), `window`, `used` | счётчик токенов и кольцо, сжатие кольцо не двигает |
+| `context` | `report` (поля как в `docs/CONTEXT.md`) | поповер кольца, приходит после каждого хода и по команде |
+| `compact_choice_requested` | `provider`, `current`, `models` | плашка выбора модели, **ядро ждёт** команду `compact_choice` |
+| `compaction`, `compaction_failed` | `auto`, `before`, `after`, `model` / `error` | строка в потоке |
+| `history_failed` | `error` | тихое предупреждение |
+| `notice` | `level` (`info`, `warn`, `error`), `message` | строка-уведомление |
+| `mode_changed` | `mode` | переключатель режима |
+| `turn_finished` | `status` (`ok`, `error`, `stopped`), `error`, `seconds`, `tokens_in`, `tokens_out`, `model` | подпись под ответом, метка агента |
+
+неизвестные типы ui игнорирует: так новые версии ядра не ломают старые сборки.
+
+### команды ui -> ядро
+
+| cmd | поля | что делает |
+|---|---|---|
+| `send` | `text` | новое сообщение. `/skill:имя`, `/команда` и `@файл` раскрывает ядро. сообщение во время работы встаёт в очередь |
+| `answer` | `id`, `answers` (объект) или `null` | ответ на `ask_requested`, `null` значит «пропустить» |
+| `compact` | `focus` | сжать историю сейчас |
+| `compact_choice` | `provider`, `model` (`null` значит «модель чата, ничего не сохранять») | ответ на плашку |
+| `context` | | прислать отчёт |
+| `slash` | | прислать палитру |
+| `files` | `query` | прислать подсказки файлов |
+| `stop` | | закончить ход на ближайшем безопасном шаге (между вызовами модели и тулов, идущий вызов не прерывается), освобождает ожидание ответа |
+| `set_mode` | `mode` | сменить `strict` и `direct` на лету, фоновые задачи старой песочницы завершаются |
+| `quit` | | завершить процесс. конец stdin делает то же |
+
+команды, которые только читают (`context`, `slash`, `files`, `stop`, `answer`, `compact_choice`), ядро обрабатывает сразу, даже во время хода. остальные идут по очереди.
+
+### ограничения
+
+* ответ модели приходит целиком, поэтому анимации набора текста по мере поступления нет
+* `stop` не обрывает запрос к модели и выполняющуюся команду, только не даёт начаться следующему шагу
+* история чата нужна ядру только для поиска, продолжить чат после перезапуска процесса нельзя
+* события чата не пишутся в таймлайн задач (`record_event`)

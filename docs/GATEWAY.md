@@ -142,3 +142,17 @@ harness guest login --root . --url http://127.0.0.1:8787
 * файлы обновления CI грузит скриптом `scripts/upload_chunked.py`: куски по 2 МБ, повтор каждого, докачка (`PUT .../files/<имя>?offset=N&total=T`, при несовпадении смещения шлюз отвечает 409 с `have`). файл публикуется только после последнего куска.
 * портативный Git шлюз забирает сам: `POST /v1/admin/assets/fetch` с адресом, sha256 и размером. разрешены только адреса `https://github.com/git-for-windows/git/releases/download/`, проверка суммы идёт при скачивании, публикация только после совпадения. запускается тегом `assets-v*` (`.github/workflows/assets.yml`).
 * зависшие клиенты не держат поток: у обработчика таймаут бездействия 120 с.
+
+## страница администратора
+
+шлюз отдаёт статическую страницу `/admin/` (три файла из `server/web/admin/`: `index.html`, `admin.css`, `admin.js`). она ходит в те же `/v1/auth/*` и `/v1/admin/*`, что и приложение, под сессией администратора, никаких отдельных прав у страницы нет. токены обновлений и ассетов (`ISOCODE_ADMIN_TOKEN`) в ней не используются.
+
+| что | как |
+|---|---|
+| адреса | `/admin` отвечает относительным редиректом `308 admin/`, поэтому работает и за прокси с префиксом (`/isocode/api/admin/`). страница сама вычисляет базовый путь API из своего адреса |
+| заголовки | `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` |
+| что отдаётся | только эти три имени, остальное под `/admin/` даёт 404, обход через `..` невозможен |
+| где лежат файлы | рядом со скриптом (`web/admin`), переменная `ISOCODE_WEB_ADMIN` меняет папку. архив релиза собирается командой `tar -czf release.tgz -C server isocode_cloud.py web` (`deploy-cloud.yml`) |
+| без страницы | сервер без папки отвечает 404 «the admin page is not installed on this server», шлюз при этом работает |
+
+ограничение: страница показывает пользователей и обращения. токены гостей, обновления и ассеты через неё не управляются.
