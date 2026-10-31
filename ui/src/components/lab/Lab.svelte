@@ -10,6 +10,7 @@
   import ContextDemo from "./demos/ContextDemo.svelte";
   import SettingsDemo from "./demos/SettingsDemo.svelte";
   import ChatsDemo from "./demos/ChatsDemo.svelte";
+  import SortDemo from "./demos/SortDemo.svelte";
 
   interface Group {
     id: string;
@@ -23,7 +24,8 @@
     { id: "composer", label: "Поле ввода", view: ComposerDemo, states: ["normal", "empty", "long", "other"] },
     { id: "context", label: "Контекст", view: ContextDemo, states: ["normal", "loading", "empty", "long", "other"] },
     { id: "settings", label: "Настройки", view: SettingsDemo, states: ["normal", "loading", "empty", "error", "long", "other"] },
-    { id: "chats", label: "Чаты", view: ChatsDemo, states: ["normal", "loading", "empty", "error", "long", "other"] }
+    { id: "chats", label: "Чаты", view: ChatsDemo, states: ["normal", "loading", "empty", "error", "long", "other"] },
+    { id: "sort", label: "Сортировка", view: SortDemo, states: ["normal"] }
   ];
 
   type Theme = "light" | "dark";
