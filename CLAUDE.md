@@ -75,7 +75,9 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * проверено в коде: у провайдеров нет tool calls (`ChatMessage` это текст), `worker.py` работает через JSON-план. tool-loop пишем текстовым протоколом поверх `Gateway`, адаптеры не трогаем
 * срез 1 готов локально, не закоммичен: `src/harness/tools/store.py` (хранилище вывода: заглушки, номера строк с hash, tail, grep, редакция, ANSI), `tests/test_tools_store.py`, 9 тестов
 * в план добавлены память (две области, источник и цитата у записи, экран в настройках), поиск по прошлым чатам и раздел «что берём из pi и opencode» (оба MIT, читались выборочно)
-* дальше: срез 2 (`harness chat` и P0-тулы), срез 3 (mcp stdio, rea внешним сервером), срез 4 (скиллы), срез 5 (ui)
+* срез 2 частично готов и закоммичен на ветке `feat/tool-loop` (от `feat/design-system`, не запушена): `tools/protocol.py`, `registry.py`, `fs.py` (read, write, edit, grep, glob, list), `shell.py` (run, read_output), `loop.py`, `harness chat` с режимами strict и direct. 622 passed, 7 skipped. не сделано: `show_user`, `ask_user`, `remember`, `recall`, `todo`, git-тулы, `checkpoint`, фоновые `job_*`, `web_fetch`, события в таймлайн, compact
+* `chat` ни разу не гонялся против настоящей модели, только на скриптовом шлюзе. LocalSandbox режет каждый поток до 8000 символов, полный вывод в хранилище пока не попадает
+* дальше: оставшиеся P0-тулы среза 2, затем срез 3 (mcp), срез 3 (mcp stdio, rea внешним сервером), срез 4 (скиллы), срез 5 (ui)
 
 ## как работаю с субагентами
 
