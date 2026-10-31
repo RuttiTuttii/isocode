@@ -231,18 +231,21 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 ## chat
 
-`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--backend B] [--max-steps 20]`
+`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--web auto|on|off] [--backend B] [--max-steps 20]`
 
 - the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
 - `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
 - mcp: with a `$HARNESS_HOME/mcp.json` the model also gets `tool_search`, `mcp_call` and `mcp_servers` for external stdio servers, see `docs/MCP.md`. no file means no mcp tools, a broken file only prints `mcp warning: ...`.
 - memory: the system prompt carries the enabled entries of the global memory (`$HARNESS_HOME/memory/global.json`) and the project memory (`<root>/.harness/memory/project.json`), capped at 3000 characters. an entry made by `remember` with a `quote` is stored as `user_said` only when the quote is an exact piece of something typed in the chat, otherwise as `inferred`.
 - `--tools auto` (default) sends the tools as json schemas and reads structured calls for `openai` and `anthropic` providers, and uses fenced ```tool blocks for the rest. `native` and `text` force one. the ollama adapter refuses native calls on purpose, and a fallback chain that lands on it fails with a 400 instead of running without tools.
+- git tools: `git_status`, `git_diff`, `git_log`, `git_commit(message, paths)`, `checkpoint`, `restore`. they run on the host with hooks, `core.fsmonitor`, external diff and pathspec magic switched off. `git_commit` takes explicit files or folders only (never the whole tree, no `-a`) and skips protected files such as `.env`, `config.yaml` and databases. `checkpoint` snapshots the working tree including untracked files into `refs/isocode/checkpoints/cpN` without touching the index or the tree; `restore` writes a checkpoint back, removes files created after it, never touches ignored or protected files, and saves the state it replaced first so a restore can be undone.
+- background jobs: `job_start`, `job_status`, `job_tail`, `job_wait(id, timeout, pattern)`, `job_kill`. output streams into an `out#N` entry while the command runs (stderr merged in order), `job_wait` returns when the job exits, a line matches the regex, or the timeout passes. at most 5 running jobs, all are killed when the chat ends. supported by the local and docker backends, wasi and vm answer that they cannot.
+- `web_fetch(url)`: public http(s) pages as text. the dns answer is judged, not the name: loopback, private, link-local, CGNAT and reserved ranges (including `::ffff:` forms) are refused, every redirect hop is checked again, at most 5 redirects, 1 MB, 15 s, text content types only. the result is marked as untrusted data and long pages go to an `out#N` ref. `--web auto` enables it in `direct` mode and in `strict` only when the configured sandbox network is not `none`, because the request leaves from the host and would step around a closed sandbox network. known gap: a dns answer can change between the check and the connection (rebinding).
 - `--mode strict` (default) runs commands in the configured sandbox backend. without any isolation the command fails with exit 2 and a hint to use `--mode direct`. `direct` runs commands locally in the project folder, without isolation.
 - with a message: one turn. without it: an interactive prompt, `/exit` or end of input leaves. under `--json` use a message, stdout carries one object.
 - **ok:** `{"ok": true, "replies": ["..."], "prompt_tokens": 14, "completion_tokens": 6}`
 - **failure:** `{"ok": false, "error": "..."}`, exit 1 for the step limit or a model that keeps breaking the tool format, exit 2 for a missing config or sandbox.
-- not yet: no timeline events (`record_event`), no compaction, no git or background tools. the history lives only for the run.
+- not yet: no timeline events (`record_event`), no compaction, no `chat_search`. the history lives only for the run.
 
 ---
 
