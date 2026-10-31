@@ -11,6 +11,7 @@ from typing import Any
 
 from harness.providers.base import ChatMessage, ChatRequest
 from harness.stream import clip_lines, redact
+from harness.tools.memory import memory_block
 from harness.tools.protocol import ToolFormatError, format_result, parse_tool_calls
 from harness.tools.registry import Registry
 
@@ -27,6 +28,8 @@ SYSTEM_PROMPT = """you work inside a project folder and can use tools.
 - several blocks in one answer run in order. you get the results in the next message.
 - read a file before you edit or overwrite it. edit_file takes one exact unique piece of text.
 - run returns only a short stub. use read_output(ref, lines|tail|grep) when you need details.
+- to show the person output or code, call show_user with a reference (out#N or a file path and lines). never retype it.
+- ask_user for choices only you cannot make. remember only lasting facts, and pass quote only with their exact words.
 - when the task is done, answer in plain text without a tool block.
 """
 
@@ -48,6 +51,8 @@ class ChatLoop:
     # optional (event_type, payload) hook, same shapes as Hub.observer so the ui timeline reuses its blocks
     observer: Callable[[str, dict[str, Any]], None] | None = None
     history: list[ChatMessage] = field(default_factory=list)
+    # only what the person typed, tool results and format errors are also user-role messages but not theirs
+    typed: list[str] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
 
@@ -60,12 +65,21 @@ class ChatLoop:
             # a broken listener must never stop the agent
             pass
 
+    def __post_init__(self) -> None:
+        # tools reach the timeline and the person's words through the loop that owns them
+        ctx = self.registry.ctx
+        if ctx.emit is None:
+            ctx.emit = self._notify
+        ctx.user_texts = lambda: list(self.typed)
+
     def _messages(self) -> list[ChatMessage]:
-        system = f"{self.system_prompt}\n{self.registry.prompt()}"
+        parts = [self.system_prompt, self.registry.prompt(), memory_block(self.registry.ctx.memory)]
+        system = "\n".join(p for p in parts if p)
         return [ChatMessage(role="system", content=system), *self.history]
 
     def send(self, text: str) -> str:
         # one user turn: loops until the model answers without a tool block
+        self.typed.append(text)
         self.history.append(ChatMessage(role="user", content=text))
         format_errors = 0
         for _ in range(self.max_steps):

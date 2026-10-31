@@ -9,6 +9,7 @@ from typing import Any
 
 from harness.mcp.types import ToolResult
 from harness.sandbox.types import SandboxRunner
+from harness.tools.memory import MemoryStore
 from harness.tools.protocol import ToolCall
 from harness.tools.store import OutputStore
 
@@ -22,6 +23,20 @@ class ToolContext:
     reads: dict[str, str] = field(default_factory=dict)
     # where commands run: sandbox in strict mode, the local backend in direct mode, none means no `run`
     runner: SandboxRunner | None = None
+    # (event_type, payload) hook for the ui timeline, the chat loop wires it
+    emit: Callable[[str, dict[str, Any]], None] | None = None
+    # asks the person a form and returns {question id: answer}, None when nobody can answer
+    ask: Callable[[list[dict[str, Any]]], dict[str, str] | None] | None = None
+    # what the person typed so far, memory checks quotes against it before calling them their words
+    user_texts: Callable[[], list[str]] = field(default=lambda: [])
+    # scope name -> store, missing scope means that kind of memory is off
+    memory: dict[str, MemoryStore] = field(default_factory=dict)
+    # the current todo list, replaced whole on every todo_write
+    todos: list[dict[str, str]] = field(default_factory=list)
+
+    def notify(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self.emit is not None:
+            self.emit(event_type, payload)
 
 
 @dataclass
