@@ -6,6 +6,7 @@
   import { STATES, type DemoState } from "./fixtures";
   import KitDemo from "./demos/KitDemo.svelte";
   import ChatDemo from "./demos/ChatDemo.svelte";
+  import ComposerDemo from "./demos/ComposerDemo.svelte";
 
   interface Group {
     id: string;
@@ -15,7 +16,8 @@
   }
   const groups: Group[] = [
     { id: "kit", label: "Примитивы", view: KitDemo, states: ["normal", "loading", "error", "long"] },
-    { id: "chat", label: "Блоки чата", view: ChatDemo, states: ["normal", "loading", "empty", "error", "long", "other"] }
+    { id: "chat", label: "Блоки чата", view: ChatDemo, states: ["normal", "loading", "empty", "error", "long", "other"] },
+    { id: "composer", label: "Поле ввода", view: ComposerDemo, states: ["normal", "empty", "long", "other"] }
   ];
 
   type Theme = "light" | "dark";

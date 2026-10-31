@@ -274,3 +274,32 @@ export const JOB_RUN: JobData = { id: "j1", job: "job1", cmd: "npm run dev -- --
 export const JOB_EXIT: JobData = { id: "j2", job: "job2", cmd: "pytest -q", state: "exit", code: 0, seconds: 4.2, lines: [`${E}32m14 passed${E}0m in 0.61s`] };
 export const JOB_FAIL: JobData = { id: "j3", job: "job3", cmd: "cargo build --release", state: "exit", code: 101, seconds: 41, lines: SNIP_HUGE.lines.slice(90, 100) };
 export const JOB_KILLED: JobData = { id: "j4", job: "job4", cmd: `python -m http.server --directory ${LONG_PATH}`, state: "killed", seconds: 900, lines: [] };
+
+// ---------------------------------------------------------------- composer
+import type { MentionItem, SlashItem } from "../../lib/uiTypes";
+
+export const SLASH: SlashItem[] = [
+  { kind: "skill", name: "pdf-tools", description: "Extract text and tables from PDF files", tokens: 240 },
+  { kind: "skill", name: "release-notes", description: "Собрать заметки к релизу из коммитов", tokens: 410 },
+  { kind: "skill", name: "sql-review", description: "Проверить миграции и запросы на блокировки", tokens: 1_180 },
+  { kind: "skill", name: "broken-skill", description: "Нет описания во frontmatter", tokens: 0, disabled: true },
+  { kind: "command", name: "review", description: "Ревью текущей ветки по чек-листу проекта" },
+  { kind: "command", name: "deploy-staging", description: "Выкатить ветку на staging и прислать ссылку" },
+  { kind: "builtin", name: "context", description: "Что сейчас лежит в контексте" },
+  { kind: "builtin", name: "compact", description: "Сжать историю сейчас" },
+  { kind: "builtin", name: "compact-model", description: "Выбрать модель для резюме" },
+  { kind: "builtin", name: "skills", description: "Список скиллов" }
+];
+
+export const MENTIONS: MentionItem[] = [
+  { path: "src/", kind: "dir" },
+  { path: "src/auth/", kind: "dir" },
+  { path: "tests/", kind: "dir" },
+  { path: "src/auth/session.py", kind: "file", bytes: 4_210 },
+  { path: "src/auth/middleware.py", kind: "file", bytes: 2_890 },
+  { path: "src/auth/tokens.py", kind: "file", bytes: 1_304 },
+  { path: "tests/test_auth.py", kind: "file", bytes: 6_120 },
+  { path: "README.md", kind: "file", bytes: 812 },
+  { path: LONG_PATH, kind: "file", bytes: 182_400 },
+  { path: "docs/CONTEXT.md", kind: "file", bytes: 9_830 }
+];
