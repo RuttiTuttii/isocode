@@ -1644,15 +1644,16 @@
     }
 
     // one request for a row: spinner while it runs, a drawn check on success, a shake and a line on error
-    async function act(row, kind, payload, ctx) {
-      row.busy(true);
+    async function act(row, kind, payload, ctx, hooks) {
+      const busy = (on) => { row.busy(on); if (hooks && hooks.busy) hooks.busy(on); };
+      busy(true);
       try {
         const res = await api('POST', `/v1/admin/users/${encodeURIComponent(row.u.id)}/${kind}`, payload);
-        row.busy(false);
+        busy(false);
         return res || { ok: true };
       } catch (err) {
-        row.busy(false);
-        if (!err.handled) row.fail(errorText(err, ctx));
+        busy(false);
+        if (!err.handled) (hooks && hooks.fail ? hooks.fail : row.fail)(errorText(err, ctx));
         return null;
       }
     }
@@ -1664,10 +1665,11 @@
     }
 
     // shared with tickets: confirm, reset, show the one-time password
-    async function resetPassword(row, anchor) {
+    // hooks {busy, fail} let the ticket card show progress and errors in its own place
+    async function resetPassword(row, anchor, hooks) {
       const yes = await confirmPop(anchor, { title: `Сбросить пароль ${row.u.login}?`, text: 'Все его сессии закроются. Временный пароль покажется один раз, при входе его придётся сменить.', action: 'Сбросить', danger: true });
       if (!yes) return false;
-      const res = await act(row, 'reset-password', {}, { forbidden: 'Нет прав на сброс пароля' });
+      const res = await act(row, 'reset-password', {}, { forbidden: 'Нет прав на сброс пароля', notFound: 'Пользователь не найден' }, hooks);
       if (!res) return false;
       const temp = typeof res.temp_password === 'string' ? res.temp_password : '';
       res.temp_password = '';
@@ -1802,10 +1804,355 @@
     }
   }
 
-  // placeholder until the tickets part lands
+  /* ==================== tickets: list ==================== */
+
+  const TICKET_PAGE = (MOCK && Number(params.get('limit'))) || 50;
+  const STATUS = {
+    open: { label: 'Открыто', tab: 'Открытые', tone: 'accent' },
+    in_progress: { label: 'В работе', tab: 'В работе', tone: 'info' },
+    closed: { label: 'Закрыто', tab: 'Закрытые', tone: '' }
+  };
+  const KIND = {
+    bug: { label: 'баг', icon: 'bug', tone: 'danger' },
+    question: { label: 'вопрос', icon: 'question', tone: 'info' },
+    password_reset: { label: 'сброс пароля', icon: 'key', tone: 'warn' }
+  };
+  const SORTS = [
+    { value: 'new', label: 'Сначала новые' },
+    { value: 'old', label: 'Сначала старые' },
+    { value: 'updated', label: 'По обновлению' }
+  ];
+
+  function normTicket(t) {
+    const kind = KIND[t.kind] ? t.kind : 'question';
+    const status = STATUS[t.status] ? t.status : 'open';
+    return {
+      id: Number(t.id) || 0, kind, status,
+      user_id: String(t.user_id || ''), login: String(t.login || ''),
+      title: String(t.title || ''), body: String(t.body || ''), contact: String(t.contact || ''),
+      meta: t.meta, created_at: Number(t.created_at) || 0, updated_at: Number(t.updated_at || t.created_at) || 0,
+      closed_by: String(t.closed_by || '')
+    };
+  }
+  function kindChip(kind) {
+    const k = KIND[kind];
+    return chip(k.label, k.tone, k.icon);
+  }
+  function statusDot(status) {
+    return h('span', { class: 'sdot s-' + status + (status === 'in_progress' ? ' m-live' : ''), 'aria-hidden': 'true' });
+  }
+
   function makeTicketsView() {
-    const el = h('section', { class: 'view' }, viewHead('Обращения', h('p', { class: 'view-sub', text: 'Появится в следующей части' })));
-    return { el, load() {}, routeTo() {} };
+    const v = {
+      items: [], counts: { open: 0, in_progress: 0, closed: 0 }, loaded: false, loading: false,
+      status: 'open', kind: 'all', sort: 'new', offset: 0, hasMore: false, seq: 0,
+      selected: null, rows: new Map()
+    };
+
+    // header and the status distribution bar
+    const sub = h('p', { class: 'view-sub' });
+    const reload = iconBtn('refresh', 'Обновить обращения', () => load({ keep: true }));
+    const bar = h('div', { class: 'dist', 'aria-hidden': 'true' },
+      ...['open', 'in_progress', 'closed'].map((s, i) => h('span', { class: 'dist-seg s-' + s, vars: { '--i': i } })));
+
+    // status tabs with counts that count up
+    const countEls = {};
+    const tabItems = ['open', 'in_progress', 'closed', 'all'].map((s) => {
+      countEls[s] = h('span', { class: 'tab-count num' });
+      return { value: s, label: s === 'all' ? 'Все' : STATUS[s].tab, extra: countEls[s], id: 'st-' + s, controls: 'tk-list' };
+    });
+    const statusTabs = tabs({ label: 'Статус', cls: 'tk-tabs', value: v.status, items: tabItems, onPick: (s) => { if (s !== v.status) { v.status = s; statusTabs.set(s); load(); } } });
+
+    // kind filter: a row of pill radios
+    const kindOpts = [{ value: 'all', label: 'Все типы' }, { value: 'bug', label: 'Баги', icon: 'bug' }, { value: 'question', label: 'Вопросы', icon: 'question' }, { value: 'password_reset', label: 'Сброс пароля', icon: 'key' }];
+    const kindGroup = h('div', { class: 'kind-chips', role: 'radiogroup', 'aria-label': 'Тип обращения' });
+    const kindBtns = kindOpts.map((o, i) => {
+      const b = h('button', { type: 'button', class: 'fchip m-press', role: 'radio', 'aria-checked': String(o.value === v.kind), tabindex: o.value === v.kind ? '0' : '-1' },
+        o.icon ? icon(o.icon) : null, h('span', { text: o.label }));
+      b.addEventListener('click', () => pickKind(o.value));
+      b.addEventListener('keydown', (e) => {
+        const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (!dir) return;
+        e.preventDefault();
+        const n = (i + dir + kindOpts.length) % kindOpts.length;
+        kindBtns[n].focus();
+        pickKind(kindOpts[n].value);
+      });
+      kindGroup.appendChild(b);
+      return b;
+    });
+    function pickKind(k) {
+      if (k === v.kind) return;
+      v.kind = k;
+      kindBtns.forEach((b, j) => {
+        const on = kindOpts[j].value === k;
+        b.setAttribute('aria-checked', String(on));
+        b.tabIndex = on ? 0 : -1;
+      });
+      load();
+    }
+
+    // sort menu
+    const sortBtn = h('button', { type: 'button', class: 'pill-btn m-press', 'aria-haspopup': 'menu' }, icon('sort'), h('span', { class: 'sort-label' }), icon('chevronDown', 'chev'));
+    const syncSortLabel = () => {
+      const s = SORTS.find((x) => x.value === v.sort);
+      sortBtn.querySelector('.sort-label').textContent = s.label;
+      sortBtn.setAttribute('aria-label', 'Сортировка: ' + s.label.toLowerCase());
+    };
+    syncSortLabel();
+    sortBtn.addEventListener('click', () => {
+      menu(sortBtn, [{ heading: 'Сортировка' }].concat(SORTS.map((s) => ({
+        label: s.label, checked: v.sort === s.value,
+        onSelect: () => { v.sort = s.value; syncSortLabel(); render({ reorder: true }); }
+      }))), { label: 'Сортировка', align: 'end' });
+    });
+
+    const list = h('div', { class: 'tk-list', id: 'tk-list', role: 'list', 'aria-label': 'Обращения' });
+    const listBody = h('div', { class: 'tk-list-body' });
+    const progress = h('div', { class: 'tk-progress', 'aria-hidden': 'true' });
+    const moreBtn = btn('Показать ещё', { size: 'sm', onClick: () => load({ more: true }) });
+    const moreRow = h('div', { class: 'tk-more' }, moreBtn);
+    const listErr = messageSlot();
+    const listPane = h('div', { class: 'tk-list-pane' },
+      h('div', { class: 'tk-list-head' }, statusTabs.el, bar,
+        h('div', { class: 'tk-filters' }, kindGroup)),
+      progress, listErr.el, listBody);
+    const detailPane = h('div', { class: 'tk-detail-pane', 'aria-live': 'off' });
+    const split = h('div', { class: 'tk-split' }, listPane, detailPane);
+    v.el = h('section', { class: 'view tickets-view' }, viewHead('Обращения', sub, [sortBtn, reload]), split);
+
+    // arrows walk the list, Enter follows the link
+    list.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const items = [...list.querySelectorAll('.tk-item')];
+      const i = items.indexOf(document.activeElement);
+      if (i < 0) return;
+      e.preventDefault();
+      const n = items[Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+      n.focus();
+    });
+
+    function setCounts(c, animate) {
+      v.counts = { open: Number(c.open) || 0, in_progress: Number(c.in_progress) || 0, closed: Number(c.closed) || 0 };
+      const all = v.counts.open + v.counts.in_progress + v.counts.closed;
+      for (const s of ['open', 'in_progress', 'closed']) countTo(countEls[s], v.counts[s]);
+      countTo(countEls.all, all);
+      clear(sub);
+      const n = (x) => { const e = h('span', { class: 'num' }); countTo(e, x); return e; };
+      add(sub, [n(v.counts.open), ` ${plural(v.counts.open, 'открытое', 'открытых', 'открытых')} · `, n(v.counts.in_progress), ' в работе · ', n(all), ` ${plural(all, 'обращение', 'обращения', 'обращений')} всего`,
+        v.kind !== 'all' ? ` (${KIND[v.kind].label})` : null]);
+      // segments grow left to right as one bar: each one is scaled from its own left edge
+      [...bar.children].forEach((seg, i) => {
+        const s = ['open', 'in_progress', 'closed'][i];
+        seg.style.setProperty('--w', String(all ? v.counts[s] / all : 0));
+        if (animate) { seg.classList.remove('m-draw'); void seg.offsetWidth; seg.classList.add('m-draw'); }
+      });
+      if (v.kind === 'all' && shell) shell.setOpen(v.counts.open);
+    }
+
+    function sorted() {
+      const a = v.items.slice();
+      if (v.sort === 'old') a.sort((x, y) => x.created_at - y.created_at || x.id - y.id);
+      else if (v.sort === 'updated') a.sort((x, y) => y.updated_at - x.updated_at || y.id - x.id);
+      else a.sort((x, y) => y.created_at - x.created_at || y.id - x.id);
+      return a;
+    }
+
+    function makeRow(t) {
+      const time = h('span', { class: 'tk-time' });
+      const titleEl = h('span', { class: 'tk-title' });
+      const who = h('span', { class: 'tk-who' });
+      const dotSlot = h('span', { class: 'tk-dot' });
+      const kindSlot = h('span', { class: 'tk-kind' });
+      const a = h('a', { class: 'tk-item', href: '#/tickets/' + t.id, 'data-id': String(t.id) },
+        h('span', { class: 'tk-row1' }, dotSlot, h('span', { class: 'tk-id mono', text: '#' + t.id }), kindSlot, time),
+        titleEl, who);
+      const wrap = h('div', { class: 'tk-wrap', role: 'listitem', 'data-id': String(t.id) }, h('div', { class: 'tk-wrap-in' }, a));
+      const row = {
+        el: wrap, a, t,
+        update(n) {
+          row.t = n;
+          clear(dotSlot).appendChild(statusDot(n.status));
+          clear(kindSlot).appendChild(kindChip(n.kind));
+          titleEl.textContent = n.title || 'Без заголовка';
+          titleEl.title = n.title;
+          clear(who).appendChild(n.login ? h('span', { class: 'mono', text: n.login }) : h('span', { class: 'muted', text: 'аноним' }));
+          if (n.kind === 'password_reset' && n.login) who.appendChild(h('span', { class: 'muted', text: ' · без входа' }));
+          row.tick();
+          a.setAttribute('aria-label', `#${n.id}, ${KIND[n.kind].label}, ${STATUS[n.status].label.toLowerCase()}: ${n.title}`);
+        },
+        tick() {
+          const ts = v.sort === 'updated' ? row.t.updated_at : row.t.created_at;
+          time.textContent = relTime(ts);
+          time.title = (v.sort === 'updated' ? 'Обновлено ' : 'Создано ') + fmtDateTime(ts);
+        },
+        select(on) {
+          if (on) a.setAttribute('aria-current', 'true');
+          else a.removeAttribute('aria-current');
+        }
+      };
+      row.update(t);
+      return row;
+    }
+
+    function listSkeleton() {
+      const box = h('div', { class: 'tk-list', role: 'status', 'aria-label': 'Загрузка обращений' });
+      for (let i = 0; i < 6; i++) {
+        box.appendChild(h('div', { class: 'tk-item skel-item', 'aria-hidden': 'true' },
+          h('span', { class: 'tk-row1' }, h('span', { class: 'skel m-shimmer w25' }), h('span', { class: 'skel pill m-shimmer' })),
+          h('span', { class: 'skel m-shimmer ' + (i % 2 ? 'w80' : 'w60') }),
+          h('span', { class: 'skel m-shimmer w25' })));
+      }
+      return box;
+    }
+
+    function render(opts) {
+      const o = opts || {};
+      const items = sorted();
+      if (!items.length) {
+        const filtered = v.status !== 'all' || v.kind !== 'all';
+        clear(listBody).appendChild(stateView({
+          art: 'ticket',
+          title: v.status === 'open' && v.kind === 'all' ? 'Открытых обращений нет' : 'Здесь пусто',
+          text: filtered ? 'С такими фильтрами обращений нет.' : 'Обращения появятся, когда люди напишут из приложения.',
+          action: filtered ? btn('Показать все', { onClick: () => { v.status = 'all'; statusTabs.set('all'); if (v.kind === 'all') load(); else pickKind('all'); } }) : null
+        }));
+        moreRow.hidden = true;
+        return;
+      }
+      if (!listBody.contains(list)) clear(listBody).append(list, moreRow);
+      let entering = 0;
+      const mutate = () => {
+        const keep = new Set(items.map((t) => String(t.id)));
+        for (const el of [...list.children]) if (!keep.has(el.dataset.id) && !el.classList.contains('leaving')) el.remove();
+        items.forEach((t) => {
+          let row = v.rows.get(t.id);
+          if (!row) { row = makeRow(t); v.rows.set(t.id, row); }
+          row.select(v.selected === t.id);
+          if (!row.el.isConnected) {
+            row.el.classList.remove('row-enter');
+            row.el.style.setProperty('--i', String(Math.min(entering++, 8)));
+            void row.el.offsetWidth;
+            row.el.classList.add('row-enter');
+          }
+          list.appendChild(row.el);
+        });
+      };
+      if (o.reorder) flip(() => [...list.children], mutate);
+      else mutate();
+      moreRow.hidden = !v.hasMore;
+    }
+
+    // a list request; filters replace the list, "more" appends, keep refreshes in place
+    async function load(opts) {
+      const o = opts || {};
+      const seq = ++v.seq;
+      const offset = o.more ? v.items.length : 0;
+      const q = new URLSearchParams();
+      if (v.status !== 'all') q.set('status', v.status);
+      if (v.kind !== 'all') q.set('kind', v.kind);
+      q.set('limit', String(TICKET_PAGE));
+      q.set('offset', String(offset));
+      v.loading = true;
+      listErr.hide();
+      if (o.more) setLoading(moreBtn, true);
+      else if (!v.loaded) clear(listBody).appendChild(listSkeleton());
+      else { listPane.classList.add('is-loading'); if (o.keep) setLoadingIcon(reload, true); }
+      try {
+        const data = await api('GET', '/v1/admin/tickets?' + q.toString());
+        if (seq !== v.seq) return;
+        const got = (Array.isArray(data && data.tickets) ? data.tickets : Array.isArray(data && data.items) ? data.items : Array.isArray(data) ? data : []).map(normTicket);
+        const first = !v.loaded;
+        v.loaded = true;
+        if (o.more) {
+          const seen = new Set(v.items.map((t) => t.id));
+          v.items = v.items.concat(got.filter((t) => !seen.has(t.id)));
+        } else {
+          if (!o.keep) { for (const el of [...list.children]) el.remove(); v.rows.clear(); }
+          v.items = got;
+        }
+        for (const t of got) { const r = v.rows.get(t.id); if (r) r.update(t); }
+        v.hasMore = typeof data.total === 'number' ? v.items.length < data.total : got.length === TICKET_PAGE;
+        if (data && data.counts) setCounts(data.counts, first || !o.more);
+        render();
+      } catch (err) {
+        if (seq !== v.seq || err.handled) return;
+        if (!v.loaded) clear(listBody).appendChild(loadErrorState(err, () => load()));
+        else listErr.show(notice('danger', (o.more ? 'Не догрузилось: ' : 'Список не обновился: ') + errorText(err), btn('Повторить', { size: 'sm', onClick: () => load(o) })));
+      } finally {
+        if (seq === v.seq) {
+          v.loading = false;
+          setLoading(moreBtn, false);
+          listPane.classList.remove('is-loading');
+          setLoadingIcon(reload, false);
+        }
+      }
+    }
+
+    // a ticket changed in the detail: update its row, move counts, drop it if the filter no longer fits
+    function applyChange(t, prevStatus) {
+      const i = v.items.findIndex((x) => x.id === t.id);
+      if (prevStatus && prevStatus !== t.status) {
+        const c = Object.assign({}, v.counts);
+        c[prevStatus] = Math.max(0, c[prevStatus] - 1);
+        c[t.status] += 1;
+        setCounts(c, false);
+      }
+      if (i < 0) return;
+      v.items[i] = t;
+      const row = v.rows.get(t.id);
+      if (row) { row.update(t); replay(row.a, 'flash-ok'); }
+      if (v.status !== 'all' && t.status !== v.status) {
+        v.items.splice(i, 1);
+        if (row) {
+          // the row folds its height away and fades, neighbours close the gap
+          row.el.classList.add('leaving');
+          animateOut(row.el, 'tk-leave', '--dur-base').then(() => {
+            row.el.remove();
+            row.el.classList.remove('leaving', 'tk-leave');
+            v.rows.delete(t.id);
+            if (!v.items.length) render();
+          });
+        }
+      } else if (v.sort === 'updated') {
+        render({ reorder: true });
+      }
+    }
+
+    function select(id) {
+      v.selected = id;
+      for (const [rid, row] of v.rows) row.select(rid === id);
+      split.classList.toggle('has-detail', id != null);
+    }
+
+    const detail = makeTicketDetail({
+      pane: detailPane,
+      onChange: applyChange,
+      close: () => { location.hash = '#/tickets'; },
+      focusRow: (id) => { const r = v.rows.get(id); if (r && r.a.isConnected) r.a.focus({ preventScroll: false }); }
+    });
+
+    // relative times stay fresh while the page is open
+    const ticker = setInterval(() => { for (const r of v.rows.values()) if (r.el.isConnected) r.tick(); }, 60000);
+
+    v.load = () => load();
+    v.routeTo = (id) => {
+      const prev = v.selected;
+      select(id);
+      if (id == null) { detail.close(prev); return; }
+      if (id !== prev || !detail.isOpen()) detail.open(id);
+      const r = v.rows.get(id);
+      if (r && r.el.isConnected) r.a.scrollIntoView({ block: 'nearest' });
+    };
+    v.dispose = () => clearInterval(ticker);
+    return v;
+  }
+
+  // placeholder detail until the next part
+  function makeTicketDetail({ pane }) {
+    let current = null;
+    pane.appendChild(stateView({ art: 'ticket', title: 'Выбери обращение', text: 'Переписка и действия появятся здесь.' }));
+    return { open(id) { current = id; }, close() { current = null; }, isOpen: () => current != null };
   }
 
   document.addEventListener('DOMContentLoaded', main);

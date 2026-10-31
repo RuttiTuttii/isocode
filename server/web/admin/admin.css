@@ -815,3 +815,76 @@ textarea.input { height: auto; min-height: 84px; padding: var(--space-2) var(--s
   .users-table .tr-main .c-date { grid-area: date; }
   .users-table .tr-main .c-act { grid-area: act; }
 }
+
+/* ---------- tickets: list on the left, detail on the right ---------- */
+.tk-split { display: grid; grid-template-columns: var(--list-w) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
+.tk-list-pane, .tk-detail-pane { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-1); }
+.tk-list-pane { position: sticky; top: calc(var(--topbar-h) + var(--space-4)); display: flex; flex-direction: column; max-height: calc(100vh - var(--topbar-h) - var(--space-6)); overflow: hidden; }
+.tk-list-head { display: grid; gap: var(--space-3); padding: 0 var(--space-3) var(--space-3); border-bottom: 1px solid var(--border); background: var(--surface); }
+.tk-tabs { height: 40px; margin: 0 calc(var(--space-3) * -1); padding: 0 var(--space-2); border-bottom: 1px solid var(--border); gap: 0; }
+.tk-tabs .tab { padding: 0 var(--space-2); font-size: var(--fs-xs); gap: 6px; }
+.tab-count { min-width: 1.4em; padding: 1px 5px; border-radius: var(--radius-pill); background: var(--surface-sunken); color: var(--text-muted); font-size: var(--fs-2xs); text-align: center; transition: background-color var(--dur-base) var(--ease-standard), color var(--dur-base) var(--ease-standard); }
+.tab[aria-selected="true"] .tab-count { background: var(--accent-soft); color: var(--accent-text); }
+
+/* distribution of statuses: three segments in one 4px bar, drawn left to right in a cascade */
+.dist { display: flex; gap: 2px; height: 4px; border-radius: var(--radius-pill); overflow: hidden; background: var(--surface-sunken); }
+.dist-seg { flex: var(--w, 0) 1 0; min-width: 0; transform-origin: left center; }
+.dist-seg.m-draw { animation-delay: calc(var(--i, 0) * var(--stagger) * 3); }
+.dist-seg.s-open { background: var(--mark-accent); }
+.dist-seg.s-in_progress { background: var(--mark-info); }
+.dist-seg.s-closed { background: var(--border-strong); }
+
+.tk-filters { display: flex; align-items: center; gap: var(--space-2); }
+.kind-chips { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
+.fchip, .pill-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 24px; padding: 0 var(--space-2);
+  border: 1px solid var(--border); border-radius: var(--radius-pill);
+  background: var(--surface-raised); color: var(--text-muted);
+  font-size: var(--fs-2xs); font-weight: 500; white-space: nowrap;
+}
+.fchip .ic, .pill-btn .ic { width: 12px; height: 12px; }
+.fchip:hover, .pill-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.fchip[aria-checked="true"] { background: var(--text); border-color: var(--text); color: var(--text-inverse); }
+.pill-btn { flex: none; }
+.pill-btn .chev { transition: transform var(--dur-base) var(--ease-out); }
+.pill-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+
+.tk-progress { height: 2px; flex: none; opacity: 0; transition: opacity var(--dur-fast) var(--ease-standard); background: linear-gradient(100deg, transparent 20%, var(--accent) 50%, transparent 80%) 0 0 / 200% 100%; animation: m-shimmer 1.6s linear infinite; }
+.tk-list-pane.is-loading .tk-progress { opacity: 1; }
+.tk-list-pane.is-loading .tk-list { opacity: 0.55; transition: opacity var(--dur-base) var(--ease-standard); }
+.tk-list-pane > .collapse .notice { margin: var(--space-2) var(--space-3) 0; }
+.tk-list-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tk-list-body .state { padding: var(--space-7) var(--space-4); }
+.tk-list { display: grid; padding: var(--space-1); }
+
+.tk-wrap { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--dur-base) var(--ease-in), opacity var(--dur-fast) var(--ease-in); }
+.tk-wrap-in { min-height: 0; overflow: hidden; }
+.tk-wrap.tk-leave { grid-template-rows: 0fr; opacity: 0; animation: fade-out var(--dur-base) var(--ease-in) both; }
+.tk-item {
+  position: relative; display: grid; gap: 3px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm); color: var(--text); text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+.tk-wrap + .tk-wrap .tk-item::before { content: ""; position: absolute; top: 0; left: var(--space-3); right: var(--space-3); height: 1px; background: var(--border); transition: opacity var(--dur-fast) var(--ease-standard); }
+.tk-item:hover { background: color-mix(in oklab, var(--text) 4%, transparent); }
+.tk-item[aria-current="true"] { background: var(--accent-soft); }
+.tk-item[aria-current="true"]::after { content: ""; position: absolute; left: 0; top: var(--space-3); bottom: var(--space-3); width: 2px; border-radius: 2px; background: var(--accent-strong); animation: m-pop var(--dur-slow) var(--ease-spring) both; }
+.tk-item[aria-current="true"]::before, .tk-wrap:has(.tk-item[aria-current="true"]) + .tk-wrap .tk-item::before, .tk-wrap:has(.tk-item:hover) + .tk-wrap .tk-item::before, .tk-item:hover::before { opacity: 0; }
+.tk-row1 { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.tk-id { font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.tk-time { margin-left: auto; font-size: var(--fs-2xs); color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tk-title { font-weight: 600; line-height: var(--lh-snug); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.tk-who { font-size: var(--fs-xs); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-who .mono { color: var(--text-muted); }
+.tk-dot { display: inline-grid; place-items: center; width: 10px; }
+.skel-item { gap: var(--space-2); }
+
+.sdot { position: relative; display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
+.sdot.s-open { color: var(--mark-accent); background: var(--mark-accent); }
+.sdot.s-in_progress { color: var(--mark-info); background: var(--mark-info); }
+.sdot.s-closed { background: transparent; box-shadow: inset 0 0 0 1.5px var(--border-strong); }
+
+.tk-more { display: flex; justify-content: center; padding: var(--space-2) var(--space-3) var(--space-3); }
+.tk-detail-pane { min-height: 420px; }
