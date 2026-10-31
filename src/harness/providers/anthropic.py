@@ -6,10 +6,33 @@ import time
 
 import httpx
 
-from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError
+from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError, ToolCallRequest
 
 # anthropic wants this version header, otherwise it 400s
 _ANTHROPIC_VERSION = "2023-06-01"
+
+
+def wire_messages(messages: list[ChatMessage]) -> list[dict]:
+    # neutral history to anthropic blocks: tool calls are tool_use blocks, results are tool_result blocks
+    # in a user message, and results of one assistant turn have to share that single message
+    out: list[dict] = []
+    for m in messages:
+        if m.role == "tool":
+            block = {"type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content}
+            last = out[-1] if out else None
+            if last and last["role"] == "user" and isinstance(last["content"], list) and all(
+                b["type"] == "tool_result" for b in last["content"]
+            ):
+                last["content"].append(block)
+            else:
+                out.append({"role": "user", "content": [block]})
+        elif m.tool_calls:
+            blocks: list[dict] = [{"type": "text", "text": m.content}] if m.content else []
+            blocks += [{"type": "tool_use", "id": c.id, "name": c.name, "input": c.args} for c in m.tool_calls]
+            out.append({"role": "assistant", "content": blocks})
+        else:
+            out.append({"role": m.role, "content": m.content})
+    return out
 
 
 class AnthropicAdapter:
@@ -63,10 +86,14 @@ class AnthropicAdapter:
             "model": request.model,
             "max_tokens": request.max_tokens,
             "temperature": request.temperature,
-            "messages": [{"role": m.role, "content": m.content} for m in rest],
+            "messages": wire_messages(rest),
         }
         if system_parts:
             payload["system"] = "\n".join(system_parts)
+        if request.tools:
+            payload["tools"] = [
+                {"name": t.name, "description": t.description, "input_schema": t.parameters} for t in request.tools
+            ]
         started = time.monotonic()
         try:
             resp = httpx.post(
@@ -84,11 +111,17 @@ class AnthropicAdapter:
             data = resp.json()
             blocks = data.get("content", [])
             text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            calls = [
+                ToolCallRequest(id=str(b.get("id", "")), name=str(b.get("name", "")), args=b["input"] if isinstance(b.get("input"), dict) else {},
+                                error="" if isinstance(b.get("input"), dict) else "input must be a json object")
+                for b in blocks if b.get("type") == "tool_use"
+            ]
             usage = data.get("usage", {})
         except (ValueError, KeyError) as exc:
             raise ProviderError(self.name, f"bad response shape: {exc}") from exc
         return ChatResponse(
             text=text,
+            tool_calls=calls,
             model=data.get("model", request.model),
             prompt_tokens=int(usage.get("input_tokens", 0)),
             completion_tokens=int(usage.get("output_tokens", 0)),
