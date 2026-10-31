@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from harness.mcp.servers import McpManager, load_specs
 from harness.providers.gateway import build_gateway
 from harness.skills import SkillManager
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
+from harness.tools.context import DEFAULT_WINDOW
 from harness.tools.fs import register_fs
 from harness.tools.git import register_git
 from harness.tools.inputs import InputError, expand_input, load_commands
@@ -74,6 +77,67 @@ def _ask_terminal(questions: list[dict[str, Any]]) -> dict[str, str] | None:
     return answers or None
 
 
+def resolve_window(requested: int, config: HarnessConfig, provider: str) -> int:
+    # --context-window wins, then the provider's own setting, then the default guess
+    if requested > 0:
+        return requested
+    configured = next((p.context_window for p in config.providers if p.name == provider), 0)
+    return configured or DEFAULT_WINDOW
+
+
+def _compact_state_path() -> Path:
+    from harness.projects import user_root
+
+    return user_root() / "compact.json"
+
+
+def load_compact_target() -> tuple[str, str] | None:
+    # the model that writes summaries is chosen once and remembered across sessions
+    try:
+        data = json.loads(_compact_state_path().read_text(encoding="utf-8"))
+        return (str(data["provider"]), str(data["model"]))
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def save_compact_target(provider: str, model: str) -> None:
+    path = _compact_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"provider": provider, "model": model}, indent=1), encoding="utf-8")
+
+
+def make_compact_chooser(gateway: Any, provider: str, model: str):
+    # the first compaction stops and asks which model writes the summary: a cheap one is enough for that job
+    def choose() -> tuple[str, str] | None:
+        try:
+            others = [m for m in gateway.available_models(provider) if m != model][:7]
+        except Exception:
+            others = []
+        options = [model, *others]
+        width = max(40, min(shutil.get_terminal_size((80, 24)).columns, 100))
+        bar = "+" + "-" * (width - 2) + "+"
+
+        def line(text: str) -> str:
+            return "| " + text[: width - 4].ljust(width - 4) + " |"
+
+        print("\n".join([
+            bar, line("Context compaction"), line(""),
+            line("The conversation is long, older messages will become a short summary."),
+            line("Choose the model that writes it. A cheaper model is fine for this."),
+            line("The choice is saved, change it later with /compact-model."), line(""),
+            *[line(f"{i}. {m}" + ("   (same as the chat, default)" if i == 1 else "")) for i, m in enumerate(options, 1)],
+            bar,
+        ]))
+        try:
+            raw = input(f"model [1-{len(options)}, enter = 1] > ").strip()
+        except EOFError:
+            return None
+        picked = options[int(raw) - 1] if raw.isdigit() and 1 <= int(raw) <= len(options) else options[0]
+        return (provider, picked)
+
+    return choose
+
+
 def _observer(args: argparse.Namespace):
     # snippets and the todo list reach the terminal, under --json they go to stderr so stdout stays one object
     def on_event(kind: str, payload: dict[str, Any]) -> None:
@@ -86,6 +150,10 @@ def _observer(args: argparse.Namespace):
             tell(args, f"--- {payload['title']} [{payload['kind']}] {payload['source']}:{nums[0]}-{nums[-1]}")
             for line in payload["lines"]:
                 tell(args, line)
+        elif kind == "compaction":
+            tell(args, f"[{'auto ' if payload['auto'] else ''}compacted: ~{payload['before']} -> ~{payload['after']} tokens, {payload['model']}]")
+        elif kind == "compaction_failed":
+            tell(args, f"[compaction failed: {payload['error']}]")
         elif kind == "todo":
             tell(args, "todo: " + "; ".join(f"[{i['status']}] {i['content']}" for i in payload["items"]))
 
@@ -157,7 +225,11 @@ def cmd_chat(args: argparse.Namespace) -> int:
         gateway=build_gateway(config, root), provider=provider,
         model=resolve_model(config, provider, args.model), registry=registry, max_steps=int(args.max_steps),
         observer=_observer(args), native=resolve_native(args.tools, config, provider), skills=skills,
+        window=resolve_window(args.context_window, config, provider), auto_compact=args.auto_compact == "on",
+        mcp=manager, compact_target=load_compact_target(), save_compact_target=save_compact_target,
     )
+    if interactive:
+        loop.choose_compact_target = make_compact_chooser(loop.gateway, provider, loop.model)
     if args.mode == "direct":
         tell(args, "mode direct: commands run on this machine without isolation")
     replies: list[str] = []
@@ -185,6 +257,20 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 if text == "/skills":
                     _print_skills(args, skills)
                     continue
+                if text == "/context":
+                    tell(args, loop.context_report().render())
+                    continue
+                if text == "/compact-model":
+                    loop.compact_target = None
+                    loop.choose_compact_target = make_compact_chooser(loop.gateway, provider, loop.model)
+                    tell(args, "compaction model: {}/{}".format(*loop._target()))
+                    continue
+                if text == "/compact" or text.startswith("/compact "):
+                    try:
+                        tell(args, loop.compact(text[len("/compact"):].strip()))
+                    except ChatLoopError as exc:
+                        tell(args, str(exc))
+                    continue
                 if text:
                     try:
                         turn(text)
@@ -202,7 +288,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
         except Exception:
             pass
     if is_json(args):
-        emit_ok({"replies": replies, "prompt_tokens": loop.prompt_tokens, "completion_tokens": loop.completion_tokens})
+        emit_ok({"replies": replies, "prompt_tokens": loop.prompt_tokens, "completion_tokens": loop.completion_tokens,
+                 "context": loop.context_report().as_dict()})
     return 0
 
 
@@ -220,6 +307,8 @@ def register_chat_command(sub, json_parent=None) -> None:
                         help="auto: native tool calls for openai and anthropic providers, text blocks otherwise")
     chat_p.add_argument("--web", choices=("auto", "on", "off"), default="auto",
                         help="web_fetch: auto is on in direct mode and where the sandbox network is not none")
+    chat_p.add_argument("--context-window", default=0, type=int, help="tokens the model reads at once, default from the provider config")
+    chat_p.add_argument("--auto-compact", choices=("on", "off"), default="on")
     chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)
     chat_p.set_defaults(func=cmd_chat)
 

@@ -384,3 +384,88 @@ def test_skill_cli_list_show_switch_and_check(tmp_path: Path, capsys) -> None:
     assert main(["skill", "show", "good", "--root", root, "--json"]) == 0
     assert "be strict" in json.loads(capsys.readouterr().out.splitlines()[-1])["text"]
     assert main(["skill", "on", "ghost", "--root", root]) == 2
+
+
+class _LongAnswers:
+    # long chat answers so a small window fills up, a canned summary for the compaction call
+    def __init__(self):
+        self.models: list[str] = []
+
+    def chat(self, provider, request, timeout_s=60.0):
+        self.models.append(request.model)
+        if request.messages[0].content.startswith("you write a handoff summary"):
+            return ChatResponse(text="goal: test run", model=request.model, prompt_tokens=700, completion_tokens=40)
+        return ChatResponse(text="word " * 240, model=request.model, prompt_tokens=400, completion_tokens=300)
+
+    def available_models(self, provider):
+        return ["chat-model", "cheap-summarizer", "other-model"]
+
+
+def test_context_window_priority_and_json_report(tmp_path: Path, monkeypatch, capsys) -> None:
+    from harness.config import HarnessConfig, ProviderConfig
+
+    cfg = HarnessConfig(providers=[ProviderConfig(name="o", protocol_type="openai", base_url="http://x", api_key="k", context_window=64_000)])
+    assert chat_cli.resolve_window(0, cfg, "o") == 64_000 and chat_cli.resolve_window(9_000, cfg, "o") == 9_000
+    assert chat_cli.resolve_window(0, cfg, "missing") == 128_000
+    root = _project(tmp_path)
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Script("fine"))
+    assert main(["chat", "hi", "--root", str(root), "--mode", "direct", "--tools", "text", "--context-window", "20000", "--json"]) == 0
+    ctx = json.loads(capsys.readouterr().out)["context"]
+    assert ctx["window"] == 20_000 and ctx["estimate"] is True
+    assert [s["name"] for s in ctx["segments"]][:2] == ["system prompt", "tools"] and ctx["segments"][-1]["name"] == "messages"
+
+
+def test_repl_context_compact_and_the_model_choice_are_remembered(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = _project(tmp_path)
+    gateway = _LongAnswers()
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: gateway)
+    inputs = iter(["hello", "/context", "/compact", "/compact-model", "2", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+    assert main(["chat", "--root", str(root), "--mode", "direct", "--tools", "text", "--model", "chat-model", "--context-window", "30000"]) == 0
+    out = capsys.readouterr().out
+    assert "context: ~" in out and "estimate: characters / 4" in out and "free" in out and "compaction reserve" in out
+    assert "nothing to compact" in out
+    assert "Context compaction" in out and "1. chat-model   (same as the chat, default)" in out and "2. cheap-summarizer" in out
+    assert "compaction model: fake/cheap-summarizer" in out
+    # the choice survives the session
+    assert json.loads((tmp_path / "home" / "compact.json").read_text()) == {"provider": "fake", "model": "cheap-summarizer"}
+    assert chat_cli.load_compact_target() == ("fake", "cheap-summarizer")
+
+
+def test_auto_compaction_runs_in_a_chat_session_with_the_saved_model(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = _project(tmp_path)
+    chat_cli.save_compact_target("fake", "cheap-summarizer")
+    gateway = _LongAnswers()
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: gateway)
+    inputs = iter([f"question {i}" for i in range(14)] + ["/context", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+    assert main(["chat", "--root", str(root), "--mode", "direct", "--tools", "text", "--context-window", "3000"]) == 0
+    out = capsys.readouterr().out
+    assert "[auto compacted: ~" in out and "fake/cheap-summarizer]" in out and "cheap-summarizer" in gateway.models
+    assert "billed compaction" in out and "summary ~" in out
+
+
+def test_auto_compact_can_be_switched_off(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = _project(tmp_path)
+    gateway = _LongAnswers()
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: gateway)
+    inputs = iter([f"question {i}" for i in range(14)] + ["/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+    assert main(["chat", "--root", str(root), "--mode", "direct", "--tools", "text", "--context-window", "3000", "--auto-compact", "off"]) == 0
+    assert "compacted" not in capsys.readouterr().out and "cheap-summarizer" not in gateway.models
+
+
+def test_chooser_defaults_to_the_chat_model_and_tolerates_bad_input(monkeypatch, capsys) -> None:
+    gw = _LongAnswers()
+    for answer, expected in (("", "chat-model"), ("2", "cheap-summarizer"), ("99", "chat-model"), ("x", "chat-model")):
+        monkeypatch.setattr("builtins.input", lambda prompt="", a=answer: a)
+        assert chat_cli.make_compact_chooser(gw, "p", "chat-model")() == ("p", expected)
+    monkeypatch.setattr("builtins.input", lambda prompt="": (_ for _ in ()).throw(EOFError))
+    assert chat_cli.make_compact_chooser(gw, "p", "chat-model")() is None
+
+    class _NoList:
+        def available_models(self, provider):
+            raise RuntimeError("offline")
+
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    assert chat_cli.make_compact_chooser(_NoList(), "p", "m")() == ("p", "m")
