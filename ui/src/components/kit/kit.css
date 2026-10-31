@@ -1,0 +1,26 @@
+/* shared one-shot effects of the kit, global on purpose: any row can call replay(el, "k-shake") */
+
+/* an error shakes a row once, 4px, 280ms (base + half an instant) */
+.k-shake { animation: k-shake calc(var(--dur-base) + var(--dur-instant) / 2) var(--ease-standard) 1; }
+@keyframes k-shake {
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(2px); }
+}
+
+/* a row that was just jumped to glows once and fades back */
+.k-flash { animation: k-flash calc(var(--dur-slower) + var(--dur-slow) + var(--dur-instant)) var(--ease-in-out) 1; }
+@keyframes k-flash {
+  0%, 40% { background-color: var(--accent-soft); }
+}
+
+/* read by screen readers, invisible on screen */
+.k-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
