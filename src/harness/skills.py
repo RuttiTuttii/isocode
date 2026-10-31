@@ -150,7 +150,9 @@ def skills_block(skills: list[Skill], budget: int = 3000) -> str:
         used += len(line) + 1
     if not lines:
         return ""
-    return "skills available, call skill_load with the name when the task matches, load only what you need:\n" + "\n".join(lines)
+    head = ("skills available. before you start, check this list: if a description matches the task or the kind of "
+            "answer you are about to write, call skill_load with its name first and follow it. load only what you need:\n")
+    return head + "\n".join(lines)
 
 
 class SkillManager:
