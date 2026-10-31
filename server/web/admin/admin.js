@@ -1,0 +1,990 @@
+/* isocode admin page: plain DOM, no framework, no build step.
+   security rules of this file: text from the server reaches the DOM only through textContent and text nodes,
+   there is no innerHTML anywhere, requests go to the same origin and only to /v1/auth/* and /v1/admin/* */
+(function () {
+  'use strict';
+
+  /* ==================== boot: theme and motion before the first paint ==================== */
+
+  const params = new URLSearchParams(location.search);
+  const MOCK = params.get('mock') === '1';
+  const THEME_KEY = 'isocode.admin.theme';
+  const SESSION_KEY = 'isocode.admin.session';
+  const THEMES = ['light', 'dark', 'system'];
+  const html = document.documentElement;
+
+  function storedTheme() {
+    try {
+      const v = localStorage.getItem(THEME_KEY);
+      return THEMES.includes(v) ? v : 'system';
+    } catch (_) {
+      return 'system';
+    }
+  }
+  // ?theme= wins for this visit only, the stored choice changes only through the switch in the top bar
+  const urlTheme = THEMES.includes(params.get('theme')) ? params.get('theme') : null;
+  html.dataset.theme = urlTheme || storedTheme();
+  const urlMotion = params.get('motion');
+  if (['off', 'reduced', 'full'].includes(urlMotion)) html.dataset.motion = urlMotion;
+
+  /* ==================== small helpers ==================== */
+
+  // element factory. strings become text nodes, so server data can never turn into markup
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    if (props) setProps(el, props);
+    add(el, kids);
+    return el;
+  }
+  function setProps(el, props) {
+    for (const k of Object.keys(props)) {
+      const v = props[k];
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = String(v);
+      else if (k === 'value') el.value = v;
+      else if (k === 'on') for (const ev of Object.keys(v)) el.addEventListener(ev, v[ev]);
+      else if (k === 'vars') for (const n of Object.keys(v)) el.style.setProperty(n, String(v[n]));
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+  }
+  function add(el, kids) {
+    for (const kid of kids) {
+      if (kid == null || kid === false) continue;
+      if (Array.isArray(kid)) add(el, kid);
+      else if (kid instanceof Node) el.appendChild(kid);
+      else el.appendChild(document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+  function clear(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+    return el;
+  }
+  const $ = (sel, scope) => (scope || document).querySelector(sel);
+  const sleep = (t) => new Promise((r) => setTimeout(r, t));
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+  // motion tokens read at call time, so "?motion=off" and the system setting apply to JS animations too
+  function cssVar(name) {
+    return getComputedStyle(html).getPropertyValue(name).trim();
+  }
+  function ms(name) {
+    const v = cssVar(name);
+    if (v.endsWith('ms')) return parseFloat(v);
+    if (v.endsWith('s')) return parseFloat(v) * 1000;
+    return 0;
+  }
+
+  // waits for the element's own animation to end, with a timeout in case it never runs
+  function animateOut(el, cls, durName) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        el.removeEventListener('animationend', onEnd);
+        resolve();
+      };
+      const onEnd = (e) => { if (e.target === el) finish(); };
+      el.addEventListener('animationend', onEnd);
+      setTimeout(finish, ms(durName) + 80);
+      el.classList.add(cls);
+    });
+  }
+
+  // restart a one-shot class animation (shake, flash)
+  function replay(el, cls) {
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    el.addEventListener('animationend', function off(e) {
+      if (e.target !== el) return;
+      el.classList.remove(cls);
+      el.removeEventListener('animationend', off);
+    });
+  }
+
+  // FLIP: rows keep their place on screen while the list reorders, then glide to the new spot
+  function flip(getItems, mutate) {
+    const before = new Map();
+    for (const el of getItems()) before.set(el, el.getBoundingClientRect().top);
+    mutate();
+    const d = ms('--dur-slow');
+    if (d < 20) return;
+    const easing = cssVar('--ease-out') || 'ease-out';
+    for (const el of getItems()) {
+      const top = before.get(el);
+      if (top == null) continue;
+      const dy = top - el.getBoundingClientRect().top;
+      if (Math.abs(dy) < 1) continue;
+      el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: d, easing });
+    }
+  }
+
+  // numbers count to their new value instead of being swapped
+  function countTo(el, to) {
+    const from = typeof el._value === 'number' ? el._value : 0;
+    el._value = to;
+    cancelAnimationFrame(el._raf);
+    const d = ms('--dur-slower');
+    if (from === to || d < 20 || document.hidden) {
+      el.textContent = fmtNum(to);
+      return;
+    }
+    const t0 = performance.now();
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / d);
+      const e = 1 - Math.pow(1 - p, 3);
+      el.textContent = fmtNum(Math.round(from + (to - from) * e));
+      if (p < 1) el._raf = requestAnimationFrame(step);
+    };
+    el._raf = requestAnimationFrame(step);
+  }
+
+  let announcer = null;
+  function announce(text) {
+    if (!announcer) return;
+    announcer.textContent = '';
+    requestAnimationFrame(() => { announcer.textContent = text; });
+  }
+
+  /* ==================== formatting ==================== */
+
+  const NBSP = ' ';
+  function fmtNum(n) {
+    return String(Math.trunc(n)).replace(/\B(?=(\d{3})+(?!\d))/g, NBSP);
+  }
+  function plural(n, one, few, many) {
+    const a = Math.abs(n) % 100;
+    const b = a % 10;
+    if (a > 10 && a < 20) return many;
+    if (b === 1) return one;
+    if (b >= 2 && b <= 4) return few;
+    return many;
+  }
+  // the spec stores unix seconds; milliseconds are accepted too, just in case
+  function toMs(ts) {
+    const n = Number(ts) || 0;
+    return n > 1e12 ? n : n * 1000;
+  }
+  const MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+  const pad = (n) => String(n).padStart(2, '0');
+  function fmtDate(ts) {
+    const d = new Date(toMs(ts));
+    return `${d.getDate()}${NBSP}${MONTHS[d.getMonth()]}${NBSP}${d.getFullYear()}`;
+  }
+  function fmtDateTime(ts) {
+    const d = new Date(toMs(ts));
+    return `${fmtDate(ts)}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function fmtTime(ts) {
+    const d = new Date(toMs(ts));
+    const now = new Date();
+    const same = d.toDateString() === now.toDateString();
+    return same ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${d.getDate()}${NBSP}${MONTHS[d.getMonth()]}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function relTime(ts) {
+    const s = Math.max(0, Math.round((Date.now() - toMs(ts)) / 1000));
+    if (s < 60) return 'только что';
+    const m = Math.round(s / 60);
+    if (m < 60) return `${m}${NBSP}мин назад`;
+    const hrs = Math.round(m / 60);
+    if (hrs < 24) return `${hrs}${NBSP}ч назад`;
+    const days = Math.round(hrs / 24);
+    if (days === 1) return 'вчера';
+    if (days < 7) return `${days}${NBSP}${plural(days, 'день', 'дня', 'дней')} назад`;
+    const d = new Date(toMs(ts));
+    const thisYear = d.getFullYear() === new Date().getFullYear();
+    return thisYear ? `${d.getDate()}${NBSP}${MONTHS[d.getMonth()]}` : fmtDate(ts);
+  }
+
+  /* ==================== icons: inline svg built from static shapes, never from data ==================== */
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ICONS = {
+    user: [['circle', { cx: 8, cy: 5.5, r: 2.5 }], ['path', { d: 'M3.2 13.5c.7-2.3 2.6-3.5 4.8-3.5s4.1 1.2 4.8 3.5' }]],
+    users: [['circle', { cx: 6, cy: 5.5, r: 2.2 }], ['path', { d: 'M1.8 13c.6-2 2.2-3 4.2-3s3.6 1 4.2 3' }], ['path', { d: 'M10.5 3.6a2.2 2.2 0 0 1 0 4.1M12 10.2c1.1.4 1.9 1.4 2.2 2.8' }]],
+    inbox: [['path', { d: 'M2.5 9.5 4.2 3.8c.1-.5.6-.8 1.1-.8h5.4c.5 0 1 .3 1.1.8l1.7 5.7v2.7c0 .6-.4 1-1 1h-9c-.6 0-1-.4-1-1z' }], ['path', { d: 'M2.5 9.5h3l.8 1.5h3.4l.8-1.5h3' }]],
+    lock: [['rect', { x: 3.5, y: 7, width: 9, height: 6.5, rx: 1.5 }], ['path', { d: 'M5.5 7V5a2.5 2.5 0 0 1 5 0v2' }]],
+    eye: [['path', { d: 'M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z' }], ['circle', { cx: 8, cy: 8, r: 1.9 }]],
+    eyeOff: [['path', { d: 'M6.6 4C7 3.9 7.5 3.8 8 3.8c4 0 6.2 4.2 6.2 4.2s-.6 1.2-1.8 2.3M4.3 5.2C2.7 6.4 1.8 8 1.8 8S4 12.2 8 12.2c1.2 0 2.2-.4 3.1-.9' }], ['path', { d: 'M2.5 2.5l11 11' }], ['path', { d: 'M6.7 6.7a1.9 1.9 0 0 0 2.6 2.6' }]],
+    sun: [['circle', { cx: 8, cy: 8, r: 2.6 }], ['path', { d: 'M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M3.6 12.4l1-1M11.4 4.6l1-1' }]],
+    moon: [['path', { d: 'M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.5 5.5 0 1 0 6.8 6.8z' }]],
+    monitor: [['rect', { x: 2, y: 3, width: 12, height: 8, rx: 1.3 }], ['path', { d: 'M6 13.5h4M8 11v2.5' }]],
+    search: [['circle', { cx: 7, cy: 7, r: 4.2 }], ['path', { d: 'M10.2 10.2 13.5 13.5' }]],
+    more: [['path', { d: 'M3.6 8h.01M8 8h.01M12.4 8h.01', 'stroke-width': 2.2 }]],
+    chevronDown: [['path', { d: 'M4.5 6.5 8 10l3.5-3.5' }]],
+    chevronLeft: [['path', { d: 'M9.5 4.5 6 8l3.5 3.5' }]],
+    arrowUp: [['path', { d: 'M8 12.5v-9M4.5 7 8 3.5 11.5 7' }]],
+    check: [['path', { d: 'M3.5 8.5 6.6 11.5 12.5 4.8', pathLength: 1 }]],
+    x: [['path', { d: 'M4.5 4.5l7 7M11.5 4.5l-7 7' }]],
+    alert: [['path', { d: 'M8 2.6 14 13H2z' }], ['path', { d: 'M8 6.6v3M8 11.4h.01' }]],
+    info: [['circle', { cx: 8, cy: 8, r: 6 }], ['path', { d: 'M8 7.4v3.6M8 5.2h.01' }]],
+    key: [['circle', { cx: 5.2, cy: 10.8, r: 2.5 }], ['path', { d: 'M7 9 12.8 3.2M10.6 5.4l1.6 1.6M11.8 4.2l1.4 1.4' }]],
+    shield: [['path', { d: 'M8 1.8 13 3.6v4c0 3.1-2.1 5.6-5 6.6-2.9-1-5-3.5-5-6.6v-4z' }]],
+    ban: [['circle', { cx: 8, cy: 8, r: 5.6 }], ['path', { d: 'M4 4l8 8' }]],
+    unlock: [['rect', { x: 3.5, y: 7, width: 9, height: 6.5, rx: 1.5 }], ['path', { d: 'M5.5 7V5a2.5 2.5 0 0 1 4.8-1' }]],
+    refresh: [['path', { d: 'M13 8a5 5 0 1 1-1.5-3.6' }], ['path', { d: 'M13 2.8v2.6h-2.6' }]],
+    logout: [['path', { d: 'M6.5 13.5H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h2.5' }], ['path', { d: 'M10.5 11 13.5 8l-3-3M13.5 8H6.5' }]],
+    bug: [['rect', { x: 5, y: 5, width: 6, height: 8, rx: 3 }], ['path', { d: 'M6 5a2 2 0 0 1 4 0M8 8v5M2.5 9h2.5M11 9h2.5M3 5.5l2 1M13 5.5l-2 1M3 13l2-1.5M13 13l-2-1.5' }]],
+    question: [['circle', { cx: 8, cy: 8, r: 6 }], ['path', { d: 'M6.3 6.2A1.8 1.8 0 0 1 9.8 6.6c0 1.2-1.8 1.4-1.8 2.6M8 11.4h.01' }]],
+    send: [['path', { d: 'M13.8 2.2 7 9M13.8 2.2 9.6 13.8 7 9 2.2 6.4z' }]],
+    copy: [['rect', { x: 5.5, y: 5.5, width: 8, height: 8, rx: 1.5 }], ['path', { d: 'M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5' }]],
+    sort: [['path', { d: 'M3 4.5h10M4.5 8h7M6 11.5h4' }]],
+    arrowRight: [['path', { d: 'M3.5 8h9M8.5 4l4 4-4 4' }]],
+    reply: [['path', { d: 'M6.5 4 2.5 8l4 4' }], ['path', { d: 'M2.5 8H9a4.5 4.5 0 0 1 4.5 4.5' }]]
+  };
+  function icon(name, cls) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('class', 'ic' + (cls ? ' ' + cls : ''));
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    for (const [tag, attrs] of ICONS[name] || []) {
+      const node = document.createElementNS(SVG_NS, tag);
+      for (const k of Object.keys(attrs)) node.setAttribute(k, String(attrs[k]));
+      svg.appendChild(node);
+    }
+    return svg;
+  }
+  // a check mark drawn as a pen stroke (pathLength=1 + .m-ink)
+  function inkCheck(cls) {
+    const svg = icon('check', cls);
+    svg.firstChild.setAttribute('class', 'm-ink');
+    return svg;
+  }
+  // larger line drawings for empty and error states, 56px on a 24 grid
+  function art(shapes) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const [tag, attrs, ink] of shapes) {
+      const node = document.createElementNS(SVG_NS, tag);
+      for (const k of Object.keys(attrs)) node.setAttribute(k, String(attrs[k]));
+      if (ink) node.setAttribute('class', 'ink m-ink');
+      svg.appendChild(node);
+    }
+    return svg;
+  }
+  const ART = {
+    empty: [['rect', { x: 4, y: 5, width: 16, height: 14, rx: 2 }], ['path', { d: 'M4 13h4.5l1 2h5l1-2H20' }], ['path', { d: 'M9 9.5h6', pathLength: 1 }, true]],
+    search: [['circle', { cx: 10.5, cy: 10.5, r: 5.5 }], ['path', { d: 'M14.5 14.5 19.5 19.5', pathLength: 1 }, true]],
+    offline: [['path', { d: 'M3.5 9.5a12 12 0 0 1 17 0M6.5 12.5a7.6 7.6 0 0 1 11 0M9.6 15.5a3.2 3.2 0 0 1 4.8 0' }], ['path', { d: 'M4 4l16 16', pathLength: 1 }, true]],
+    lock: [['rect', { x: 5, y: 10.5, width: 14, height: 9.5, rx: 2 }], ['path', { d: 'M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5' }], ['path', { d: 'M12 14v2.5', pathLength: 1 }, true]],
+    ticket: [['path', { d: 'M5 4.5h14v15H5z' }], ['path', { d: 'M8.5 9h7M8.5 12h7M8.5 15h4', pathLength: 1 }, true]],
+    wait: [['circle', { cx: 12, cy: 12, r: 8 }], ['path', { d: 'M12 7.5V12l3 2', pathLength: 1 }, true]]
+  };
+
+  /* ==================== ui kit ==================== */
+
+  // button with a label and a spinner that sits on top while loading, so the width does not jump
+  function btn(label, opts) {
+    const o = opts || {};
+    const cls = ['btn', 'm-press', o.variant, o.size, o.wide && 'wide', o.cls].filter(Boolean).join(' ');
+    const b = h('button', { type: o.type || 'button', class: cls, 'aria-label': o.aria, title: o.title },
+      h('span', { class: 'btn-label' }, o.icon ? icon(o.icon) : null, label ? h('span', { class: 'btn-text', text: label }) : null),
+      h('span', { class: 'btn-spin', 'aria-hidden': 'true' }, h('span', { class: 'spinner m-spin' })));
+    if (o.onClick) b.addEventListener('click', o.onClick);
+    return b;
+  }
+  function setLoading(b, on) {
+    b.classList.toggle('is-loading', !!on);
+    if (on) b.setAttribute('aria-busy', 'true');
+    else b.removeAttribute('aria-busy');
+  }
+  function setBtnText(b, text) {
+    const t = b.querySelector('.btn-text');
+    if (t) t.textContent = text;
+  }
+  function iconBtn(name, label, onClick, cls) {
+    const b = h('button', { type: 'button', class: 'icon-btn m-press' + (cls ? ' ' + cls : ''), 'aria-label': label, title: label }, icon(name));
+    if (onClick) b.addEventListener('click', onClick);
+    return b;
+  }
+  function chip(text, tone, iconName) {
+    return h('span', { class: 'chip' + (tone ? ' ' + tone : '') }, iconName ? icon(iconName) : null, text);
+  }
+  function spinner() {
+    return h('span', { class: 'spinner m-spin', 'aria-hidden': 'true' });
+  }
+  function collapse(content) {
+    return h('div', { class: 'collapse' }, h('div', { class: 'collapse-in' }, content));
+  }
+  function notice(tone, text, extra) {
+    return h('div', { class: 'notice ' + tone, role: tone === 'danger' ? 'alert' : 'status' },
+      icon(tone === 'danger' || tone === 'warn' ? 'alert' : tone === 'ok' ? 'check' : 'info'),
+      h('div', { class: 'notice-body' }, h('span', { class: 'notice-text', text })),
+      extra || null);
+  }
+
+  // empty, error and denied states share one calm layout
+  function stateView({ art: artName, title, text, action, tone }) {
+    return h('div', { class: 'state' + (tone ? ' ' + tone : '') },
+      h('div', { class: 'state-art' }, art(ART[artName] || ART.empty)),
+      h('h3', { text: title }),
+      text ? h('p', { text }) : null,
+      action || null);
+  }
+
+  /* segmented control: radiogroup with a pill that travels on a spring.
+     options [{value, label, icon, aria}], onPick(value) decides whether to call set() */
+  function segmented({ options, value, onPick, label, cls, followFocus }) {
+    const pill = h('span', { class: 'seg-pill', 'aria-hidden': 'true' });
+    const el = h('div', { class: 'seg no-anim' + (cls ? ' ' + cls : ''), role: 'radiogroup', 'aria-label': label, vars: { '--n': options.length } }, pill);
+    const buttons = options.map((opt, i) => {
+      const b = h('button', {
+        type: 'button', class: 'seg-opt', role: 'radio', 'aria-checked': 'false', tabindex: '-1',
+        'aria-label': opt.aria, title: opt.aria
+      }, opt.icon ? icon(opt.icon) : null, opt.label ? h('span', { text: opt.label }) : null);
+      b.addEventListener('click', () => { if (!seg.disabled && opt.value !== seg.value) onPick(opt.value); });
+      b.addEventListener('keydown', (e) => {
+        const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+        if (!dir) return;
+        e.preventDefault();
+        const next = buttons[(i + dir + buttons.length) % buttons.length];
+        next.focus();
+        if (followFocus && !seg.disabled) onPick(options[buttons.indexOf(next)].value);
+      });
+      el.appendChild(b);
+      return b;
+    });
+    const seg = {
+      el, value: undefined, disabled: false,
+      set(v) {
+        seg.value = v;
+        const k = options.findIndex((o) => o.value === v);
+        el.classList.toggle('is-none', k < 0);
+        el.style.setProperty('--k', String(Math.max(0, k)));
+        buttons.forEach((b, j) => {
+          b.setAttribute('aria-checked', j === k ? 'true' : 'false');
+          b.tabIndex = j === (k < 0 ? 0 : k) ? 0 : -1;
+        });
+      },
+      setDisabled(on, why) {
+        seg.disabled = !!on;
+        el.classList.toggle('is-disabled', !!on);
+        el.setAttribute('aria-disabled', on ? 'true' : 'false');
+        buttons.forEach((b) => { b.disabled = !!on; });
+        if (why) el.title = why;
+        else el.removeAttribute('title');
+      }
+    };
+    seg.set(value);
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('no-anim')));
+    return seg;
+  }
+
+  /* tabs with an ink line under the selected one. the line moves with translateX + scaleX, never width */
+  function tabs({ items, value, onPick, label, cls }) {
+    const ink = h('span', { class: 'tabs-ink no-anim', 'aria-hidden': 'true' });
+    const el = h('div', { class: 'tabs' + (cls ? ' ' + cls : ''), role: 'tablist', 'aria-label': label });
+    const map = new Map();
+    items.forEach((it) => {
+      const b = h('button', { type: 'button', class: 'tab m-press', role: 'tab', 'aria-selected': 'false', tabindex: '-1', id: it.id, 'aria-controls': it.controls },
+        it.icon ? icon(it.icon) : null, h('span', { class: 'tab-text', text: it.label }), it.extra || null);
+      b.addEventListener('click', () => onPick(it.value));
+      b.addEventListener('keydown', (e) => {
+        const keys = [...map.keys()];
+        const i = keys.indexOf(it.value);
+        const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (!dir) return;
+        e.preventDefault();
+        const nv = keys[(i + dir + keys.length) % keys.length];
+        map.get(nv).focus();
+        onPick(nv);
+      });
+      map.set(it.value, b);
+      el.appendChild(b);
+    });
+    el.appendChild(ink);
+    const place = () => {
+      const b = map.get(t.value);
+      if (!b || !b.offsetWidth) return;
+      ink.style.setProperty('--x', b.offsetLeft + 'px');
+      ink.style.setProperty('--s', String(b.offsetWidth / 100));
+    };
+    // the selected tab can change width (a badge counts up), the line follows it
+    const ro = new ResizeObserver(place);
+    const t = {
+      el, value,
+      set(v) {
+        t.value = v;
+        for (const [key, b] of map) {
+          b.setAttribute('aria-selected', key === v ? 'true' : 'false');
+          b.tabIndex = key === v ? 0 : -1;
+        }
+        ro.disconnect();
+        if (map.get(v)) ro.observe(map.get(v));
+        place();
+      },
+      tab: (v) => map.get(v),
+      place
+    };
+    t.set(value);
+    requestAnimationFrame(() => { place(); requestAnimationFrame(() => ink.classList.remove('no-anim')); });
+    return t;
+  }
+
+  function switchEl({ checked, label, onToggle }) {
+    const s = h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': checked ? 'true' : 'false', 'aria-label': label });
+    s.addEventListener('click', () => {
+      const on = s.getAttribute('aria-checked') !== 'true';
+      s.setAttribute('aria-checked', on ? 'true' : 'false');
+      onToggle(on);
+    });
+    return s;
+  }
+
+  /* ==================== layers: popovers and sheets, Esc closes the top one ==================== */
+
+  const layerStack = [];
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !layerStack.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    layerStack[layerStack.length - 1].close();
+  });
+  const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+  let openPop = null;
+  /* anchored popover. build(close) returns the content. grows from the anchor point */
+  function popover(anchor, build, opts) {
+    const o = opts || {};
+    if (openPop) openPop.close(true);
+    const el = h('div', { class: 'pop' + (o.cls ? ' ' + o.cls : ''), role: o.role || 'dialog', 'aria-label': o.label });
+    let closed = false;
+    const layer = {
+      close(silent) {
+        if (closed) return;
+        closed = true;
+        if (openPop === layer) openPop = null;
+        const i = layerStack.indexOf(layer);
+        if (i >= 0) layerStack.splice(i, 1);
+        document.removeEventListener('pointerdown', onDown, true);
+        window.removeEventListener('resize', onWin);
+        document.removeEventListener('scroll', onWin, true);
+        anchor.setAttribute('aria-expanded', 'false');
+        const hadFocus = el.contains(document.activeElement) || document.activeElement === document.body;
+        animateOut(el, 'closing', '--dur-fast').then(() => el.remove());
+        if (!silent && hadFocus && anchor.isConnected) anchor.focus();
+        if (o.onClose) o.onClose();
+      }
+    };
+    add(el, [build(layer.close)]);
+    $('#layers').appendChild(el);
+    // placement: below the anchor, aligned to its start; flips up and to the end edge when it would not fit
+    const r = anchor.getBoundingClientRect();
+    const pw = el.offsetWidth;
+    const ph = el.offsetHeight;
+    const gap = 6;
+    let left = o.align === 'end' ? r.right - pw : r.left;
+    left = Math.max(8, Math.min(left, window.innerWidth - pw - 8));
+    const below = r.bottom + gap + ph <= window.innerHeight - 8 || r.top - gap - ph < 8;
+    const top = below ? r.bottom + gap : r.top - gap - ph;
+    el.style.setProperty('left', left + 'px');
+    el.style.setProperty('top', top + 'px');
+    el.style.setProperty('--ox', Math.round(r.left + r.width / 2 - left) + 'px');
+    el.style.setProperty('--oy', below ? '0px' : '100%');
+    anchor.setAttribute('aria-expanded', 'true');
+    const onDown = (e) => { if (!el.contains(e.target) && !anchor.contains(e.target)) layer.close(true); };
+    const onWin = (e) => { if (!e || !e.target || !el.contains(e.target)) layer.close(true); };
+    document.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('resize', onWin);
+    document.addEventListener('scroll', onWin, true);
+    el.addEventListener('focusout', (e) => {
+      if (e.relatedTarget && !el.contains(e.relatedTarget) && e.relatedTarget !== anchor) layer.close(true);
+    });
+    layerStack.push(layer);
+    openPop = layer;
+    const first = o.focus ? el.querySelector(o.focus) : el.querySelector(FOCUSABLE);
+    if (first) first.focus({ preventScroll: true });
+    return layer;
+  }
+
+  /* confirm in a popover: resolves true only on the explicit action */
+  function confirmPop(anchor, { title, text, action, danger }) {
+    return new Promise((resolve) => {
+      let result = false;
+      popover(anchor, (close) => h('div', { class: 'pop-body' },
+        h('div', { class: 'pop-title', text: title }),
+        text ? h('div', { class: 'pop-text', text }) : null,
+        h('div', { class: 'pop-actions' },
+          btn('Отмена', { size: 'sm', variant: 'ghost', onClick: () => close() }),
+          btn(action, { size: 'sm', variant: danger ? 'danger solid' : 'primary', cls: 'pop-ok', onClick: () => { result = true; close(); } }))),
+      { role: 'alertdialog', label: title, focus: '.pop-ok', onClose: () => resolve(result) });
+    });
+  }
+
+  /* menu in a popover: arrows move, Home and End jump, Enter and Space activate */
+  function menu(anchor, items, opts) {
+    const o = opts || {};
+    return popover(anchor, (close) => {
+      const list = h('div', { class: 'menu', role: 'menu', 'aria-label': o.label });
+      for (const it of items) {
+        if (it.sep) { list.appendChild(h('div', { class: 'menu-sep', role: 'separator' })); continue; }
+        if (it.heading) { list.appendChild(h('div', { class: 'menu-label t-label', role: 'presentation', text: it.heading })); continue; }
+        const role = it.checked != null ? 'menuitemradio' : 'menuitem';
+        const b = h('button', {
+          type: 'button', class: 'menu-item' + (it.danger ? ' danger' : ''), role, tabindex: '-1',
+          'aria-checked': it.checked != null ? String(!!it.checked) : null, disabled: !!it.disabled, title: it.title
+        },
+        it.checked != null ? h('span', { class: 'menu-check' }, it.checked ? icon('check') : null) : it.icon ? icon(it.icon) : null,
+        h('span', { text: it.label }),
+        it.hint ? h('span', { class: 'menu-hint', text: it.hint }) : null);
+        b.addEventListener('click', () => { close(); it.onSelect(); });
+        list.appendChild(b);
+      }
+      list.addEventListener('keydown', (e) => {
+        const all = [...list.querySelectorAll('.menu-item:not(:disabled)')];
+        const i = all.indexOf(document.activeElement);
+        let n = -1;
+        if (e.key === 'ArrowDown') n = (i + 1) % all.length;
+        else if (e.key === 'ArrowUp') n = (i - 1 + all.length) % all.length;
+        else if (e.key === 'Home') n = 0;
+        else if (e.key === 'End') n = all.length - 1;
+        else if (e.key === 'Tab') { e.preventDefault(); close(); return; }
+        if (n < 0 || !all.length) return;
+        e.preventDefault();
+        all[n].focus();
+      });
+      return list;
+    }, { role: 'presentation', cls: 'pop-menu', align: o.align, focus: o.focus || '.menu-item:not(:disabled)' });
+  }
+
+  /* modal sheet. build({close}) returns [head, body, foot]; beforeClose() may veto by returning false */
+  function sheet({ label, build, beforeClose, onClose, cls }) {
+    const prevFocus = document.activeElement;
+    const app = $('#app');
+    const titleId = 'sheet-' + Math.random().toString(36).slice(2, 8);
+    const panel = h('div', { class: 'sheet' + (cls ? ' ' + cls : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, 'aria-label': label ? null : 'Окно' });
+    const scrim = h('div', { class: 'scrim' }, panel);
+    let closed = false;
+    const layer = {
+      el: panel,
+      titleId,
+      close(force) {
+        if (closed) return;
+        if (!force && beforeClose && beforeClose() === false) return;
+        closed = true;
+        const i = layerStack.indexOf(layer);
+        if (i >= 0) layerStack.splice(i, 1);
+        if (!layerStack.some((l) => l.modal)) app.inert = false;
+        animateOut(scrim, 'closing', '--dur-fast').then(() => {
+          scrim.remove();
+          if (onClose) onClose();
+        });
+        if (prevFocus && prevFocus.isConnected) prevFocus.focus({ preventScroll: true });
+      },
+      modal: true
+    };
+    const parts = build(layer).filter(Boolean);
+    parts.forEach((p, i) => { p.style.setProperty('--i', String(i)); panel.appendChild(p); });
+    scrim.addEventListener('pointerdown', (e) => { if (e.target === scrim) layer.close(); });
+    // the page behind is inert, Tab stays in the sheet and wraps around
+    panel.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab') return;
+      const f = [...panel.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+      if (!f.length) return;
+      const first = f[0];
+      const last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+    if (openPop) openPop.close(true);
+    $('#layers').appendChild(scrim);
+    app.inert = true;
+    layerStack.push(layer);
+    const auto = panel.querySelector('[data-autofocus]') || panel.querySelector(FOCUSABLE);
+    if (auto) auto.focus({ preventScroll: true });
+    return layer;
+  }
+
+  /* ==================== api ==================== */
+
+  class ApiError extends Error {
+    constructor(status, code, data) {
+      super(code);
+      this.status = status;
+      this.code = code;
+      this.retryAfter = Math.max(0, Math.ceil(Number(data && data.retry_after) || 0));
+      this.serverText = data && typeof data.error === 'string' ? data.error : '';
+      this.handled = false;
+    }
+  }
+
+  const session = {
+    get() { try { return sessionStorage.getItem(SESSION_KEY) || ''; } catch (_) { return ''; } },
+    set(v) { try { sessionStorage.setItem(SESSION_KEY, v); } catch (_) { /* private mode: the session lives until reload */ } },
+    clear() { try { sessionStorage.removeItem(SESSION_KEY); } catch (_) { /* nothing stored */ } }
+  };
+
+  const TIMEOUT_MS = 15000;
+  const ALLOWED = /^\/v1\/(auth|admin)\/[A-Za-z0-9_\-/?=&.%]*$/;
+
+  /* the gateway sits behind a proxy prefix: the page lives at <base>/admin/, the api at <base>/v1/...
+     base is cut from our own address; without an "/admin" tail (local http.server, mock) it is empty */
+  function resolveApiBase() {
+    const m = location.pathname.match(/^(.*)\/admin(?:\/(?:index\.html)?)?$/);
+    // collapse leading slashes so "//host/admin/" can never turn into a protocol-relative url
+    return m ? m[1].replace(/^\/+/, '/').replace(/\/+$/, '') : '';
+  }
+  const API_BASE = MOCK ? '' : resolveApiBase();
+  function apiUrl(path) {
+    const url = new URL(API_BASE + path, location.origin);
+    if (url.origin !== location.origin) throw new ApiError(0, 'bad_request');
+    return url.pathname + url.search;
+  }
+
+  async function netApi(method, path, body) {
+    const url = apiUrl(path);
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+    const headers = { Accept: 'application/json' };
+    const s = session.get();
+    if (s) headers.Authorization = 'Bearer ' + s;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    try {
+      let res;
+      try {
+        res = await fetch(url, {
+          method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+          signal: ctl.signal, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', mode: 'same-origin'
+        });
+      } catch (_) {
+        throw new ApiError(0, ctl.signal.aborted ? 'timeout' : 'network');
+      }
+      let data = null;
+      try { data = await res.json(); } catch (_) {
+        if (ctl.signal.aborted) throw new ApiError(0, 'timeout');
+        data = null;
+      }
+      if (!res.ok || (data && data.ok === false)) {
+        const code = data && typeof data.code === 'string' ? data.code
+          : res.status === 404 ? 'not_found' : res.status >= 500 ? 'server' : 'http_' + res.status;
+        const err = new ApiError(res.status, code, data);
+        if (!err.retryAfter) err.retryAfter = Math.max(0, Number(res.headers.get('Retry-After')) || 0);
+        throw err;
+      }
+      return data;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // global reactions: an expired session goes back to sign-in, a forced password change opens its screen
+  const hooks = { unauthorized: null, mustChange: null };
+  async function api(method, path, body) {
+    if (!ALLOWED.test(path)) throw new ApiError(0, 'bad_request');
+    try {
+      return MOCK ? await mockApi(method, path, body) : await netApi(method, path, body);
+    } catch (e) {
+      const err = e instanceof ApiError ? e : new ApiError(0, 'network');
+      if (err.status === 401 && err.code !== 'invalid_credentials' && hooks.unauthorized) {
+        err.handled = true;
+        hooks.unauthorized();
+      } else if (err.code === 'must_change_password' && hooks.mustChange) {
+        err.handled = true;
+        hooks.mustChange();
+      }
+      throw err;
+    }
+  }
+
+  // one place that turns a code into words. ctx gives action-specific wording for forbidden
+  function errorText(err, ctx) {
+    const c = err.code;
+    if (c === 'network' || c === 'timeout') return 'Сервер не отвечает';
+    if (c === 'invalid_credentials') return 'Неверный логин или пароль';
+    if (c === 'locked') return `Слишком много попыток. Повтори через ${err.retryAfter || 60}${NBSP}с`;
+    if (c === 'rate_limited') return 'Слишком часто. Подожди немного';
+    if (c === 'forbidden') return (ctx && ctx.forbidden) || 'Нет прав на это действие';
+    if (c === 'must_change_password') return 'Сначала смени пароль';
+    if (c === 'unauthorized') return 'Сессия истекла. Войди снова';
+    if (c === 'weak_password') return 'Пароль не подходит: от 10 до 128 символов, не совпадает с логином и не из списка частых';
+    if (c === 'bad_login') return 'Логин в неверном формате';
+    if (c === 'conflict') return (ctx && ctx.conflict) || 'Конфликт: данные уже изменились';
+    if (c === 'not_found') return (ctx && ctx.notFound) || 'Не найдено';
+    if (c === 'too_large') return 'Слишком большой запрос';
+    if (c === 'bad_request') return 'Сервер не принял запрос. Проверь введённые данные';
+    if (c === 'server') return `Сбой на сервере (код ${err.status}). Повтори позже`;
+    return `Не получилось (код ${err.status || '?'}). Повтори позже`;
+  }
+
+  /* ==================== mock gateway: ?mock=1, never touches the network ==================== */
+
+  const mock = { failNext: null, chaos: false, sessions: new Map(), data: null, tries: 0 };
+
+  function mockData() {
+    if (mock.data) return mock.data;
+    const now = Math.floor(Date.now() / 1000);
+    const H = 3600;
+    const D = 86400;
+    let n = 0;
+    const uid = () => (++n).toString(16).padStart(4, '0') + 'b7e1c0a94f2d8e6a5c3b1f0d9e8c7b6a'.slice(0, 28);
+    const mk = (login, role, ageDays, extra) => Object.assign({ id: uid(), login, role, disabled: 0, must_change: 0, created_at: now - Math.round(ageDays * D) }, extra);
+    const users = [
+      mk('admin', 'admin', 412),
+      mk('vera.ops', 'admin', 380),
+      mk('fresh', 'admin', 2, { must_change: 1 }),
+      mk('mira', 'user', 301),
+      mk('konstantin.vladimirovich.rozhdestvenskiy', 'user', 260),
+      mk('anna', 'user', 199),
+      mk('dev-ilya', 'user', 154),
+      mk('spam.bot.17', 'user', 120, { disabled: 1 }),
+      mk('oleg_k', 'user', 96, { must_change: 1 }),
+      mk('timur.s', 'user', 61),
+      mk('lena.qa', 'user', 33),
+      mk('pavel', 'user', 12),
+      mk('sasha_b', 'user', 4, { disabled: 1, must_change: 1 }),
+      mk('nikita.design', 'user', 0.3)
+    ];
+    const byLogin = (l) => users.find((u) => u.login === l);
+    const meta = (v, p) => JSON.stringify({ version: v, platform: p });
+    // [kind, status, login, title, body, contact, meta, age hours, updated hours ago, comments [admin?, body, hours ago]]
+    const raw = [
+      ['password_reset', 'open', 'oleg_k', 'Не могу войти после смены телефона', 'Сменил телефон, менеджер паролей не перенёсся. Логин oleg_k, аккаунт заводил в марте.', 'telegram @oleg_k_dev', '{}', 0.4, 0.4, []],
+      ['bug', 'open', 'anna', 'Терминал зависает на длинном выводе cargo test', 'При выводе больше 5000 строк панель терминала перестаёт прокручиваться, приходится перезапускать задачу.\n\nШаги:\n1. cargo test --workspace\n2. дождаться вывода\n3. прокрутить вверх\n\nОжидаю: прокрутка работает. Получаю: окно замирает на 10–15 секунд.', '', meta('0.2.3', 'macOS 15.1 arm64'), 2, 1.5, [[0, 'Добавлю: на Linux то же самое.', 1.5]]],
+      ['question', 'in_progress', 'dev-ilya', 'Можно ли подключить свой ollama и isocode одновременно?', 'Хочу, чтобы основной провайдер был isocode, а запасной локальный. В настройках вижу только один способ.', '', meta('0.2.3', 'Windows 11'), 5, 3, [[0, 'Или это только в платной версии?', 4.5], [1, 'Можно: «Модель», «Добавить провайдера», потом выбери его запасным у isocode. Платной версии нет.', 3]]],
+      ['bug', 'open', '', '<img src=x onerror=alert(1)> в заголовке задачи ломает список', 'Если назвать задачу <script>alert("xss")</script>, то в боковой панели название обрезается странно. Проверьте экранирование.\n\n<b>жирный</b> & &amp; &lt;', '', meta('0.2.2', 'Linux x86_64'), 9, 9, []],
+      ['password_reset', 'open', 'konstantin.vladimirovich.rozhdestvenskiy', 'Сброс пароля', 'Забыл пароль, логин очень длинный, вот он целиком: konstantin.vladimirovich.rozhdestvenskiy', 'почта k.rozhd@example.org, после 18:00', '{}', 14, 14, []],
+      ['question', 'open', 'timur.s', 'Где лежат чаты на диске?', 'Хочу сделать бэкап. Нашёл .harness, но там много всего.', '', meta('0.2.3', 'macOS 14.6 x86_64'), 20, 20, []],
+      ['bug', 'in_progress', 'lena.qa', 'Ревью показывает пустой diff для переименованных файлов', 'git mv src/a.rs src/b.rs, потом агент правит b.rs. В ревью файл есть, но diff пустой, кнопка «Влить» активна.', '', meta('0.2.3', 'Linux aarch64'), 26, 6, [[1, 'Воспроизвели, чиним в 0.2.4.', 6]]],
+      ['password_reset', 'closed', 'mira', 'Сброс пароля', 'Пожалуйста, сбросьте пароль, логин mira.', 'telegram @mira_s', '{}', 30, 28, [[1, 'Связались в телеграме, пароль передан. Закрываю.', 28]]],
+      ['bug', 'closed', 'pavel', 'Кнопка «Влить» не реагирует, если ветка уже удалена', 'Удалил ветку руками, потом нажал «Влить», ничего не произошло, ошибок нет.', '', meta('0.2.1', 'Windows 10'), 50, 40, [[1, 'Исправлено в 0.2.2: теперь показывается ошибка и предложение пересоздать ветку.', 41], [0, 'Подтверждаю, работает.', 40]]],
+      ['question', 'closed', 'anna', 'Сколько токенов в гостевой квоте?', 'В интерфейсе написано «квота», но не сказано сколько.', '', meta('0.2.2', 'macOS 15.0 arm64'), 70, 69, [[1, '200 000 за всё время и 50 000 в сутки. После регистрации больше.', 69]]],
+      ['password_reset', 'in_progress', 'ghost.user', 'Не помню пароль', 'Логин ghost.user, регистрировался на прошлой неделе с рабочего ноутбука.', 'signal +7 900 000-00-00', '{}', 75, 8, [[1, 'Такого логина у нас нет. Уточни, пожалуйста, как именно писал логин.', 8]]],
+      ['bug', 'open', 'nikita.design', 'Очень длинный заголовок обращения, который проверяет, как список и деталь справляются с переносом и обрезкой текста на узких экранах', 'Тело тоже длинное. '.repeat(60).trim(), '', meta('0.2.3', 'macOS 15.1 arm64'), 3, 3, []],
+      ['question', 'open', '', 'Будет ли версия для Linux arm?', 'Есть Raspberry Pi 5, хочу поставить туда.', '', meta('0.2.3', 'Linux aarch64'), 33, 33, []],
+      ['bug', 'closed', 'dev-ilya', 'Падает при старте без интернета', 'Без сети приложение показывает белый экран.', '', meta('0.2.0', 'Linux x86_64'), 200, 180, [[1, 'Исправлено в 0.2.1, проверь, пожалуйста.', 182], [0, 'Да, теперь стартует.', 180]]],
+      ['password_reset', 'closed', 'spam.bot.17', 'reset', 'reset password plz', 'spam@example.com', '{}', 240, 239, [[1, 'Аккаунт заблокирован за рассылку, сброса не будет.', 239]]],
+      ['question', 'in_progress', 'vera.ops', 'Нужен экспорт списка пользователей', 'Для отчёта руководству нужен CSV с логинами и датами регистрации.', '', meta('0.2.3', 'Windows 11'), 100, 30, [[1, 'Поставили в план 0.3.', 30]]],
+      ['bug', 'closed', 'timur.s', 'Опечатка в настройках песочницы', '«Изоляцыя» вместо «Изоляция».', '', meta('0.2.1', 'macOS 14.6 x86_64'), 300, 290, [[1, 'Спасибо, поправили.', 290]]],
+      ['bug', 'open', 'lena.qa', 'Счётчик контекста показывает больше 100%', 'После сжатия кольцо показывает 104%, потом возвращается.', '', meta('0.2.3', 'Linux x86_64'), 47, 47, []],
+      ['password_reset', 'open', 'sasha_b', 'Сброс пароля', 'Аккаунт sasha_b. Писал в поддержку раньше, ответа не было.', 'telegram @sasha_b', '{}', 6, 6, []],
+      ['question', 'closed', '', 'Есть ли API?', 'Хочу запускать задачи из CI.', 'ci@example.net', '{}', 500, 480, [[1, 'Есть CLI harness, его можно звать из CI. HTTP API пока нет.', 480]]],
+      ['bug', 'in_progress', 'anna', 'Тема «Как в системе» не переключается без перезапуска', 'Меняю тему в macOS, приложение остаётся светлым.', '', meta('0.2.3', 'macOS 15.1 arm64'), 120, 12, [[1, 'Видим, связано с WebView. Ищем обход.', 12]]],
+      ['question', 'open', 'pavel', 'Как перенести проект на другой компьютер?', 'Скопировал папку, задачи не видны.', '', meta('0.2.3', 'Windows 11'), 1, 1, []],
+      ['password_reset', 'closed', 'lena.qa', 'Сброс пароля', 'Логин lena.qa', 'внутренний чат, @lena', '{}', 600, 598, [[1, 'Пароль передан лично.', 598]]]
+    ];
+    const admin = byLogin('admin');
+    let commentId = 0;
+    const tickets = [];
+    const comments = new Map();
+    raw.forEach((r, i) => {
+      const [kind, status, login, title, body, contact, metaStr, age, upd, coms] = r;
+      const id = i + 1;
+      const u = byLogin(login);
+      const anonymous = kind === 'password_reset' || !login;
+      tickets.push({
+        id, kind, status, user_id: u && !anonymous ? u.id : '', login, title, body, contact, meta: metaStr,
+        created_at: now - Math.round(age * H), updated_at: now - Math.round(upd * H), closed_by: status === 'closed' ? admin.id : ''
+      });
+      comments.set(id, coms.map(([isAdmin, text, ago]) => ({
+        id: ++commentId, ticket_id: id, author: isAdmin ? admin.id : (u && !anonymous ? u.id : 'anonymous'), is_admin: isAdmin, body: text, created_at: now - Math.round(ago * H)
+      })));
+    });
+    mock.data = { users, tickets, comments, nextComment: commentId };
+    return mock.data;
+  }
+
+  function mockFail(status, code, extra) {
+    throw new ApiError(status, code, Object.assign({ ok: false, error: code, code }, extra));
+  }
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+
+  async function mockApi(method, path, body) {
+    const db = mockData();
+    await sleep(300);
+    // injected failures from the demo corner: one armed error, or one in three requests while "random" is on
+    const isAuth = path.startsWith('/v1/auth/');
+    let inject = mock.failNext;
+    mock.failNext = null;
+    if (!inject && mock.chaos && !isAuth && ++mock.tries % 3 === 0) inject = ['network', '403', '429', '500'][Math.floor(Math.random() * 4)];
+    if (demoCorner) demoCorner.sync();
+    if (inject === 'network') { await sleep(400); throw new ApiError(0, 'network'); }
+    if (inject === '401') mockFail(401, 'unauthorized');
+    if (inject === '403') mockFail(403, 'forbidden');
+    if (inject === '429') mockFail(429, 'rate_limited');
+    if (inject === '500') throw new ApiError(500, 'server');
+
+    const now = Math.floor(Date.now() / 1000);
+    const token = session.get();
+    const me = db.users.find((u) => u.id === mock.sessions.get(token));
+    const need = (admin) => {
+      if (!me || me.disabled) mockFail(401, 'unauthorized');
+      if (me.must_change && !/^\/v1\/auth\/(me|password|logout)$/.test(path)) mockFail(403, 'must_change_password');
+      if (admin && me.role !== 'admin') mockFail(403, 'forbidden');
+    };
+    let m;
+
+    if (method === 'POST' && path === '/v1/auth/login') {
+      const login = String(body.login || '').normalize('NFKC').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (login === 'offline') { await sleep(500); throw new ApiError(0, 'network'); }
+      if (login === 'locked') mockFail(429, 'locked', { retry_after: 20 });
+      if (login === 'limit') mockFail(429, 'rate_limited');
+      const u = db.users.find((x) => x.login === login);
+      if (!u || u.disabled || password.length < 10) mockFail(401, 'invalid_credentials');
+      const s = 'isu_mock_' + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+      mock.sessions.set(s, u.id);
+      return { ok: true, session: s, gateway_token: 'isc_mock', role: u.role, login: u.login, must_change_password: !!u.must_change };
+    }
+    if (method === 'POST' && path === '/v1/auth/logout') {
+      mock.sessions.delete(token);
+      return { ok: true };
+    }
+    if (method === 'GET' && path === '/v1/auth/me') {
+      need(false);
+      return { ok: true, login: me.login, role: me.role, must_change_password: !!me.must_change, quota: {} };
+    }
+    if (method === 'POST' && path === '/v1/auth/password') {
+      need(false);
+      if (String(body.old || '').length < 10) mockFail(401, 'invalid_credentials');
+      const nw = String(body.new || '');
+      if (nw.length < 10 || nw.length > 128 || nw === me.login || ['password123', 'qwerty12345', '1234567890'].includes(nw)) mockFail(400, 'weak_password');
+      me.must_change = 0;
+      for (const [k, v] of mock.sessions) if (v === me.id && k !== token) mock.sessions.delete(k);
+      return { ok: true };
+    }
+    if (method === 'GET' && path === '/v1/admin/users') {
+      need(true);
+      return clone(db.users);
+    }
+    if ((m = path.match(/^\/v1\/admin\/users\/([^/]+)\/(role|disable|reset-password)$/)) && method === 'POST') {
+      need(true);
+      const u = db.users.find((x) => x.id === m[1]);
+      if (!u) mockFail(404, 'not_found');
+      if (m[2] === 'role') {
+        if (!['user', 'admin'].includes(body.role)) mockFail(400, 'bad_request');
+        if (body.role === 'user' && u.role === 'admin' && db.users.filter((x) => x.role === 'admin' && !x.disabled).length <= 1) mockFail(403, 'forbidden');
+        u.role = body.role;
+        return { ok: true };
+      }
+      if (m[2] === 'disable') {
+        if (u.id === me.id && body.disabled) mockFail(403, 'forbidden');
+        u.disabled = body.disabled ? 1 : 0;
+        return { ok: true };
+      }
+      const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+      const temp = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => abc[b % abc.length]).join('');
+      u.must_change = 1;
+      for (const [k, v] of mock.sessions) if (v === u.id) mock.sessions.delete(k);
+      return { ok: true, temp_password: temp };
+    }
+    if (method === 'GET' && path.startsWith('/v1/admin/tickets?')) {
+      need(true);
+      const q = new URLSearchParams(path.split('?')[1]);
+      const status = q.get('status') || '';
+      const kind = q.get('kind') || '';
+      const limit = Number(q.get('limit') || 50);
+      const offset = Number(q.get('offset') || 0);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isInteger(offset) || offset < 0) mockFail(400, 'bad_request');
+      const byKind = db.tickets.filter((t) => !kind || t.kind === kind);
+      const counts = { open: 0, in_progress: 0, closed: 0 };
+      for (const t of byKind) counts[t.status]++;
+      const list = byKind.filter((t) => !status || t.status === status).sort((a, b) => b.created_at - a.created_at || b.id - a.id);
+      return { ok: true, tickets: clone(list.slice(offset, offset + limit)), counts };
+    }
+    if ((m = path.match(/^\/v1\/admin\/tickets\/(\d+)$/)) && method === 'GET') {
+      need(true);
+      const t = db.tickets.find((x) => x.id === Number(m[1]));
+      if (!t) mockFail(404, 'not_found');
+      return { ok: true, ticket: clone(t), comments: clone(db.comments.get(t.id) || []) };
+    }
+    if ((m = path.match(/^\/v1\/admin\/tickets\/(\d+)\/(status|comments)$/)) && method === 'POST') {
+      need(true);
+      const t = db.tickets.find((x) => x.id === Number(m[1]));
+      if (!t) mockFail(404, 'not_found');
+      if (m[2] === 'status') {
+        if (!['open', 'in_progress', 'closed'].includes(body.status)) mockFail(400, 'bad_request');
+        t.status = body.status;
+        t.updated_at = now;
+        t.closed_by = body.status === 'closed' ? me.id : '';
+        return { ok: true };
+      }
+      const text = String(body.body || '');
+      if (t.status === 'closed') mockFail(409, 'conflict');
+      if (!text.trim() || text.length > 2000) mockFail(400, 'bad_request');
+      const c = { id: ++db.nextComment, ticket_id: t.id, author: me.id, is_admin: 1, body: text, created_at: now };
+      db.comments.get(t.id).push(c);
+      t.updated_at = now;
+      return { ok: true, comment: clone(c) };
+    }
+    mockFail(404, 'not_found');
+  }
+
+  /* demo corner: "демо-данные" label and the error injector */
+  let demoCorner = null;
+  function mountDemo() {
+    const trigger = btn('ошибка', { size: 'sm', cls: 'demo-err', aria: 'Подставить ошибку в следующий запрос' });
+    trigger.setAttribute('aria-haspopup', 'menu');
+    const el = h('div', { class: 'demo', role: 'region', 'aria-label': 'Демо-режим' },
+      h('span', { class: 't-label', text: 'демо-данные' }), trigger);
+    const labels = { network: 'сеть', 401: '401', 403: '403', 429: '429', 500: '500' };
+    demoCorner = {
+      sync() {
+        const armed = mock.failNext || mock.chaos;
+        trigger.classList.toggle('armed', !!armed);
+        setBtnText(trigger, mock.failNext ? 'ошибка · ' + labels[mock.failNext] : mock.chaos ? 'ошибка · случайно' : 'ошибка');
+      }
+    };
+    trigger.addEventListener('click', () => {
+      const arm = (v) => () => { mock.failNext = v; demoCorner.sync(); announce('Следующий запрос завершится ошибкой'); };
+      menu(trigger, [
+        { heading: 'Следующий запрос' },
+        { label: 'Сервер не отвечает', checked: mock.failNext === 'network', onSelect: arm('network') },
+        { label: 'Сессия истекла', hint: '401', checked: mock.failNext === '401', onSelect: arm('401') },
+        { label: 'Нет прав', hint: '403', checked: mock.failNext === '403', onSelect: arm('403') },
+        { label: 'Слишком часто', hint: '429', checked: mock.failNext === '429', onSelect: arm('429') },
+        { label: 'Сбой сервера', hint: '500', checked: mock.failNext === '500', onSelect: arm('500') },
+        { sep: true },
+        { label: 'Каждый третий запрос', checked: mock.chaos, onSelect: () => { mock.chaos = !mock.chaos; mock.tries = 0; demoCorner.sync(); } },
+        { label: 'Без ошибок', checked: !mock.failNext && !mock.chaos, onSelect: () => { mock.failNext = null; mock.chaos = false; demoCorner.sync(); } }
+      ], { label: 'Ошибки демо-режима' });
+    });
+    document.body.appendChild(el);
+  }
+
+  /* ==================== app state and screens ==================== */
+
+  const state = { me: null };
+  let app = null;
+
+  // swaps the whole screen: the old one fades and settles, the new one rises
+  let screenEl = null;
+  function showScreen(node) {
+    const old = screenEl;
+    screenEl = node;
+    node.classList.add('screen', 'screen-in');
+    if (old) {
+      old.classList.add('screen-leaving');
+      animateOut(old, 'screen-out', '--dur-fast').then(() => {
+        old.remove();
+        if (screenEl === node) app.appendChild(node);
+      });
+    } else {
+      app.appendChild(node);
+    }
+  }
+
+  function bootScreen() {
+    return h('div', { class: 'boot', role: 'status', 'aria-label': 'Загрузка' }, spinner());
+  }
+
+  function main() {
+    app = $('#app');
+    announcer = $('#announcer');
+    if (MOCK) mountDemo();
+    screens.start();
+  }
+
+  // filled by the parts below
+  const screens = {
+    start() {
+      showScreen(stateView({ art: 'wait', title: 'Каркас готов', text: 'Экраны появятся в следующих частях.' }));
+    }
+  };
+
+  document.addEventListener('DOMContentLoaded', main);
+})();
