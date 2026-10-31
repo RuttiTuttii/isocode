@@ -11,9 +11,11 @@ from harness.config import HarnessConfig, default_config_path, load_config, reso
 from harness.jsonout import emit_ok, fail, is_json, tell
 from harness.mcp.servers import McpManager, load_specs
 from harness.providers.gateway import build_gateway
+from harness.skills import SkillManager
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
 from harness.tools.fs import register_fs
 from harness.tools.git import register_git
+from harness.tools.inputs import InputError, expand_input, load_commands
 from harness.tools.interact import register_interact
 from harness.tools.jobs import register_jobs
 from harness.tools.loop import MAX_STEPS, ChatLoop, ChatLoopError
@@ -21,6 +23,7 @@ from harness.tools.mcp_tools import register_mcp
 from harness.tools.memory import SCOPES, MemoryStore
 from harness.tools.registry import Registry, ToolContext
 from harness.tools.shell import register_shell
+from harness.tools.skill_tools import register_skills
 from harness.tools.store import OutputStore
 from harness.tools.web import register_web
 
@@ -35,6 +38,20 @@ def memory_stores(root: Path) -> dict[str, MemoryStore]:
         "global": MemoryStore(user_root() / "memory" / "global.json", "global"),
         "project": MemoryStore(root / ".harness" / "memory" / "project.json", "project"),
     }
+
+
+def skill_manager(root: Path) -> SkillManager:
+    # user skills follow the person, project skills live in the ignored .harness folder, never in tracked files
+    from harness.projects import user_root
+
+    home = user_root()
+    return SkillManager(home / "skills", root / ".harness" / "skills", home / "skills-state.json")
+
+
+def command_dirs(root: Path) -> list[Path]:
+    from harness.projects import user_root
+
+    return [user_root() / "commands", root / ".harness" / "commands"]
 
 
 def _ask_terminal(questions: list[dict[str, Any]]) -> dict[str, str] | None:
@@ -132,18 +149,30 @@ def cmd_chat(args: argparse.Namespace) -> int:
     manager = McpManager(specs)
     if specs:
         register_mcp(registry, manager)
+    skills = skill_manager(root)
+    if any(s.status == "on" for s in skills.skills):
+        register_skills(registry, skills)
+    commands = load_commands(command_dirs(root))
     loop = ChatLoop(
         gateway=build_gateway(config, root), provider=provider,
         model=resolve_model(config, provider, args.model), registry=registry, max_steps=int(args.max_steps),
-        observer=_observer(args), native=resolve_native(args.tools, config, provider),
+        observer=_observer(args), native=resolve_native(args.tools, config, provider), skills=skills,
     )
     if args.mode == "direct":
         tell(args, "mode direct: commands run on this machine without isolation")
     replies: list[str] = []
+
+    def turn(text: str) -> None:
+        # /skill:name, /command and @file become the text the model gets, the typed text stays what was typed
+        expanded, notes = expand_input(text, registry.ctx, skills, commands)
+        for note in notes:
+            tell(args, f"[{note}]")
+        replies.append(loop.send(text, expanded if expanded != text else None))
+        tell(args, replies[-1])
+
     try:
         if args.message:
-            replies.append(loop.send(args.message))
-            tell(args, replies[-1])
+            turn(args.message)
         else:
             # repl: an empty line is skipped, /exit or end of input leaves
             while True:
@@ -153,9 +182,16 @@ def cmd_chat(args: argparse.Namespace) -> int:
                     break
                 if text == "/exit":
                     break
+                if text == "/skills":
+                    _print_skills(args, skills)
+                    continue
                 if text:
-                    replies.append(loop.send(text))
-                    tell(args, replies[-1])
+                    try:
+                        turn(text)
+                    except InputError as exc:
+                        tell(args, str(exc))
+    except InputError as exc:
+        return fail(args, str(exc), 2)
     except ChatLoopError as exc:
         return fail(args, str(exc), 1)
     finally:
@@ -292,3 +328,67 @@ def register_mcp_commands(sub, json_parent=None) -> None:
     mcp_sub = mcp_p.add_subparsers(dest="mcp_cmd", required=True)
     check_p = mcp_sub.add_parser("check", help="start every enabled server once and list its tools", parents=parents)
     check_p.set_defaults(func=cmd_mcp_check)
+
+
+def _skill_row(skill) -> dict[str, Any]:
+    return {"name": skill.name, "status": skill.status, "source": skill.source, "auto": skill.auto,
+            "description": skill.description, "path": str(skill.path), "error": skill.error,
+            "listing_tokens": skill.listing_tokens, "body_tokens": skill.body_tokens}
+
+
+def _print_skills(args: argparse.Namespace, manager: SkillManager) -> None:
+    if not manager.skills:
+        tell(args, f"no skills in {manager.user_dir} or {manager.project_dir}")
+    for s in manager.skills:
+        extra = f" - {s.error}" if s.error else ""
+        manual = "" if s.auto else ", manual only"
+        tell(args, f"{s.name} [{s.status}{manual}] {s.source}, ~{s.listing_tokens} tokens listed, ~{s.body_tokens} when loaded{extra}")
+
+
+def cmd_skill(args: argparse.Namespace) -> int:
+    manager = skill_manager(Path(args.root).resolve())
+    if args.skill_cmd == "list":
+        if is_json(args):
+            emit_ok({"skills": [_skill_row(s) for s in manager.skills]})
+        else:
+            _print_skills(args, manager)
+        return 0
+    if args.skill_cmd == "check":
+        bad = [s for s in manager.skills if s.status == "invalid"]
+        if is_json(args):
+            emit_ok({"skills": [_skill_row(s) for s in manager.skills], "invalid": len(bad)})
+        else:
+            _print_skills(args, manager)
+        return 1 if bad else 0
+    try:
+        if args.skill_cmd == "show":
+            skill = manager.get(args.name)
+            text = manager.load(args.name, by_person=True) if skill.status == "on" else skill.description
+            if is_json(args):
+                emit_ok({"skill": _skill_row(skill), "text": text})
+            else:
+                tell(args, text)
+        else:
+            manager.set_enabled(args.name, args.skill_cmd == "on")
+            if is_json(args):
+                emit_ok({"skill": _skill_row(manager.get(args.name))})
+            else:
+                tell(args, f"{args.skill_cmd} {args.name}: done")
+    except (KeyError, ValueError) as exc:
+        return fail(args, str(exc.args[0]), 2)
+    return 0
+
+
+def register_skill_commands(sub, json_parent=None) -> None:
+    parents = [json_parent] if json_parent is not None else []
+    skill_p = sub.add_parser("skill", help="skills: SKILL.md folders the model can load on demand")
+    skill_sub = skill_p.add_subparsers(dest="skill_cmd", required=True)
+    for name, help_text, needs_name in (("list", "skills with status and token cost", False),
+                                        ("check", "validate every skill, exit 1 if one is invalid", False),
+                                        ("show", "print one skill as the model gets it", True),
+                                        ("on", "switch a skill on", True), ("off", "switch a skill off", True)):
+        p = skill_sub.add_parser(name, help=help_text, parents=parents)
+        p.add_argument("--root", default=".", help="project root, project skills live in <root>/.harness/skills")
+        if needs_name:
+            p.add_argument("name")
+        p.set_defaults(func=cmd_skill)

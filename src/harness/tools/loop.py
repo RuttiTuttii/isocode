@@ -11,6 +11,7 @@ from typing import Any
 
 from harness.mcp.types import ToolResult
 from harness.providers.base import ChatMessage, ChatRequest
+from harness.skills import SkillManager
 from harness.stream import clip_lines, redact
 from harness.tools.memory import memory_block
 from harness.tools.protocol import ToolCall, ToolFormatError, format_result, parse_tool_calls
@@ -68,6 +69,8 @@ class ChatLoop:
     history: list[ChatMessage] = field(default_factory=list)
     # only what the person typed, tool results and format errors are also user-role messages but not theirs
     typed: list[str] = field(default_factory=list)
+    # skills whose one-line listing rides in the system prompt, the full text comes through skill_load
+    skills: SkillManager | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
 
@@ -91,13 +94,16 @@ class ChatLoop:
         prompt = self.system_prompt or (NATIVE_PROMPT if self.native else SYSTEM_PROMPT)
         # in native mode the schemas already describe the tools, listing them again would only cost tokens
         listing = "" if self.native else self.registry.prompt()
-        system = "\n".join(p for p in (prompt, listing, memory_block(self.registry.ctx.memory)) if p)
+        skills = self.skills.block() if self.skills else ""
+        system = "\n".join(p for p in (prompt, listing, skills, memory_block(self.registry.ctx.memory)) if p)
         return [ChatMessage(role="system", content=system), *self.history]
 
-    def send(self, text: str) -> str:
-        # one user turn: loops until the model answers without a tool call
+    def send(self, text: str, expanded: str | None = None) -> str:
+        # one user turn: loops until the model answers without a tool call. `text` is what the person typed,
+        # `expanded` is what the model gets (a skill, a command or attached files): quotes are checked against
+        # the typed text only, otherwise the content of an attached file could pass as the person's words
         self.typed.append(text)
-        self.history.append(ChatMessage(role="user", content=text))
+        self.history.append(ChatMessage(role="user", content=expanded if expanded is not None else text))
         format_errors = 0
         for _ in range(self.max_steps):
             resp = self.gateway.chat(

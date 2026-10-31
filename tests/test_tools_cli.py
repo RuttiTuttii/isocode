@@ -300,3 +300,87 @@ def test_chat_registers_the_full_tool_set_in_direct_mode(tmp_path: Path, monkeyp
     assert {"git_commit", "checkpoint", "restore", "job_start", "job_wait", "web_fetch", "run", "read_file"} <= names
     assert main(["chat", "hi", "--root", str(root), "--mode", "direct", "--tools", "native", "--web", "off"]) == 0
     assert "web_fetch" not in {t.name for t in seen[1].tools}
+
+
+def _write_skill(tmp_path: Path, name: str = "reviewer", **extra: str) -> None:
+    folder = tmp_path / "home" / "skills" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    meta = "\n".join(f"{k}: {v}" for k, v in {"name": name, "description": f"{name} helper", **extra}.items())
+    (folder / "SKILL.md").write_text(f"---\n{meta}\n---\nbe strict about risks")
+
+
+def test_chat_lists_skills_in_the_prompt_and_loads_one_for_the_model(tmp_path: Path, monkeypatch, capsys) -> None:
+    from harness.providers.base import ToolCallRequest
+
+    root = _project(tmp_path)
+    _write_skill(tmp_path)
+    seen: list[ChatRequest] = []
+    turns = iter([
+        ChatResponse(text="", tool_calls=[ToolCallRequest(id="c1", name="skill_load", args={"name": "reviewer"})], model="m"),
+        ChatResponse(text="loaded and applied", model="m"),
+    ])
+
+    class _Native:
+        def chat(self, provider, request, timeout_s=60.0):
+            seen.append(request)
+            return next(turns)
+
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Native())
+    assert main(["chat", "review this", "--root", str(root), "--mode", "direct", "--tools", "native"]) == 0
+    assert "- reviewer: reviewer helper" in seen[0].messages[0].content and "skill_load" in {t.name for t in seen[0].tools}
+    assert "be strict about risks" in [m.content for m in seen[1].messages if m.role == "tool"][0]
+
+
+def test_slash_skill_and_file_mentions_reach_the_model_but_quotes_check_only_typed_text(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = _project(tmp_path)
+    _write_skill(tmp_path)
+    (root / "notes.txt").write_text("the secret phrase is plum\n")
+    seen: list[ChatRequest] = []
+    script = _Script(_tool("remember", scope="project", text="phrase is plum", quote="secret phrase is plum"), "done")
+
+    class _Spy:
+        def chat(self, provider, request, timeout_s=60.0):
+            seen.append(request)
+            return script.chat(provider, request, timeout_s)
+
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Spy())
+    assert main(["chat", "/skill:reviewer check @notes.txt", "--root", str(root), "--mode", "direct", "--tools", "text"]) == 0
+    out = capsys.readouterr().out
+    assert "[skill reviewer loaded]" in out and "[attached notes.txt]" in out
+    user = seen[0].messages[1].content
+    assert "be strict about risks" in user and "request: check @notes.txt" in user and "the secret phrase is plum" in user
+    # the phrase came from an attached file, not from the person: the memory entry must not claim it as their words
+    assert "exact piece" in seen[1].messages[-1].content
+
+
+def test_chat_input_errors_and_the_skills_command(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = _project(tmp_path)
+    _write_skill(tmp_path)
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Script("never used"))
+    assert main(["chat", "/skill:ghost go", "--root", str(root), "--mode", "direct"]) == 2
+    assert "unknown skill ghost" in capsys.readouterr().out
+    lines = iter(["/skills", "/nope", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(lines))
+    assert main(["chat", "--root", str(root), "--mode", "direct"]) == 0
+    out = capsys.readouterr().out
+    assert "reviewer [on] user" in out and "unknown command /nope" in out
+
+
+def test_skill_cli_list_show_switch_and_check(tmp_path: Path, capsys) -> None:
+    root = str(_project(tmp_path))
+    _write_skill(tmp_path, "good")
+    broken = tmp_path / "home" / "skills" / "broken"
+    broken.mkdir(parents=True)
+    (broken / "SKILL.md").write_text("no frontmatter")
+    assert main(["skill", "list", "--root", root, "--json"]) == 0
+    rows = {r["name"]: r for r in json.loads(capsys.readouterr().out)["skills"]}
+    assert rows["good"]["status"] == "on" and rows["good"]["listing_tokens"] > 0 and rows["broken"]["status"] == "invalid"
+    assert main(["skill", "check", "--root", root, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["invalid"] == 1
+    assert main(["skill", "off", "good", "--root", root]) == 0
+    assert main(["skill", "show", "good", "--root", root]) == 0
+    assert "good helper" in capsys.readouterr().out
+    assert main(["skill", "on", "good", "--root", root]) == 0
+    assert main(["skill", "show", "good", "--root", root, "--json"]) == 0
+    assert "be strict" in json.loads(capsys.readouterr().out.splitlines()[-1])["text"]
+    assert main(["skill", "on", "ghost", "--root", root]) == 2
