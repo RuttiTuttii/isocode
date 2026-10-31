@@ -26,6 +26,7 @@ from harness.tools.loop import MAX_STEPS, ChatLoop, ChatLoopError
 from harness.tools.mcp_tools import register_mcp
 from harness.tools.memory import SCOPES, MemoryStore
 from harness.tools.registry import Registry, ToolContext
+from harness.tools.session import ChatSession
 from harness.tools.shell import register_shell
 from harness.tools.skill_tools import register_skills
 from harness.tools.store import OutputStore
@@ -187,6 +188,9 @@ def web_enabled(choice: str, mode: str, config: HarnessConfig) -> bool:
 
 
 def cmd_chat(args: argparse.Namespace) -> int:
+    if args.events:
+        # the desktop ui talks to one long-lived chat through ndjson: machine output only, failures included
+        args.json = True
     root = Path(args.root).resolve()
     config_path = Path(args.config) if args.config else default_config_path(args.root)
     if not config_path.is_file():
@@ -196,49 +200,66 @@ def cmd_chat(args: argparse.Namespace) -> int:
     if not active:
         return fail(args, "no active providers, add one with `harness provider set`", 1)
     provider = args.provider or active[0].name
-    try:
-        runner = _make_runner(args, config, root)
-        runner.start()
-    except RuntimeError as exc:
-        return fail(args, f"{exc}; or pass --mode direct to run commands without isolation", 2)
     interactive = sys.stdin.isatty() and not is_json(args)
-    registry = Registry(ToolContext(
-        root=root, store=OutputStore(root / ".harness" / "outputs"), runner=runner,
-        memory=memory_stores(root), ask=_ask_terminal if interactive else None,
-    ))
-    register_fs(registry)
-    register_shell(registry)
-    register_git(registry)
-    jobs = register_jobs(registry)
-    if web_enabled(args.web, args.mode, config):
-        register_web(registry)
-    register_interact(registry)
-    # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
-    specs, mcp_warnings = load_specs()
-    for warning in mcp_warnings:
-        tell(args, f"mcp warning: {warning}")
-    manager = McpManager(specs)
-    if specs:
-        register_mcp(registry, manager)
-    # the chat is also saved in the project database so later chats can search it, --history off skips that
-    chats = ChatStore(root / config.database.path) if args.history == "on" else None
-    session = chats.new_session() if chats else ""
-    if chats and chats.sessions(1):
-        register_chats(registry, chats, session)
-    if session:
-        tell(args, f"[{session}]")
-    skills = skill_manager(root)
-    if any(s.status == "on" for s in skills.skills):
-        register_skills(registry, skills)
-    commands = load_commands(command_dirs(root))
-    loop = ChatLoop(
-        gateway=build_gateway(config, root), provider=provider,
-        model=resolve_model(config, provider, args.model), registry=registry, max_steps=int(args.max_steps),
-        observer=_observer(args), native=resolve_native(args.tools, config, provider), skills=skills,
-        window=resolve_window(args.context_window, config, provider), auto_compact=args.auto_compact == "on",
-        mcp=manager, compact_target=load_compact_target(), save_compact_target=save_compact_target,
-        chats=chats, session=session,
-    )
+
+    def make_runner(mode: str):
+        return _make_runner(argparse.Namespace(**{**vars(args), "mode": mode}), config, root)
+
+    def assemble(observer, ask, choose) -> ChatSession:
+        runner = make_runner(args.mode)
+        runner.start()
+        registry = Registry(ToolContext(
+            root=root, store=OutputStore(root / ".harness" / "outputs"), runner=runner,
+            memory=memory_stores(root), ask=ask,
+        ))
+        register_fs(registry)
+        register_shell(registry)
+        register_git(registry)
+        jobs = register_jobs(registry)
+        if web_enabled(args.web, args.mode, config):
+            register_web(registry)
+        register_interact(registry)
+        # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
+        specs, mcp_warnings = load_specs()
+        for warning in mcp_warnings:
+            tell(args, f"mcp warning: {warning}")
+        manager = McpManager(specs)
+        if specs:
+            register_mcp(registry, manager)
+        # the chat is also saved in the project database so later chats can search it, --history off skips that
+        chats = ChatStore(root / config.database.path) if args.history == "on" else None
+        session_id = chats.new_session() if chats else ""
+        if chats and chats.sessions(1):
+            register_chats(registry, chats, session_id)
+        if session_id:
+            tell(args, f"[{session_id}]")
+        skills = skill_manager(root)
+        if any(s.status == "on" for s in skills.skills):
+            register_skills(registry, skills)
+        commands = load_commands(command_dirs(root))
+        loop = ChatLoop(
+            gateway=build_gateway(config, root), provider=provider,
+            model=resolve_model(config, provider, args.model), registry=registry, max_steps=int(args.max_steps),
+            observer=observer, native=resolve_native(args.tools, config, provider), skills=skills,
+            window=resolve_window(args.context_window, config, provider), auto_compact=args.auto_compact == "on",
+            mcp=manager, compact_target=load_compact_target(), save_compact_target=save_compact_target,
+            chats=chats, session=session_id, choose_compact_target=choose,
+        )
+        return ChatSession(loop, registry, runner, jobs, manager, skills, commands, chats, session_id, provider, args.mode)
+
+    no_isolation = f"; or pass --mode direct to run commands without isolation"
+    if args.events:
+        from harness.tools.events import run_events
+
+        try:
+            return run_events(assemble, make_runner)
+        except RuntimeError as exc:
+            return fail(args, f"{exc}{no_isolation}", 2)
+    try:
+        session = assemble(_observer(args), _ask_terminal if interactive else None, None)
+    except RuntimeError as exc:
+        return fail(args, f"{exc}{no_isolation}", 2)
+    loop, registry, skills, commands = session.loop, session.registry, session.skills, session.commands
     if interactive:
         loop.choose_compact_target = make_compact_chooser(loop.gateway, provider, loop.model)
     if args.mode == "direct":
@@ -292,15 +313,10 @@ def cmd_chat(args: argparse.Namespace) -> int:
     except ChatLoopError as exc:
         return fail(args, str(exc), 1)
     finally:
-        jobs.close()
-        manager.close()
-        try:
-            runner.stop()
-        except Exception:
-            pass
+        session.close()
     if is_json(args):
         emit_ok({"replies": replies, "prompt_tokens": loop.prompt_tokens, "completion_tokens": loop.completion_tokens,
-                 "context": loop.context_report().as_dict(), "chat": session})
+                 "context": loop.context_report().as_dict(), "chat": session.session_id})
     return 0
 
 
@@ -322,6 +338,8 @@ def register_chat_command(sub, json_parent=None) -> None:
     chat_p.add_argument("--auto-compact", choices=("on", "off"), default="on")
     chat_p.add_argument("--history", choices=("on", "off"), default="on", help="save this chat in the project database for chat_search")
     chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)
+    chat_p.add_argument("--events", action="store_true",
+                        help="ndjson events on stdout and json commands on stdin, for the desktop ui (docs/UI_EVENTS.md)")
     chat_p.set_defaults(func=cmd_chat)
 
 
