@@ -235,6 +235,7 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 - the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
 - `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
+- skills and inputs, see `docs/SKILLS.md`: `skill_load(name, file?)` is registered when at least one skill is `on`, and the one-line listing of every `on` skill rides in the system prompt (3000 characters at most). `/skill:name request`, `/command args` and `@path` in the message are expanded before the model sees it; the person's typed text is what `remember` quotes are checked against. an unusable command (unknown skill, switched off, unknown `/word`) exits 2 in one-shot mode and prints the reason in the interactive prompt without sending anything to the model.
 - mcp: with a `$HARNESS_HOME/mcp.json` the model also gets `tool_search`, `mcp_call` and `mcp_servers` for external stdio servers, see `docs/MCP.md`. no file means no mcp tools, a broken file only prints `mcp warning: ...`.
 - memory: the system prompt carries the enabled entries of the global memory (`$HARNESS_HOME/memory/global.json`) and the project memory (`<root>/.harness/memory/project.json`), capped at 3000 characters. an entry made by `remember` with a `quote` is stored as `user_said` only when the quote is an exact piece of something typed in the chat, otherwise as `inferred`.
 - `--tools auto` (default) sends the tools as json schemas and reads structured calls for `openai` and `anthropic` providers, and uses fenced ```tool blocks for the rest. `native` and `text` force one. the ollama adapter refuses native calls on purpose, and a fallback chain that lands on it fails with a 400 instead of running without tools.
@@ -246,6 +247,17 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 - **ok:** `{"ok": true, "replies": ["..."], "prompt_tokens": 14, "completion_tokens": 6}`
 - **failure:** `{"ok": false, "error": "..."}`, exit 1 for the step limit or a model that keeps breaking the tool format, exit 2 for a missing config or sandbox.
 - not yet: no timeline events (`record_event`), no compaction, no `chat_search`. the history lives only for the run.
+
+---
+
+## skill list / check / show / on / off
+
+`harness skill list|check [--json]`, `harness skill show|on|off NAME [--json]` (all take `--root R`).
+
+- **list ok:** `{"ok": true, "skills": [{"name": "pdf-tools", "status": "on|off|invalid|shadowed", "source": "user|project", "auto": true, "description": "...", "path": "...", "error": "", "listing_tokens": 31, "body_tokens": 240}]}`. token numbers are estimates (characters / 4).
+- **check:** same payload plus `"invalid": N`, exit 1 when N > 0.
+- **show:** `{"ok": true, "skill": {...}, "text": "..."}`, `text` is what the model gets from `skill_load` (the description for a switched off skill).
+- **on / off:** state is kept in `$HARNESS_HOME/skills-state.json`. unknown name: `{"ok": false, "error": "unknown skill ..."}`, exit 2.
 
 ---
 
