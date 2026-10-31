@@ -270,3 +270,33 @@ def test_mcp_check_needs_no_config_and_goes_red_for_a_down_server(tmp_path: Path
     assert main(["mcp", "check", "--json"]) == 1
     out = json.loads(capsys.readouterr().out)
     assert out["servers"][0]["state"] == "down" and "cannot load plugin x" in out["servers"][0]["error"]
+
+
+def test_web_fetch_follows_the_sandbox_network_policy() -> None:
+    from harness.config import HarnessConfig
+
+    closed = HarnessConfig()
+    assert closed.sandbox.network == "none"
+    # strict with a closed sandbox network must not get a host-side way out, direct mode always may
+    assert chat_cli.web_enabled("auto", "strict", closed) is False
+    assert chat_cli.web_enabled("auto", "direct", closed) is True
+    assert chat_cli.web_enabled("on", "strict", closed) is True and chat_cli.web_enabled("off", "direct", closed) is False
+    opened = HarnessConfig(sandbox={"network": "bridge"})
+    assert chat_cli.web_enabled("auto", "strict", opened) is True
+
+
+def test_chat_registers_the_full_tool_set_in_direct_mode(tmp_path: Path, monkeypatch) -> None:
+    root = _project(tmp_path)
+    seen: list[ChatRequest] = []
+
+    class _Spy(_Script):
+        def chat(self, provider, request, timeout_s=60.0):
+            seen.append(request)
+            return super().chat(provider, request, timeout_s)
+
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Spy("ok", "ok"))
+    assert main(["chat", "hi", "--root", str(root), "--mode", "direct", "--tools", "native"]) == 0
+    names = {t.name for t in seen[0].tools}
+    assert {"git_commit", "checkpoint", "restore", "job_start", "job_wait", "web_fetch", "run", "read_file"} <= names
+    assert main(["chat", "hi", "--root", str(root), "--mode", "direct", "--tools", "native", "--web", "off"]) == 0
+    assert "web_fetch" not in {t.name for t in seen[1].tools}

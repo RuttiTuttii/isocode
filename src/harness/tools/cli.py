@@ -22,6 +22,7 @@ from harness.tools.memory import SCOPES, MemoryStore
 from harness.tools.registry import Registry, ToolContext
 from harness.tools.shell import register_shell
 from harness.tools.store import OutputStore
+from harness.tools.web import register_web
 
 MODES = ("strict", "direct")
 
@@ -90,6 +91,13 @@ def resolve_native(choice: str, config: HarnessConfig, provider: str) -> bool:
     return protocol in ("openai", "anthropic")
 
 
+def web_enabled(choice: str, mode: str, config: HarnessConfig) -> bool:
+    # web_fetch runs on the host, so it would step around a sandbox that has the network switched off
+    if choice != "auto":
+        return choice == "on"
+    return mode == "direct" or config.sandbox.network != "none"
+
+
 def cmd_chat(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     config_path = Path(args.config) if args.config else default_config_path(args.root)
@@ -114,6 +122,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
     register_shell(registry)
     register_git(registry)
     jobs = register_jobs(registry)
+    if web_enabled(args.web, args.mode, config):
+        register_web(registry)
     register_interact(registry)
     # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
     specs, mcp_warnings = load_specs()
@@ -172,6 +182,8 @@ def register_chat_command(sub, json_parent=None) -> None:
     chat_p.add_argument("--backend", default="", help="sandbox backend override for strict mode")
     chat_p.add_argument("--tools", choices=("auto", "native", "text"), default="auto",
                         help="auto: native tool calls for openai and anthropic providers, text blocks otherwise")
+    chat_p.add_argument("--web", choices=("auto", "on", "off"), default="auto",
+                        help="web_fetch: auto is on in direct mode and where the sandbox network is not none")
     chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)
     chat_p.set_defaults(func=cmd_chat)
 
