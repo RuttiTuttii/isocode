@@ -134,7 +134,7 @@
     }
     const t0 = performance.now();
     const step = (now) => {
-      const p = Math.min(1, (now - t0) / d);
+      const p = Math.min(1, Math.max(0, (now - t0) / d));
       const e = 1 - Math.pow(1 - p, 3);
       el.textContent = fmtNum(Math.round(from + (to - from) * e));
       if (p < 1) el._raf = requestAnimationFrame(step);
@@ -146,7 +146,7 @@
   function announce(text) {
     if (!announcer) return;
     announcer.textContent = '';
-    requestAnimationFrame(() => { announcer.textContent = text; });
+    setTimeout(() => { announcer.textContent = text; }, 40);
   }
 
   /* ==================== formatting ==================== */
@@ -553,7 +553,7 @@
   }
 
   /* modal sheet. build({close}) returns [head, body, foot]; beforeClose() may veto by returning false */
-  function sheet({ label, build, beforeClose, onClose, cls }) {
+  function sheet({ label, build, beforeClose, onClosing, onClose, cls }) {
     const prevFocus = document.activeElement;
     const app = $('#app');
     const titleId = 'sheet-' + Math.random().toString(36).slice(2, 8);
@@ -567,6 +567,7 @@
         if (closed) return;
         if (!force && beforeClose && beforeClose() === false) return;
         closed = true;
+        if (onClosing) onClosing();
         const i = layerStack.indexOf(layer);
         if (i >= 0) layerStack.splice(i, 1);
         if (!layerStack.some((l) => l.modal)) app.inert = false;
@@ -713,7 +714,7 @@
 
   /* ==================== mock gateway: ?mock=1, never touches the network ==================== */
 
-  const mock = { failNext: null, chaos: false, sessions: new Map(), data: null, tries: 0 };
+  const mock = { failNext: null, chaos: false, sessions: new Map(), dropped: new Set(), data: null, tries: 0 };
 
   function mockData() {
     if (mock.data) return mock.data;
@@ -810,6 +811,10 @@
 
     const now = Math.floor(Date.now() / 1000);
     const token = session.get();
+    if (token.startsWith('isu_mock_') && !mock.sessions.has(token) && !mock.dropped.has(token)) {
+      const u = db.users.find((x) => x.login === token.slice(token.indexOf('.') + 1));
+      if (u) mock.sessions.set(token, u.id);
+    }
     const me = db.users.find((u) => u.id === mock.sessions.get(token));
     const need = (admin) => {
       if (!me || me.disabled) mockFail(401, 'unauthorized');
@@ -826,12 +831,14 @@
       if (login === 'limit') mockFail(429, 'rate_limited');
       const u = db.users.find((x) => x.login === login);
       if (!u || u.disabled || password.length < 10) mockFail(401, 'invalid_credentials');
-      const s = 'isu_mock_' + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+      // the mock token carries the login, so a reload of the demo keeps the session like the real gateway would
+      const s = 'isu_mock_' + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('') + '.' + u.login;
       mock.sessions.set(s, u.id);
       return { ok: true, session: s, gateway_token: 'isc_mock', role: u.role, login: u.login, must_change_password: !!u.must_change };
     }
     if (method === 'POST' && path === '/v1/auth/logout') {
       mock.sessions.delete(token);
+      mock.dropped.add(token);
       return { ok: true };
     }
     if (method === 'GET' && path === '/v1/auth/me') {
@@ -844,7 +851,7 @@
       const nw = String(body.new || '');
       if (nw.length < 10 || nw.length > 128 || nw === me.login || ['password123', 'qwerty12345', '1234567890'].includes(nw)) mockFail(400, 'weak_password');
       me.must_change = 0;
-      for (const [k, v] of mock.sessions) if (v === me.id && k !== token) mock.sessions.delete(k);
+      for (const [k, v] of mock.sessions) if (v === me.id && k !== token) { mock.sessions.delete(k); mock.dropped.add(k); }
       return { ok: true };
     }
     if (method === 'GET' && path === '/v1/admin/users') {
@@ -869,7 +876,7 @@
       const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
       const temp = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => abc[b % abc.length]).join('');
       u.must_change = 1;
-      for (const [k, v] of mock.sessions) if (v === u.id) mock.sessions.delete(k);
+      for (const [k, v] of mock.sessions) if (v === u.id) { mock.sessions.delete(k); mock.dropped.add(k); }
       return { ok: true, temp_password: temp };
     }
     if (method === 'GET' && path.startsWith('/v1/admin/tickets?')) {
@@ -1246,15 +1253,560 @@
     if (screens.resetViews) screens.resetViews();
   }
 
-  screens.start = function () {
+  screens.start = async function () {
+    // demo only: ?mock=1&as=<login> signs in right away, handy for screenshots of the inner screens
+    const as = MOCK && params.get('as');
+    if (as && !session.get()) {
+      try {
+        const res = await api('POST', '/v1/auth/login', { login: as, password: 'demo-password' });
+        session.set(res.session);
+      } catch (_) { /* falls through to the sign-in form */ }
+    }
     if (!session.get()) { screens.login(); return; }
     showScreen(bootScreen());
     enter();
   };
 
+  /* ==================== shell: top bar, views, hash routes ==================== */
+
+  const VIEW_ORDER = ['users', 'tickets'];
+  const VIEW_TITLES = { users: 'Пользователи', tickets: 'Обращения' };
+  let shell = null;
+
+  function themeSwitch() {
+    const seg = segmented({
+      label: 'Тема',
+      cls: 'icons',
+      followFocus: true,
+      value: html.dataset.theme,
+      options: [
+        { value: 'light', icon: 'sun', aria: 'Светлая тема' },
+        { value: 'dark', icon: 'moon', aria: 'Тёмная тема' },
+        { value: 'system', icon: 'monitor', aria: 'Как в системе' }
+      ],
+      onPick(v) {
+        // the switch is instant across the window, only the pill travels
+        html.classList.add('no-fade');
+        html.dataset.theme = v;
+        seg.set(v);
+        try { localStorage.setItem(THEME_KEY, v); } catch (_) { /* not stored, still applied */ }
+        nextFrame().then(() => html.classList.remove('no-fade'));
+      }
+    });
+    return seg.el;
+  }
+
   screens.shell = function () {
-    showScreen(stateView({ art: 'wait', title: 'Вход выполнен', text: 'Оболочка появится в следующей части.' }));
+    const badge = h('span', { class: 'badge num is-zero', 'aria-hidden': 'true' });
+    const badgeSr = h('span', { class: 'sr' });
+    const nav = tabs({
+      label: 'Разделы',
+      cls: 'topnav',
+      value: null,
+      items: [
+        { value: 'users', label: 'Пользователи', icon: 'users', id: 'tab-users', controls: 'view-users' },
+        { value: 'tickets', label: 'Обращения', icon: 'inbox', id: 'tab-tickets', controls: 'view-tickets', extra: [badge, badgeSr] }
+      ],
+      onPick: (v) => { if (location.hash.split('/')[1] !== v) location.hash = '#/' + v; }
+    });
+    const meLogin = state.me.login;
+    const top = h('header', { class: 'topbar' },
+      h('div', { class: 'topbar-in' },
+        h('a', { class: 'topbar-brand', href: '#/users', 'aria-label': 'isocode, администрирование' }, brandMark('topbar-mark'), h('span', { class: 't-label', text: 'админ' })),
+        nav.el,
+        h('div', { class: 'topbar-end' },
+          h('span', { class: 'me', title: meLogin }, h('span', { class: 'tile sm', 'aria-hidden': 'true', text: (meLogin[0] || '?').toUpperCase() }), h('span', { class: 'me-login', text: meLogin })),
+          themeSwitch(),
+          btn('Выйти', { variant: 'ghost', size: 'sm', icon: 'logout', onClick: () => logout() }))));
+    const page = h('main', { class: 'page', id: 'main' });
+    const root = h('div', { class: 'shell' }, top, page);
+
+    shell = {
+      root, page, nav, current: null, seq: 0, views: {},
+      setOpen(n) {
+        badge.classList.toggle('is-zero', !n);
+        countTo(badge, n);
+        badgeSr.textContent = n ? `, открытых ${n}` : '';
+      }
+    };
+    shell.views.users = makeUsersView();
+    shell.views.tickets = makeTicketsView();
+    for (const name of VIEW_ORDER) {
+      const v = shell.views[name];
+      v.el.id = 'view-' + name;
+      v.el.setAttribute('role', 'tabpanel');
+      v.el.setAttribute('aria-labelledby', 'tab-' + name);
+      v.el.hidden = true;
+      page.appendChild(v.el);
+    }
+    showScreen(root);
+    shell.views.users.load();
+    shell.views.tickets.load();
+    route();
   };
+
+  // old view leaves to the side it came from, the new one arrives from the other side
+  async function switchView(name) {
+    if (!shell || shell.current === name) return;
+    const seq = ++shell.seq;
+    const prev = shell.current;
+    shell.current = name;
+    shell.nav.set(name);
+    document.title = VIEW_TITLES[name] + ' · isocode';
+    const dir = prev ? Math.sign(VIEW_ORDER.indexOf(name) - VIEW_ORDER.indexOf(prev)) : 0;
+    if (prev) {
+      const old = shell.views[prev].el;
+      await animateOut(old, dir > 0 ? 'view-out-left' : 'view-out-right', '--dur-fast');
+      old.classList.remove('view-out-left', 'view-out-right');
+      if (seq !== shell.seq) return;
+      old.hidden = true;
+    }
+    for (const n of VIEW_ORDER) if (n !== name) shell.views[n].el.hidden = true;
+    const next = shell.views[name].el;
+    next.classList.remove('view-in-left', 'view-in-right');
+    next.hidden = false;
+    if (dir) {
+      void next.offsetWidth;
+      next.classList.add(dir > 0 ? 'view-in-right' : 'view-in-left');
+    }
+    if (shell.views[name].shown) shell.views[name].shown();
+  }
+
+  function route() {
+    if (!shell) return;
+    const parts = location.hash.replace(/^#\/?/, '').split('/');
+    const name = parts[0];
+    if (!VIEW_ORDER.includes(name)) { history.replaceState(null, '', '#/users'); route(); return; }
+    switchView(name);
+    if (name === 'tickets') shell.views.tickets.routeTo(parts[1] && /^\d{1,12}$/.test(parts[1]) ? Number(parts[1]) : null);
+  }
+  window.addEventListener('hashchange', route);
+
+  screens.resetViews = function () {
+    if (shell && shell.views.tickets.dispose) shell.views.tickets.dispose();
+    shell = null;
+  };
+
+  function viewHead(title, sub, actions) {
+    return h('div', { class: 'view-head' },
+      h('div', { class: 'view-titles' }, h('h1', { class: 't-heading', text: title }), sub),
+      actions ? h('div', { class: 'view-actions' }, actions) : null);
+  }
+
+  // error states of a whole list: 403, 429, network and the rest, each with a way out
+  function loadErrorState(err, retry) {
+    if (err.code === 'forbidden') {
+      return stateView({ art: 'lock', title: 'Нет прав администратора', text: 'Роль этой учётной записи изменилась. Войди под администратором.', action: btn('Выйти', { variant: 'primary', onClick: () => logout() }) });
+    }
+    const offline = err.code === 'network' || err.code === 'timeout';
+    return stateView({
+      art: offline ? 'offline' : 'empty', tone: 'danger', title: errorText(err),
+      text: offline ? 'Проверь соединение, потом повтори.' : err.code === 'rate_limited' ? 'Шлюз ограничил частоту запросов.' : 'Список не загрузился.',
+      action: btn('Повторить', { variant: 'primary', icon: 'refresh', onClick: retry })
+    });
+  }
+
+  function setLoadingIcon(b, on) {
+    b.disabled = !!on;
+    b.classList.toggle('spinning', !!on);
+  }
+
+  /* ==================== users ==================== */
+
+  const USERS_PAGE = 200;
+
+  function normUser(u) {
+    return {
+      id: String(u.id || ''), login: String(u.login || ''), role: u.role === 'admin' ? 'admin' : 'user',
+      disabled: u.disabled ? 1 : 0, must_change: u.must_change ? 1 : 0, created_at: Number(u.created_at) || 0
+    };
+  }
+
+  function makeUsersView() {
+    const v = {
+      users: [], loaded: false, loading: false,
+      query: '', sort: { key: 'login', dir: 1 }, limit: USERS_PAGE,
+      rows: new Map()
+    };
+    const summary = h('p', { class: 'view-sub' });
+    const reload = iconBtn('refresh', 'Обновить список', () => load(true));
+    const search = h('input', { class: 'input sm', type: 'search', placeholder: 'Поиск по логину', 'aria-label': 'Поиск по логину', autocomplete: 'off', spellcheck: 'false', maxlength: 64 });
+    const found = h('span', { class: 'found', role: 'status' });
+    const sortBtns = {};
+    const head = (key, label, cls) => {
+      if (!key) return h('div', { class: 'th ' + cls, role: 'columnheader', text: label });
+      const b = h('button', { type: 'button', class: 'th-sort m-press' }, h('span', { text: label }), icon('arrowUp', 'sort-arrow'));
+      b.addEventListener('click', () => {
+        v.sort = { key, dir: v.sort.key === key ? -v.sort.dir : key === 'created' ? -1 : 1 };
+        syncSort();
+        render();
+      });
+      sortBtns[key] = b;
+      return h('div', { class: 'th ' + cls, role: 'columnheader' }, b);
+    };
+    const thead = h('div', { class: 'thead', role: 'rowgroup' },
+      h('div', { class: 'tr-h', role: 'row' },
+        head('login', 'Логин', 'c-user'), head(null, 'Роль', 'c-role'), head(null, 'Состояние', 'c-flags'), head('created', 'Создан', 'c-date'),
+        h('div', { class: 'th c-act', role: 'columnheader' }, h('span', { class: 'sr', text: 'Действия' }))));
+    const tbody = h('div', { class: 'tbody', role: 'rowgroup' });
+    const more = btn('Показать ещё', { size: 'sm', onClick: () => { v.limit += USERS_PAGE; render(); } });
+    const tfoot = h('div', { class: 'tfoot' }, more);
+    const table = h('div', { class: 'table users-table', role: 'table', 'aria-label': 'Пользователи' }, thead, tbody, tfoot);
+    const body = h('div', { class: 'view-body' });
+    const toolbar = h('div', { class: 'toolbar' }, h('div', { class: 'input-wrap search' }, icon('search'), search), found);
+    const refreshMsg = messageSlot();
+    v.el = h('section', { class: 'view' }, viewHead('Пользователи', summary, reload), toolbar, refreshMsg.el, body);
+
+    function syncSort() {
+      for (const key of Object.keys(sortBtns)) {
+        const th = sortBtns[key].parentElement;
+        const on = v.sort.key === key;
+        th.setAttribute('aria-sort', on ? (v.sort.dir > 0 ? 'ascending' : 'descending') : 'none');
+        sortBtns[key].classList.toggle('on', on);
+        sortBtns[key].classList.toggle('desc', on && v.sort.dir < 0);
+      }
+    }
+    syncSort();
+
+    let searchTimer = 0;
+    search.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => { v.query = search.value.trim().toLowerCase(); v.limit = USERS_PAGE; render(); }, 120);
+    });
+    search.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && search.value) { e.stopPropagation(); search.value = ''; v.query = ''; render(); }
+    });
+
+    const isMe = (u) => !!state.me && u.login === state.me.login;
+
+    function setSummary() {
+      clear(summary);
+      if (!v.loaded) return;
+      const total = v.users.length;
+      const admins = v.users.filter((u) => u.role === 'admin').length;
+      const off = v.users.filter((u) => u.disabled).length;
+      const n = (x) => { const s = h('span', { class: 'num' }); countTo(s, x); return s; };
+      add(summary, [n(total), ` ${plural(total, 'учётная запись', 'учётные записи', 'учётных записей')} · `, n(admins), ` ${plural(admins, 'администратор', 'администратора', 'администраторов')}`,
+        off ? [' · ', n(off), ` ${plural(off, 'заблокирована', 'заблокированы', 'заблокировано')}`] : null]);
+    }
+
+    function visible() {
+      const q = v.query;
+      const list = v.users.filter((u) => !q || u.login.toLowerCase().includes(q));
+      const { key, dir } = v.sort;
+      list.sort((a, b) => (key === 'created' ? (a.created_at - b.created_at) : a.login.localeCompare(b.login, 'ru')) * dir || a.login.localeCompare(b.login));
+      return list;
+    }
+
+    function skeleton() {
+      const rows = [];
+      for (let i = 0; i < 7; i++) {
+        rows.push(h('div', { class: 'tr skel-row', 'aria-hidden': 'true' },
+          h('div', { class: 'tr-main' },
+            h('div', { class: 'td c-user' }, h('span', { class: 'skel tile m-shimmer' }), h('span', { class: 'skel m-shimmer ' + (i % 2 ? 'w40' : 'w60') })),
+            h('div', { class: 'td c-role' }, h('span', { class: 'skel pill m-shimmer' })),
+            h('div', { class: 'td c-flags' }, h('span', { class: 'skel m-shimmer w40' })),
+            h('div', { class: 'td c-date' }, h('span', { class: 'skel m-shimmer w80' })),
+            h('div', { class: 'td c-act' }))));
+      }
+      return h('div', { class: 'table users-table', role: 'status', 'aria-label': 'Загрузка списка' }, thead.cloneNode(true), h('div', { class: 'tbody' }, rows));
+    }
+
+    function render() {
+      if (!v.loaded) return;
+      const list = visible();
+      const shown = list.slice(0, v.limit);
+      found.textContent = v.query ? `найдено ${list.length} из ${v.users.length}` : '';
+      if (!list.length) {
+        clear(body).appendChild(v.users.length
+          ? stateView({ art: 'search', title: 'Никого не нашлось', text: 'Логина с такой частью нет. Поиск идёт без учёта регистра.', action: btn('Сбросить поиск', { onClick: () => { search.value = ''; v.query = ''; render(); search.focus(); } }) })
+          : stateView({ art: 'empty', title: 'Пользователей пока нет', text: 'Учётные записи появятся после регистрации в приложении.' }));
+        return;
+      }
+      if (!body.contains(table)) clear(body).appendChild(table);
+      let entering = 0;
+      flip(() => [...tbody.children], () => {
+        const keep = new Set(shown.map((u) => u.id));
+        for (const el of [...tbody.children]) if (!keep.has(el.dataset.id)) el.remove();
+        shown.forEach((u) => {
+          let row = v.rows.get(u.id);
+          if (!row) { row = makeRow(u); v.rows.set(u.id, row); }
+          if (!row.el.isConnected) {
+            row.el.classList.remove('row-enter');
+            row.el.style.setProperty('--i', String(Math.min(entering++, 8)));
+            void row.el.offsetWidth;
+            row.el.classList.add('row-enter');
+          }
+          tbody.appendChild(row.el);
+        });
+      });
+      tfoot.hidden = list.length <= shown.length;
+      setBtnText(more, `Показать ещё ${Math.min(USERS_PAGE, list.length - shown.length)}`);
+    }
+
+    function makeRow(u) {
+      const me = isMe(u);
+      const tile = h('span', { class: 'tile', 'aria-hidden': 'true' });
+      const loginEl = h('span', { class: 'login', title: u.login });
+      const flags = h('div', { class: 'td c-flags', role: 'cell' });
+      const date = h('div', { class: 'td c-date num', role: 'cell' });
+      const fx = h('span', { class: 'row-fx', 'aria-hidden': 'true' });
+      const moreBtn = iconBtn('more', 'Действия с ' + u.login);
+      moreBtn.setAttribute('aria-haspopup', 'menu');
+      const role = segmented({
+        label: 'Роль ' + u.login,
+        cls: 'role-seg',
+        value: u.role,
+        options: [{ value: 'user', label: 'Пользователь' }, { value: 'admin', label: 'Админ' }],
+        onPick: (val) => changeRole(val)
+      });
+      const msgText = h('span', { class: 'notice-text' });
+      const msg = collapse(h('div', { class: 'row-msg notice danger', role: 'alert' }, icon('alert'), h('div', { class: 'notice-body' }, msgText),
+        iconBtn('x', 'Скрыть ошибку', () => msg.classList.remove('open'))));
+      const main = h('div', { class: 'tr-main' },
+        h('div', { class: 'td c-user', role: 'cell' }, tile, loginEl, me ? chip('это ты', 'accent') : null),
+        h('div', { class: 'td c-role', role: 'cell' }, role.el),
+        flags, date,
+        h('div', { class: 'td c-act', role: 'cell' }, fx, moreBtn));
+      const el = h('div', { class: 'tr', role: 'row', 'data-id': u.id }, h('div', { class: 'tr-in' }, main, msg));
+      if (me) role.setDisabled(true, 'Это ты: свою роль менять нельзя');
+
+      const row = {
+        el, u,
+        update(next) {
+          row.u = next;
+          tile.textContent = (next.login[0] || '?').toUpperCase();
+          tile.classList.toggle('admin', next.role === 'admin');
+          loginEl.textContent = next.login;
+          loginEl.title = next.login;
+          el.classList.toggle('is-disabled', !!next.disabled);
+          role.set(next.role);
+          clear(flags);
+          if (next.disabled) flags.appendChild(chip('Заблокирован', 'danger', 'ban'));
+          if (next.must_change) flags.appendChild(chip('Сменить пароль', 'warn', 'key'));
+          if (!next.disabled && !next.must_change) flags.appendChild(h('span', { class: 'muted', text: 'активен' }));
+          date.textContent = fmtDate(next.created_at);
+          date.title = fmtDateTime(next.created_at);
+        },
+        busy(on) {
+          el.classList.toggle('is-busy', on);
+          el.setAttribute('aria-busy', on ? 'true' : 'false');
+          moreBtn.disabled = on;
+          if (!me) role.setDisabled(on);
+          clear(fx);
+          if (on) fx.appendChild(spinner());
+        },
+        ok() {
+          msg.classList.remove('open');
+          replay(main, 'flash-ok');
+          clear(fx).appendChild(inkCheck('ok-check'));
+          setTimeout(() => { if (!el.classList.contains('is-busy')) clear(fx); }, 1800);
+        },
+        fail(text) {
+          msgText.textContent = text;
+          msg.classList.add('open');
+          replay(main, 'flash-err');
+          replay(el, 'm-shake');
+        }
+      };
+      row.update(u);
+
+      async function changeRole(val) {
+        if (me) return;
+        const anchor = role.el.querySelectorAll('.seg-opt')[val === 'admin' ? 1 : 0];
+        const yes = await confirmPop(anchor, val === 'admin'
+          ? { title: `Сделать ${row.u.login} администратором?`, text: 'Получит доступ к этой панели, пользователям и всем обращениям.', action: 'Сделать админом' }
+          : { title: `Понизить ${row.u.login} до пользователя?`, text: 'Его сессии закроются, доступ к панели пропадёт.', action: 'Понизить', danger: true });
+        if (!yes) return;
+        const ok = await act(row, 'role', { role: val }, { forbidden: val === 'user' ? 'Нельзя понизить последнего администратора' : 'Нет прав на смену роли' });
+        if (ok) { row.u.role = val; done(row, val === 'admin' ? `${row.u.login} теперь администратор` : `${row.u.login} теперь пользователь`); }
+      }
+
+      moreBtn.addEventListener('click', () => {
+        const self = me ? 'это ты' : null;
+        menu(moreBtn, [
+          row.u.disabled
+            ? { label: 'Разблокировать', icon: 'unlock', disabled: !!self, hint: self, onSelect: () => toggleDisabled(false) }
+            : { label: 'Заблокировать', icon: 'ban', danger: true, disabled: !!self, hint: self, onSelect: () => toggleDisabled(true) },
+          { label: 'Сбросить пароль', icon: 'key', disabled: !!self, hint: self, onSelect: () => resetPassword(row, moreBtn) }
+        ], { label: 'Действия с ' + row.u.login, align: 'end' });
+      });
+
+      async function toggleDisabled(on) {
+        if (on) {
+          const yes = await confirmPop(moreBtn, { title: `Заблокировать ${row.u.login}?`, text: 'Сессии закроются, шлюзовой токен отключится. Разблокировать можно в любой момент.', action: 'Заблокировать', danger: true });
+          if (!yes) return;
+        }
+        const ok = await act(row, 'disable', { disabled: on }, { forbidden: on ? 'Нельзя заблокировать себя' : 'Нет прав на это действие' });
+        if (ok) { row.u.disabled = on ? 1 : 0; done(row, on ? `${row.u.login} заблокирован` : `${row.u.login} разблокирован`); }
+      }
+      return row;
+    }
+
+    // one request for a row: spinner while it runs, a drawn check on success, a shake and a line on error
+    async function act(row, kind, payload, ctx) {
+      row.busy(true);
+      try {
+        const res = await api('POST', `/v1/admin/users/${encodeURIComponent(row.u.id)}/${kind}`, payload);
+        row.busy(false);
+        return res || { ok: true };
+      } catch (err) {
+        row.busy(false);
+        if (!err.handled) row.fail(errorText(err, ctx));
+        return null;
+      }
+    }
+    function done(row, text) {
+      row.update(row.u);
+      row.ok();
+      setSummary();
+      announce(text);
+    }
+
+    // shared with tickets: confirm, reset, show the one-time password
+    async function resetPassword(row, anchor) {
+      const yes = await confirmPop(anchor, { title: `Сбросить пароль ${row.u.login}?`, text: 'Все его сессии закроются. Временный пароль покажется один раз, при входе его придётся сменить.', action: 'Сбросить', danger: true });
+      if (!yes) return false;
+      const res = await act(row, 'reset-password', {}, { forbidden: 'Нет прав на сброс пароля' });
+      if (!res) return false;
+      const temp = typeof res.temp_password === 'string' ? res.temp_password : '';
+      res.temp_password = '';
+      row.u.must_change = 1;
+      done(row, `Пароль ${row.u.login} сброшен`);
+      tempPasswordSheet(row.u.login, temp);
+      return true;
+    }
+
+    async function load(manual) {
+      if (v.loading) return;
+      v.loading = true;
+      if (!v.loaded) clear(body).appendChild(skeleton());
+      if (manual) setLoadingIcon(reload, true);
+      try {
+        const data = await api('GET', '/v1/admin/users');
+        v.users = (Array.isArray(data) ? data : Array.isArray(data && data.users) ? data.users : []).map(normUser);
+        v.loaded = true;
+        refreshMsg.hide();
+        // existing rows take the fresh values in place, a refresh keeps their places through FLIP
+        for (const u of v.users) { const row = v.rows.get(u.id); if (row) row.update(u); }
+        for (const id of [...v.rows.keys()]) if (!v.users.some((u) => u.id === id)) v.rows.delete(id);
+        setSummary();
+        render();
+      } catch (err) {
+        if (!err.handled) {
+          if (v.loaded) {
+            refreshMsg.show(notice('danger', 'Список не обновился: ' + errorText(err), btn('Повторить', { size: 'sm', onClick: () => load(true) })));
+            replay(reload, 'm-shake');
+          }
+          else clear(body).appendChild(loadErrorState(err, () => load()));
+        }
+      } finally {
+        v.loading = false;
+        setLoadingIcon(reload, false);
+      }
+    }
+
+    v.load = load;
+    v.ensure = async () => { if (!v.loaded) await load(); return v.loaded; };
+    v.rowFor = (login) => {
+      const u = v.users.find((x) => x.login === login);
+      if (!u) return null;
+      if (!v.rows.has(u.id)) v.rows.set(u.id, makeRow(u));
+      return v.rows.get(u.id);
+    };
+    v.isMe = isMe;
+    v.resetPassword = resetPassword;
+    v.shown = () => { if (v.loaded) render(); };
+    return v;
+  }
+
+  /* one-time password sheet: groups of four, copy, everything is wiped on close */
+  function tempPasswordSheet(login, password) {
+    let secret = password;
+    let copied = false;
+    const groups = h('div', { class: 'temp-pass mono', role: 'group', 'aria-label': 'Временный пароль' });
+    (secret.match(/.{1,4}/g) || []).forEach((g, i) => groups.appendChild(h('span', { class: 'temp-group m-pop', vars: { '--i': i + 3 } }, g)));
+    const copyBtn = btn('Копировать', { icon: 'copy', cls: 'copy-btn' });
+    const confirmBox = collapse(h('div', { class: 'notice danger temp-confirm', role: 'alert' }, icon('alert'),
+      h('div', { class: 'notice-body' }, h('span', { class: 'notice-text', text: 'Пароль не скопирован, второй раз его не показать.' })),
+      btn('Закрыть всё равно', { size: 'sm', variant: 'danger solid', onClick: () => layer.close(true) })));
+    let resetTimer = 0;
+    copyBtn.addEventListener('click', async () => {
+      if (!secret) return;
+      const ok = await copyText(secret, groups);
+      if (!ok) { announce('Не получилось скопировать, выдели пароль вручную'); return; }
+      copied = true;
+      confirmBox.classList.remove('open');
+      copyBtn.classList.add('is-copied');
+      const label = copyBtn.querySelector('.btn-label');
+      label.replaceChild(inkCheck(), label.firstChild);
+      setBtnText(copyBtn, 'Скопировано');
+      announce('Пароль скопирован');
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        if (!copyBtn.isConnected) return;
+        copyBtn.classList.remove('is-copied');
+        label.replaceChild(icon('copy'), label.firstChild);
+        setBtnText(copyBtn, 'Копировать');
+      }, 1800);
+    });
+    const layer = sheet({
+      cls: 'temp-sheet',
+      build: (l) => [
+        h('div', { class: 'sheet-head' },
+          h('h2', { id: l.titleId }, 'Временный пароль для ', h('span', { class: 'mono sheet-login', text: login })),
+          h('p', { text: 'Передай его только этому человеку' })),
+        h('div', { class: 'sheet-body' },
+          h('div', { class: 'temp-box' }, groups, copyBtn),
+          notice('warn', 'Показан один раз и нигде не сохраняется. Передай его человеку сам, не через систему. Пользователь сменит его при входе.'),
+          confirmBox),
+        h('div', { class: 'sheet-foot' }, btn('Закрыть', { variant: 'primary', onClick: () => l.close(), cls: 'close-btn' }))
+      ],
+      beforeClose() {
+        if (copied) return true;
+        confirmBox.classList.add('open');
+        replay(confirmBox, 'm-shake');
+        const b = confirmBox.querySelector('.btn');
+        if (b) b.focus();
+        return false;
+      },
+      // the password leaves the DOM and memory the moment the sheet starts closing
+      onClosing() {
+        clearTimeout(resetTimer);
+        clear(groups);
+        secret = '';
+      }
+    });
+    const closeBtn = layer.el.querySelector('.close-btn');
+    if (closeBtn) closeBtn.focus({ preventScroll: true });
+  }
+
+  // clipboard api first; the fallback selects the text and asks the browser to copy it
+  async function copyText(text, node) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      try {
+        const r = document.createRange();
+        r.selectNodeContents(node);
+        const sel = getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+        const ok = document.execCommand('copy');
+        sel.removeAllRanges();
+        return ok;
+      } catch (__) {
+        return false;
+      }
+    }
+  }
+
+  // placeholder until the tickets part lands
+  function makeTicketsView() {
+    const el = h('section', { class: 'view' }, viewHead('Обращения', h('p', { class: 'view-sub', text: 'Появится в следующей части' })));
+    return { el, load() {}, routeTo() {} };
+  }
 
   document.addEventListener('DOMContentLoaded', main);
 })();
