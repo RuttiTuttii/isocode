@@ -1,4 +1,7 @@
 import type { MarkState } from "./marks";
+import type {
+  AskData, CheckpointChipData, CompactionNoticeData, JobData, MemoryChipData, SkillChipData, SnippetData, TodoData, ToolCallData,
+} from "./uiTypes";
 
 // view models for the chat stream. the stream is a list of turns, an agent turn holds typed blocks
 
@@ -123,7 +126,43 @@ export interface TaskBlock {
   phase: number;
 }
 
+// blocks of the free chat (harness chat --events), the data shapes are the contract in uiTypes.ts
+export type ToolCallBlock = ToolCallData & { kind: "toolcall" };
+// snippet and memory data carry their own `kind` (what the snippet is, used or saved), so these two wrap it instead of merging
+export interface SnippetBlock {
+  id: string;
+  kind: "snippet";
+  data: SnippetData;
+}
+export type TodoBlock = TodoData & { kind: "todo" };
+export type AskBlock = AskData & { kind: "ask" };
+export interface MemoryChipBlock {
+  id: string;
+  kind: "memory";
+  data: MemoryChipData;
+}
+export type SkillChipBlock = SkillChipData & { kind: "skill" };
+export type CheckpointBlock = CheckpointChipData & { kind: "checkpoint" };
+export type CompactionBlock = CompactionNoticeData & { kind: "compaction" };
+export type JobBlock = JobData & { kind: "job" };
+export interface NoticeBlock {
+  id: string;
+  kind: "notice";
+  level: "info" | "warn" | "error";
+  text: string;
+}
+
 export type Block =
+  | ToolCallBlock
+  | SnippetBlock
+  | TodoBlock
+  | AskBlock
+  | MemoryChipBlock
+  | SkillChipBlock
+  | CheckpointBlock
+  | CompactionBlock
+  | JobBlock
+  | NoticeBlock
   | TextBlock
   | ThinkingBlock
   | PlanBlock

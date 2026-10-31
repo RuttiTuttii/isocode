@@ -158,6 +158,16 @@ class Settings:
 
 DEVICE_ID = re.compile(r"[A-Za-z0-9-]{16,64}")
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+# the admin page: three static files next to this script (server/web/admin), served only under these names.
+# the policy forbids inline scripts and styles, so a stored or injected string cannot run code in an admin session
+ADMIN_PAGE_FILES = {
+    "index.html": "text/html; charset=utf-8",
+    "admin.css": "text/css; charset=utf-8",
+    "admin.js": "application/javascript; charset=utf-8",
+}
+ADMIN_PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
+                  "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 FETCH_ALLOWED = ("https://github.com/git-for-windows/git/releases/download/",)
 PLATFORM = re.compile(r"(windows|darwin|linux)-(x86_64|aarch64|i686|armv7)")
 
@@ -732,6 +742,7 @@ class Gateway:
         base = settings.updates_dir or os.path.join(os.path.dirname(os.path.abspath(settings.db_path)), "updates")
         self.updates = base
         self.assets = os.path.join(os.path.dirname(base), "assets")   # static downloads for the app, e.g. portable git
+        self.web_admin = os.environ.get("ISOCODE_WEB_ADMIN") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "admin")
 
     def resolve_model(self, requested: str) -> str | None:
         allowed = self.settings.models
@@ -824,6 +835,8 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
 
         # ---- routes ----
         def do_GET(self) -> None:
+            if self._serve_admin_page():
+                return
             if self.path == "/healthz":
                 self._send(200, {"ok": True, "upstream_configured": bool(gw.settings.upstream_url)})
             elif self.path == "/v1/models":
@@ -900,8 +913,45 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 "url": f"{base}/v1/updates/files/{entry['file']}", "signature": entry["signature"],
             })
 
+        def _serve_admin_page(self, head: bool = False) -> bool:
+            # /admin and /admin/ lead to the page, /admin/<file> to its two assets. returns False for every other path
+            path = self.path.partition("?")[0]
+            if path == "/admin":
+                # a relative redirect, so a proxy that adds a prefix in front of this service keeps working
+                self.send_response(308)
+                self.send_header("Location", "admin/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return True
+            if not path.startswith("/admin/"):
+                return False
+            name = path[len("/admin/"):] or "index.html"
+            kind = ADMIN_PAGE_FILES.get(name)
+            file = os.path.join(gw.web_admin, name)
+            if kind is None or not os.path.isfile(file):
+                self._error(404, "not_found", "the admin page is not installed on this server" if kind else "unknown path")
+                return True
+            with open(file, "rb") as fh:
+                raw = fh.read()
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Content-Security-Policy", ADMIN_PAGE_CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+            # the page changes with releases, a browser must not keep an old copy of an admin tool
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if not head:
+                self.wfile.write(raw)
+            return True
+
         def do_HEAD(self) -> None:
             # lets a checker confirm a download exists and has the right size without fetching it
+            if self._serve_admin_page(head=True):
+                return
             for prefix, base in (("/v1/assets/files/", gw.assets), ("/v1/updates/files/", gw.updates)):
                 if self.path.startswith(prefix):
                     return self._serve_update_file(self.path[len(prefix):], base, head=True)

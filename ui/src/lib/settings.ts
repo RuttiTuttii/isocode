@@ -7,7 +7,7 @@ import type { PreflightReport } from "./setup";
 
 // ---- sections and the address ---------------------------------------------------------------------------
 
-export type SectionId = "appearance" | "model" | "git" | "projects" | "updates" | "sandbox" | "about";
+export type SectionId = "appearance" | "model" | "git" | "projects" | "updates" | "sandbox" | "memory" | "skills" | "mcp" | "context" | "chats" | "about";
 
 export const SECTIONS: { id: SectionId; title: string }[] = [
   { id: "appearance", title: "Внешний вид" },
@@ -16,6 +16,11 @@ export const SECTIONS: { id: SectionId; title: string }[] = [
   { id: "projects", title: "Проекты" },
   { id: "updates", title: "Обновления" },
   { id: "sandbox", title: "Песочница" },
+  { id: "memory", title: "Память" },
+  { id: "skills", title: "Скиллы" },
+  { id: "mcp", title: "MCP" },
+  { id: "context", title: "Контекст" },
+  { id: "chats", title: "Чаты" },
   { id: "about", title: "О программе" },
 ];
 

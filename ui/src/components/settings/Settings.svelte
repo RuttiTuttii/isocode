@@ -13,6 +13,7 @@
   import { checkById, type PreflightReport } from "../../lib/setup";
   import { isFailure } from "../../lib/types";
   import About from "./About.svelte";
+  import ChatSections from "./ChatSections.svelte";
   import Appearance from "./Appearance.svelte";
   import Git from "./Git.svelte";
   import Model from "./Model.svelte";
@@ -156,6 +157,11 @@
               {:else if s.id === "projects"}<path d="M3 7h6l2 2h10v10H3z" />
               {:else if s.id === "updates"}<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4" />
               {:else if s.id === "sandbox"}<rect x="3" y="7" width="18" height="12" rx="2" /><path d="M7 7V5h10v2" />
+              {:else if s.id === "memory"}<path d="M6 4h12v16l-6-4-6 4z" />
+              {:else if s.id === "skills"}<path d="M12 4l2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8z" />
+              {:else if s.id === "mcp"}<path d="M9 4v5M15 4v5M7 9h10v4a5 5 0 0 1-10 0zM12 18v3" />
+              {:else if s.id === "context"}<circle cx="12" cy="12" r="8" /><path d="M12 4a8 8 0 0 1 8 8h-8z" fill="currentColor" stroke="none" />
+              {:else if s.id === "chats"}<path d="M4 6h16v10H9l-5 4z" />
               {:else}<circle cx="12" cy="12" r="8" /><path d="M12 11v5M12 8v.01" />{/if}
             </svg>{s.title}
             {#if b?.kind === "warn"}
@@ -179,6 +185,7 @@
         <Projects onerror={(t) => saveFailed("projects")(t)} />
         <Updates {stub} onerror={(t) => saveFailed("updates")(t)} onupdate={(v) => (updateVersion = v)} />
         <Sandbox {report} />
+        <ChatSections onerror={(t) => saveFailed("memory")(t)} />
         <About {report} {stub} {model} onversion={(v) => (appVersion = v)} />
       </div>
     </div>

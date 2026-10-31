@@ -104,7 +104,7 @@ def test_observer_gets_usage_and_tool_events_and_may_crash(tmp_path: Path) -> No
     script = _Script(_tool("list_dir"), "fine")
     loop = _loop(tmp_path, script, observer=observer)
     assert loop.send("go") == "fine"
-    assert seen == ["usage", "tool_call_started", "tool_call_finished", "usage"]
+    assert seen == ["usage", "tool_call_started", "tool_call_finished", "usage", "text_delta"]
 
 
 def test_huge_result_is_cut_in_the_history(tmp_path: Path) -> None:
@@ -197,3 +197,39 @@ def test_specs_are_json_schemas_built_from_the_param_table(tmp_path: Path) -> No
     }
     assert specs["grep"]["properties"]["ignore_case"]["type"] == "boolean"
     assert specs["ask_user"]["properties"]["questions"] == {"type": "array", "description": "1..6 questions", "items": {"type": "object"}}
+
+
+def test_text_events_carry_the_answer_and_hide_tool_blocks_in_text_mode(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
+    script = _Script("looking\n" + _tool("list_dir"), "all done")
+    loop = _loop(tmp_path, script, observer=lambda k, p: events.append((k, p)))
+    assert loop.send("go") == "all done"
+    texts = [p for k, p in events if k == "text_delta"]
+    assert texts == [{"text": "looking", "final": False}, {"text": "all done", "final": True}]
+
+
+def test_stop_ends_the_turn_between_steps_without_rolling_anything_back(tmp_path: Path) -> None:
+    import threading
+
+    from harness.tools.loop import ChatStopped
+
+    cancel = threading.Event()
+    script = _Script(_tool("list_dir"), _tool("list_dir"), "never reached")
+    loop = _loop(tmp_path, script, cancel=cancel, observer=lambda k, p: cancel.set() if k == "tool_call_finished" else None)
+    with pytest.raises(ChatStopped, match="stopped"):
+        loop.send("go")
+    assert len(script.requests) == 1 and [m.role for m in loop.history][-2:] == ["assistant", "user"]
+
+
+def test_memory_in_the_prompt_is_announced_at_the_start_of_the_turn(tmp_path: Path) -> None:
+    from harness.tools.memory import MemoryStore
+
+    events: list[tuple[str, dict]] = []
+    store = MemoryStore(tmp_path / "m.json", "project")
+    store.add("tests run with pytest", "user_said", quote="pytest")
+    reg = Registry(ToolContext(root=tmp_path, store=OutputStore(), memory={"project": store}))
+    loop = ChatLoop(gateway=_Script("ok"), provider="p", model="m", registry=reg, observer=lambda k, p: events.append((k, p)))
+    loop.send("hi")
+    used = [p for k, p in events if k == "memory_used"]
+    assert used == [{"entries": [{"id": "p1", "scope": "project", "source": "user_said", "text": "tests run with pytest", "quote": "pytest"}]}]
+    assert reg.ctx.chat == ""

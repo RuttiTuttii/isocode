@@ -1,0 +1,338 @@
+// the free-chat reducer and its browser mock: `npm run test:events` (node strips the types)
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Block, TurnMeta } from "../src/lib/chat.ts";
+import { chatArgs } from "../src/lib/chatProtocol.ts";
+import { JOB_LINES, createChatReducer, mcpTarget, type ChatReducerHost, type ChatStarted, type CompactChoiceRequest } from "../src/lib/chatReducer.ts";
+import type { StreamEvent } from "../src/lib/events.ts";
+import type { MarkState } from "../src/lib/marks.ts";
+import { setPace, startChatMock } from "../src/mocks/chat-stub.ts";
+import type { ContextReportData, MentionItem, SlashItem } from "../src/lib/uiTypes.ts";
+
+setPace(0);
+
+function setup() {
+  const turns: { blocks: Block[]; live: boolean; meta?: Partial<TurnMeta> }[] = [];
+  const marks: MarkState[] = [];
+  const usage: number[][] = [];
+  const seen: { started?: ChatStarted; slash?: SlashItem[]; files?: [string, MentionItem[]]; context?: ContextReportData; choice?: CompactChoiceRequest; mode?: string } = {};
+  const host: ChatReducerHost = {
+    live: () => turns.at(-1)?.live === true,
+    agent: () => void turns.push({ blocks: [], live: true }),
+    list: () => turns.at(-1)!.blocks,
+    mark: (state) => void marks.push(state),
+    usage: (i, o, used) => void usage.push([i, o, used ?? -1]),
+    finish: (meta) => {
+      const turn = turns.at(-1)!;
+      turn.live = false;
+      turn.meta = meta;
+    },
+    now: () => 0,
+    started: (info) => (seen.started = info),
+    slash: (items) => (seen.slash = items),
+    files: (query, items) => (seen.files = [query, items]),
+    context: (report) => (seen.context = report),
+    compactChoice: (request) => (seen.choice = request),
+    mode: (mode) => (seen.mode = mode),
+  };
+  let n = 0;
+  const event = (type: string, fields: Record<string, unknown> = {}): StreamEvent => ({ v: 1, seq: ++n, ts: null, type, ...fields });
+  const reducer = createChatReducer(host);
+  return { turns, marks, usage, seen, reducer, event, blocks: () => turns.at(-1)!.blocks };
+}
+
+const kinds = (blocks: Block[]) => blocks.map((b) => b.kind);
+
+test("a plain turn: text, usage, the footer and the mark", () => {
+  const { reducer, event, turns, marks, usage } = setup();
+  reducer.apply(event("turn_started", { text: "hi" }));
+  reducer.apply(event("text_delta", { text: "hello", final: true }));
+  reducer.apply(event("usage", { input: 1200, output: 30, model: "m", kind: "chat", window: 128000, used: 1180 }));
+  reducer.apply(event("turn_finished", { status: "ok", error: "", seconds: 1.5, tokens_in: 1200, tokens_out: 30, model: "m" }));
+  assert.deepEqual(kinds(turns[0].blocks), ["text"]);
+  assert.equal((turns[0].blocks[0] as { text: string }).text, "hello");
+  assert.deepEqual(usage, [[1200, 30, 1180]]);
+  assert.deepEqual(turns[0].meta, { seconds: 1.5, tokensIn: 1200, tokensOut: 30, model: "m" });
+  assert.equal(marks.at(-1), "idle");
+  assert.equal(turns[0].live, false);
+});
+
+test("compaction usage does not move the context ring", () => {
+  const { reducer, event, usage } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("usage", { input: 900, output: 80, kind: "compaction", used: 777 }));
+  assert.deepEqual(usage, [[900, 80, -1]]);
+});
+
+test("a tool call becomes a row, and mcp_call becomes the mcp block with the real names", () => {
+  const { reducer, event, blocks, marks } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("tool_call_started", { call_id: "a", server: "builtin", tool: "read_file", args: '{"path": "a.py"}' }));
+  reducer.apply(event("tool_call_finished", { call_id: "a", ok: true, fallback: false, error: "", result: ["a.py (3 lines)"], duration_ms: 420 }));
+  reducer.apply(event("tool_call_started", { call_id: "b", server: "builtin", tool: "mcp_call", args: '{"server": "rea", "tool": "list_procedures", "args": {"query": "main"}}' }));
+  reducer.apply(event("tool_call_finished", { call_id: "b", ok: false, fallback: false, error: "mcp rea.list_procedures failed: down", result: [], duration_ms: 90 }));
+  assert.deepEqual(kinds(blocks()), ["toolcall", "mcp"]);
+  const row = blocks()[0] as Extract<Block, { kind: "toolcall" }>;
+  assert.deepEqual([row.tool, row.status, row.seconds, row.result], ["read_file", "ok", 0.42, ["a.py (3 lines)"]]);
+  const mcp = blocks()[1] as Extract<Block, { kind: "mcp" }>;
+  assert.deepEqual([mcp.server, mcp.tool, mcp.status], ["rea", "list_procedures", "error"]);
+  assert.match(mcp.result[0], /failed: down/);
+  assert.ok(marks.includes("reading") && marks.includes("calling"));
+});
+
+test("a failed builtin call keeps its error text", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("tool_call_started", { call_id: "x", tool: "edit_file", args: "{}" }));
+  reducer.apply(event("tool_call_finished", { call_id: "x", ok: false, error: "old text not found", result: [], duration_ms: 5 }));
+  const row = blocks()[0] as Extract<Block, { kind: "toolcall" }>;
+  assert.deepEqual([row.status, row.error], ["error", "old text not found"]);
+});
+
+test("mcpTarget reads names from a cut json", () => {
+  assert.deepEqual(mcpTarget('{"server": "rea", "tool": "x", "args": {}}'), { server: "rea", tool: "x" });
+  assert.deepEqual(mcpTarget('{"server": "rea", "tool": "list_procedures", "args": {"query": "very long que'), { server: "rea", tool: "list_procedures" });
+  assert.equal(mcpTarget("{}"), null);
+  assert.equal(mcpTarget("garbage"), null);
+});
+
+test("a snippet keeps its kind, lines and numbers, and repairs mismatched numbers", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("snippet", { kind: "file:excerpt", title: "Фрагмент", source: "a.py", sha: "abc", numbers: [4, 5], lines: ["x", "y"], truncated: false }));
+  reducer.apply(event("snippet", { kind: "nonsense", title: "", source: "out#2", numbers: [1], lines: ["a", "b", "c"], truncated: true }));
+  const [one, two] = blocks() as Extract<Block, { kind: "snippet" }>[];
+  assert.deepEqual([one.data.kind, one.data.title, one.data.numbers, one.data.lines], ["file:excerpt", "Фрагмент", [4, 5], ["x", "y"]]);
+  assert.deepEqual([two.data.kind, two.data.title, two.data.numbers, two.data.truncated], ["output", "out#2", [1, 2, 3], true]);
+});
+
+test("the todo list is one block per turn, updated in place", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("todo", { items: [{ content: "a", status: "in_progress" }, { content: "b", status: "pending" }] }));
+  reducer.apply(event("todo", { items: [{ content: "a", status: "completed" }, { content: "b", status: "in_progress" }, { content: "c", status: "weird" }] }));
+  assert.equal(blocks().length, 1);
+  const todo = blocks()[0] as Extract<Block, { kind: "todo" }>;
+  assert.deepEqual(todo.items.map((i) => i.status), ["completed", "in_progress", "pending"]);
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("todo", { items: [{ content: "z", status: "pending" }] }));
+  assert.equal(blocks().length, 1, "the next turn starts a new list");
+});
+
+test("a question form waits, then folds into its answers or a skip", () => {
+  const { reducer, event, blocks, marks } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("ask_requested", { id: "q1", questions: [{ id: "db", prompt: "Какую базу?", options: [{ value: "pg", label: "PostgreSQL", description: "сервер" }, { value: "sq", label: "SQLite" }] }] }));
+  const ask = blocks()[0] as Extract<Block, { kind: "ask" }>;
+  assert.equal(ask.id, "q1");
+  assert.deepEqual([ask.questions[0].options.length, ask.questions[0].options[1].description, ask.answered], [2, undefined, undefined]);
+  assert.equal(marks.at(-1), "waiting");
+  reducer.answered("q1", { db: "pg" });
+  assert.deepEqual((blocks()[0] as typeof ask).answered, { answers: { db: "pg" } });
+  reducer.apply(event("ask_requested", { id: "q2", questions: [] }));
+  reducer.answered("q2", null);
+  assert.deepEqual((blocks()[1] as typeof ask).answered, { skipped: true });
+  reducer.answered("nope", null);
+});
+
+test("memory chips keep the source of every entry", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("memory_used", { entries: [
+    { id: "p1", scope: "project", source: "user_said", text: "pytest -q", quote: "через pytest -q" },
+    { id: "g1", scope: "global", source: "inferred", text: "коротко", quote: "" },
+  ] }));
+  reducer.apply(event("memory_saved", { id: "p2", scope: "project", source: "inferred", text: "x", quote: "", chat: "" }));
+  reducer.apply(event("memory_used", { entries: [] }));
+  const [used, saved] = blocks() as Extract<Block, { kind: "memory" }>[];
+  assert.equal(blocks().length, 2);
+  assert.deepEqual([used.data.kind, used.data.entries.map((e) => [e.scope, e.source])], ["used", [["project", "user_said"], ["global", "inferred"]]]);
+  assert.deepEqual([saved.data.kind, saved.data.entries[0].id], ["saved", "p2"]);
+});
+
+test("skill, checkpoint and compaction notes", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("skill_loaded", { name: "reviewer" }));
+  reducer.apply(event("checkpoint_saved", { checkpoint: "cp3", files: 12 }));
+  reducer.apply(event("checkpoint_restored", { checkpoint: "cp3", files: 12, removed: 1, safety: "cp4" }));
+  reducer.apply(event("compaction", { auto: true, before: 43000, after: 12000, model: "p/m" }));
+  reducer.apply(event("compaction_failed", { error: "model down" }));
+  assert.deepEqual(kinds(blocks()), ["skill", "checkpoint", "checkpoint", "compaction", "compaction"]);
+  const [, saved, restored, done, failed] = blocks() as [unknown, Extract<Block, { kind: "checkpoint" }>, Extract<Block, { kind: "checkpoint" }>, Extract<Block, { kind: "compaction" }>, Extract<Block, { kind: "compaction" }>];
+  assert.deepEqual([saved.state, restored.state, done.before, done.after, failed.state, failed.error], ["saved", "restored", 43000, 12000, "failed", "model down"]);
+});
+
+test("a background job collects lines, keeps a half line until it ends, and caps the tail", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("job_started", { job: "job1", ref: "out#3", cmd: "npm run dev" }));
+  reducer.apply(event("job_output", { job: "job1", text: "boot\nlisten" }));
+  reducer.apply(event("job_output", { job: "job1", text: "ing on 8080\n" }));
+  reducer.apply(event("job_output", { job: "nope", text: "ignored\n" }));
+  const job = blocks()[0] as Extract<Block, { kind: "job" }>;
+  assert.deepEqual([job.state, job.lines], ["running", ["boot", "listening on 8080"]]);
+  reducer.apply(event("job_output", { job: "job1", text: Array.from({ length: JOB_LINES + 50 }, (_, i) => `l${i}`).join("\n") + "\nlast" }));
+  assert.equal(job.lines.length, JOB_LINES);
+  assert.equal(job.lines.at(-1), `l${JOB_LINES + 49}`);
+  reducer.apply(event("job_finished", { job: "job1", code: 143, killed: true, seconds: 31 }));
+  assert.deepEqual([job.state, job.code, job.seconds, job.lines.at(-1)], ["killed", 143, 31, "last"]);
+});
+
+test("notices and the three ways a turn can end", () => {
+  const { reducer, event, blocks, marks, turns } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("notice", { level: "warn", message: "nothing to compact" }));
+  reducer.apply(event("history_failed", { error: "disk full" }));
+  reducer.apply(event("turn_finished", { status: "error", error: "model down", seconds: 1, tokens_in: 1, tokens_out: 0, model: "m" }));
+  assert.deepEqual(blocks().map((b) => (b as { level?: string }).level), ["warn", "warn", "error"]);
+  assert.equal(marks.at(-1), "error");
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("turn_finished", { status: "stopped" }));
+  assert.equal((turns[1].blocks[0] as { text: string }).text, "Остановлено");
+  assert.equal(marks.at(-1), "idle");
+});
+
+test("a turn_finished without an open turn changes nothing, unknown events are ignored", () => {
+  const { reducer, event, turns } = setup();
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  reducer.apply(event("brand_new_event", { x: 1 }));
+  assert.equal(turns.length, 0);
+});
+
+test("fail opens a turn with an error note", () => {
+  const { reducer, turns, marks } = setup();
+  reducer.fail("no config");
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].live, false);
+  assert.match((turns[0].blocks[0] as { text: string }).text, /no config/);
+  assert.equal(marks.at(-1), "error");
+});
+
+test("hooks get the session info, the palette, files, the report, the plaque request and the mode", () => {
+  const { reducer, event, seen } = setup();
+  reducer.apply(event("chat_started", { chat: "chat:1a2b3c4d", mode: "direct", tools: "text", provider: "p", model: "m", window: 9000, history: true, mcp: 2, skills: 3 }));
+  reducer.apply(event("slash", { items: [{ kind: "skill", name: "skill:r", description: "d", tokens: 12, disabled: true }, { kind: "weird", name: "x", description: "" }] }));
+  reducer.apply(event("files", { query: "ma", items: [{ path: "src/", kind: "dir", bytes: 0 }, { path: "a.py", kind: "file", bytes: 5 }] }));
+  reducer.apply(event("context", { report: { window: 1, used_estimate: 2 } }));
+  reducer.apply(event("compact_choice_requested", { provider: "p", current: "m", models: ["m", "n"] }));
+  reducer.apply(event("mode_changed", { mode: "strict" }));
+  assert.deepEqual(seen.started, { chat: "chat:1a2b3c4d", mode: "direct", tools: "text", provider: "p", model: "m", window: 9000, history: true, mcp: 2, skills: 3 });
+  assert.deepEqual(seen.slash?.map((i) => [i.kind, i.name, i.tokens, i.disabled]), [["skill", "skill:r", 12, true], ["builtin", "x", undefined, false]]);
+  assert.deepEqual(seen.files, ["ma", [{ path: "src/", kind: "dir", bytes: 0 }, { path: "a.py", kind: "file", bytes: 5 }]]);
+  assert.equal(seen.context?.window, 1);
+  assert.deepEqual(seen.choice, { provider: "p", current: "m", models: ["m", "n"] });
+  assert.equal(seen.mode, "strict");
+});
+
+test("chatArgs puts values with dashes in the =form", () => {
+  assert.deepEqual(chatArgs({ root: "/p", mode: "strict" }), ["chat", "--events", "--root", "/p", "--mode=strict"]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", provider: "cvc", model: "-odd" }), ["chat", "--events", "--root", "/p", "--mode=direct", "--provider=cvc", "--model=-odd"]);
+});
+
+// the mock core against the reducer: what the browser preview shows is built from exactly this
+function run() {
+  const t = setup();
+  const core = startChatMock({ root: "/p", mode: "strict", onEvent: (e) => t.reducer.apply(e), onFailure: (m) => t.reducer.fail(m) });
+  const until = async (pred: () => boolean, ms = 4000) => {
+    const end = Date.now() + ms;
+    while (!pred()) {
+      if (Date.now() > end) throw new Error("timed out");
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+  return { ...t, core, until };
+}
+
+test("mock: start announces the chat, the palette and the context", async () => {
+  const { seen, until, core } = run();
+  await until(() => !!seen.context && !!seen.slash && !!seen.started);
+  assert.equal(seen.started?.mode, "strict");
+  assert.ok(seen.slash!.some((i) => i.kind === "skill") && seen.slash!.some((i) => i.name === "compact"));
+  assert.ok(seen.context!.segments.length >= 5);
+  await core.close();
+});
+
+test("mock: a plain message gives memory, calls, a snippet and a text, then the report grows", async () => {
+  const { core, until, turns, seen, usage } = run();
+  await until(() => !!seen.context);
+  const before = seen.context!.used_estimate;
+  core.send("покажи заглушку вывода");
+  await until(() => turns.length > 0 && !turns[0].live);
+  assert.deepEqual([...new Set(turns[0].blocks.map((b) => b.kind))].sort(), ["memory", "snippet", "text", "toolcall"]);
+  assert.ok(usage.length === 1);
+  await until(() => seen.context!.used_estimate > before);
+  await core.close();
+});
+
+test("mock: the question waits for an answer and then goes on", async () => {
+  const { core, until, turns, blocks, reducer } = run();
+  core.send("вопрос про базу");
+  await until(() => turns.length > 0 && blocks().some((b) => b.kind === "ask"));
+  assert.equal(turns[0].live, true);
+  reducer.answered("q1", { db: "sqlite" });
+  core.answer("q1", { db: "sqlite" });
+  await until(() => !turns[0].live);
+  const last = blocks().filter((b) => b.kind === "text").at(-1) as { text: string };
+  assert.match(last.text, /sqlite/i);
+  await core.close();
+});
+
+test("mock: a skipped question is handled", async () => {
+  const { core, until, turns, blocks } = run();
+  core.send("а вопрос?");
+  await until(() => blocks?.().some((b) => b.kind === "ask"));
+  core.answer("q1", null);
+  await until(() => !turns[0].live);
+  assert.match((blocks().filter((b) => b.kind === "text").at(-1) as { text: string }).text, /пропустили/);
+  await core.close();
+});
+
+test("mock: compaction asks for the model first, then reports before and after", async () => {
+  const { core, until, seen, blocks, turns } = run();
+  await until(() => !!seen.context);
+  core.send("сжать");
+  await until(() => !!seen.choice);
+  assert.equal(seen.choice!.current, "isocode-auto");
+  core.compactChoice("isocode", "qwen3.8-flash");
+  await until(() => turns.length > 0 && !turns[0].live);
+  const note = blocks().find((b) => b.kind === "compaction") as Extract<Block, { kind: "compaction" }>;
+  assert.ok(note.after < note.before);
+  assert.equal(note.model, "isocode/qwen3.8-flash");
+  await core.close();
+});
+
+test("mock: stop frees a waiting question and ends the turn as stopped", async () => {
+  const { core, until, turns, blocks } = run();
+  core.send("вопрос");
+  await until(() => blocks().some((b) => b.kind === "ask"));
+  core.stop();
+  await until(() => !turns[0].live);
+  assert.ok(blocks().some((b) => b.kind === "notice" && (b as { text: string }).text === "Остановлено"));
+  await core.close();
+});
+
+test("mock: the long scenario shows todo, a job, a checkpoint, colors and a memory note", async () => {
+  const { core, until, turns, blocks } = run();
+  core.send("сделай задачу");
+  await until(() => turns.length > 0 && !turns[0].live, 6000);
+  const set = new Set(kinds(blocks()));
+  for (const kind of ["todo", "job", "checkpoint", "snippet", "memory", "toolcall", "text"]) assert.ok(set.has(kind as Block["kind"]), kind);
+  const job = blocks().find((b) => b.kind === "job") as Extract<Block, { kind: "job" }>;
+  assert.deepEqual([job.state, job.code, job.lines.length], ["exit", 0, 2]);
+  assert.ok(job.lines[1].includes("\u001b[32m"), "the escapes stay in the line, the component renders them");
+  const todo = blocks().find((b) => b.kind === "todo") as Extract<Block, { kind: "todo" }>;
+  assert.ok(todo.items.every((i) => i.status === "completed"));
+  await core.close();
+});
+
+test("mock: files filter by the query and the mode can change", async () => {
+  const { core, until, seen } = run();
+  core.files("loop");
+  await until(() => !!seen.files);
+  assert.deepEqual(seen.files![1].map((i) => i.path), ["src/harness/tools/loop.py", "tests/test_tools_loop.py"]);
+  core.setMode("direct");
+  await until(() => seen.mode === "direct");
+  await core.close();
+});

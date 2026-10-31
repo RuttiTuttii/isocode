@@ -122,8 +122,11 @@ class McpManager:
                 state = "ok"
             else:
                 state = "idle"
-            rows.append({"name": name, "enabled": spec.enabled, "state": state,
-                         "tools": len(self._tools[name]) if name in self._tools else None, "error": self._errors.get(name, "")})
+            tools = self._tools.get(name)
+            # what the schemas of this server would cost in the context if all of them were loaded, an estimate (chars / 4)
+            tokens = sum(len(json.dumps(tool, ensure_ascii=False)) // 4 for tool in tools) if tools is not None else None
+            rows.append({"name": name, "enabled": spec.enabled, "state": state, "tools": len(tools) if tools is not None else None,
+                         "schema_tokens": tokens, "error": self._errors.get(name, ""), "command": " ".join(spec.command)})
         return rows
 
     def search(self, query: str, server: str = "", limit: int = 8) -> tuple[list[dict[str, Any]], list[str]]:
@@ -179,3 +182,90 @@ def probe_servers(path: Path | None = None) -> tuple[list[dict[str, Any]], list[
         return manager.status(probe=True), warnings
     finally:
         manager.close()
+
+
+# editing mcp.json from the cli and the ui: the file is the user's, so unknown keys and other servers stay as they are
+
+def _read_raw(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {"mcpServers": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"{path} is not valid json ({exc}), fix or remove it first") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("mcpServers", {}), dict):
+        raise ValueError(f"{path} has no mcpServers object")
+    data.setdefault("mcpServers", {})
+    return data
+
+
+def _write_raw(path: Path, data: dict[str, Any]) -> None:
+    # write next to the file and swap, a crash must not leave half a config behind
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def list_raw(path: Path | None = None) -> list[dict[str, Any]]:
+    # configured servers exactly as written, nothing is started
+    data = _read_raw(path or mcp_config_path())
+    rows = []
+    for name, raw in data["mcpServers"].items():
+        if not isinstance(raw, dict):
+            continue
+        command = raw.get("command")
+        rows.append({
+            "name": name, "enabled": bool(raw.get("enabled", True)),
+            "command": command if isinstance(command, str) else " ".join(command or []),
+            "args": [str(a) for a in raw.get("args", []) if isinstance(raw.get("args"), list)],
+            "env": [{"key": k, "value": str(v)} for k, v in (raw.get("env") or {}).items()],
+            "timeout": float(raw.get("timeout", 30)),
+            "transport": "http" if "url" in raw or raw.get("type") in ("http", "sse", "streamable-http") else "stdio",
+        })
+    return rows
+
+
+def add_server(name: str, command: str, args: list[str], env: dict[str, str], timeout: float, path: Path | None = None) -> None:
+    from harness.stream import redact
+
+    path = path or mcp_config_path()
+    if not _NAME.match(name):
+        raise ValueError("name must be 1 to 40 characters: letters, digits, _ and -")
+    if not command.strip():
+        raise ValueError("command must not be empty")
+    if not 1 <= timeout <= MAX_TIMEOUT_S:
+        raise ValueError(f"timeout must be 1..{int(MAX_TIMEOUT_S)} seconds")
+    for key, value in env.items():
+        # a key written here would sit in a plain file: the shell variable is the place for a secret
+        if redact(f"{key}={value}") != f"{key}={value}" and not _VAR.fullmatch(value):
+            raise ValueError(f"env {key} looks like a secret, write ${{VAR}} and keep the value in your shell")
+    data = _read_raw(path)
+    if name in data["mcpServers"]:
+        raise ValueError(f"server {name} already exists, remove it first")
+    entry: dict[str, Any] = {"command": command.strip(), "args": args}
+    if env:
+        entry["env"] = env
+    if timeout != 30:
+        entry["timeout"] = timeout
+    data["mcpServers"][name] = entry
+    _write_raw(path, data)
+
+
+def remove_server(name: str, path: Path | None = None) -> None:
+    path = path or mcp_config_path()
+    data = _read_raw(path)
+    if name not in data["mcpServers"]:
+        raise KeyError(f"unknown mcp server: {name}")
+    del data["mcpServers"][name]
+    _write_raw(path, data)
+
+
+def set_server_enabled(name: str, enabled: bool, path: Path | None = None) -> None:
+    path = path or mcp_config_path()
+    data = _read_raw(path)
+    entry = data["mcpServers"].get(name)
+    if not isinstance(entry, dict):
+        raise KeyError(f"unknown mcp server: {name}")
+    entry["enabled"] = enabled
+    _write_raw(path, data)

@@ -235,6 +235,7 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 - the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
 - `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
+- `--events`: machine mode for the desktop ui, ndjson events on stdout and json commands on stdin, protocol in `docs/UI_EVENTS.md` section 7. implies `--json`: a startup failure is the usual `{"ok": false, ...}` envelope with exit 2.
 - past chats, see `docs/CHATS.md`: with `--history on` (default) the chat is saved in the project database, the first line printed is `[chat:xxxxxxxx]` (stderr under `--json`, the id is also the `chat` field of the json answer). once another saved chat exists the model gets `chat_search(query, limit?)` and `chat_open(chat, lines?)`. there is no resume.
 - context and compaction, see `docs/CONTEXT.md`: `/context` prints the window by segment, `/compact [focus]` and automatic compaction replace older messages by a summary, `/compact-model` chooses the model that writes it (asked once before the first compaction in a terminal, saved in `$HARNESS_HOME/compact.json`). `--context-window` overrides the provider's `context_window` (config field, 0 = unknown, then 128000). under `--json` the payload gains `context`: `{window, used_estimate, measured_last_request, free, reserve, compact_at, deferred_mcp_tokens, estimate: true, segments: [{name, tokens, detail}], usage: {chat|compaction: {input, output, calls}}}`. every number is an estimate (characters / 4) except `measured_last_request` and `usage`, which come from the provider.
 - skills and inputs, see `docs/SKILLS.md`: `skill_load(name, file?)` is registered when at least one skill is `on`, and the one-line listing of every `on` skill rides in the system prompt (3000 characters at most). `/skill:name request`, `/command args` and `@path` in the message are expanded before the model sees it; the person's typed text is what `remember` quotes are checked against. an unusable command (unknown skill, switched off, unknown `/word`) exits 2 in one-shot mode and prints the reason in the interactive prompt without sending anything to the model.
@@ -272,6 +273,29 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 - **check:** same payload plus `"invalid": N`, exit 1 when N > 0.
 - **show:** `{"ok": true, "skill": {...}, "text": "..."}`, `text` is what the model gets from `skill_load` (the description for a switched off skill).
 - **on / off:** state is kept in `$HARNESS_HOME/skills-state.json`. unknown name: `{"ok": false, "error": "unknown skill ..."}`, exit 2.
+
+---
+
+## mcp list / add / remove / on / off
+
+`harness mcp list [--json]`, `harness mcp add NAME --command=CMD [--arg=A ...] [--env=KEY=VALUE ...] [--timeout=N] [--json]`, `harness mcp remove|on|off NAME [--json]`. they edit `$HARNESS_HOME/mcp.json` and never start a server. other servers and unknown keys in the file stay as they are, the file is replaced atomically.
+
+- **ok:** `{"ok": true, "servers": [{"name", "enabled", "command", "args", "env": [{"key", "value"}], "timeout", "transport": "stdio|http"}]}`, the list after the change.
+- a value that starts with a dash needs the `=` form (`--arg=-y`).
+- **errors** (exit 2): bad name (letters, digits, `_`, `-`, 1 to 40), empty command, timeout outside 1..600, an `--env` value that looks like a secret (write `${VAR}` instead), a name that exists, an unknown name, a `mcp.json` that is not valid json (it is never overwritten).
+- `harness mcp check` rows also carry `schema_tokens` (what the schemas of that server would cost if all were loaded, characters / 4) and `command`.
+
+---
+
+## compact-model
+
+`harness compact-model get|set [--provider=P --model=M | --clear] [--json]` -> `{"ok": true, "compact_model": {"provider", "model"} | null}`. the saved choice of the model that writes compaction summaries (`$HARNESS_HOME/compact.json`).
+
+---
+
+## files
+
+`harness files --root R --query=Q [--limit=20] [--json]` -> `{"ok": true, "items": [{"path", "kind": "file|dir", "bytes"}]}`. project file names for `@` completion: a name that starts with the query comes first, shallow paths before deep ones, folders end with `/`, protected files and vendored folders are never listed.
 
 ---
 

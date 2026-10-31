@@ -146,6 +146,13 @@ export function filterTasks(tasks: TaskEntry[], filters: Filters, now: number): 
   );
 }
 
+// the order of the list: by status (the order of STATUSES) or by creation time; ties keep the order they came in
+export function sortTasks(tasks: TaskEntry[], sort: { key: "status" | "period"; dir: "asc" | "desc" }): TaskEntry[] {
+  const sign = sort.dir === "asc" ? 1 : -1;
+  const rank = (t: TaskEntry) => (sort.key === "status" ? STATUSES.indexOf(t.status) : t.createdAt);
+  return tasks.map((t, i) => ({ t, i })).sort((a, b) => sign * (rank(a.t) - rank(b.t)) || a.i - b.i).map((x) => x.t);
+}
+
 export function toggleIn<T>(list: T[], value: T): T[] {
   return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
 }

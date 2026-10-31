@@ -21,8 +21,10 @@
   import CommandPalette from "./search/CommandPalette.svelte";
   import SearchIcon from "./search/Icon.svelte";
   import TaskFilters from "./search/TaskFilters.svelte";
+  import SortMenu from "./search/SortMenu.svelte";
+  import type { TaskSort } from "../lib/uiTypes";
   import TaskList from "./search/TaskList.svelte";
-  import { activeCount, emptyFilters, filterTasks, parseFilters, parseRecent, pushRecent, type Corpus, type Filters, type ItemRef, type SearchItem, type TaskEntry, type TaskStatus } from "../lib/search";
+  import { activeCount, emptyFilters, filterTasks, sortTasks, parseFilters, parseRecent, pushRecent, type Corpus, type Filters, type ItemRef, type SearchItem, type TaskEntry, type TaskStatus } from "../lib/search";
   import { corpusFromTurns, findBlock } from "../lib/searchCorpus";
   import { localSource, withDebug } from "../lib/searchSource";
   import UpdateBar from "./UpdateBar.svelte";
@@ -30,6 +32,12 @@
   import ProjectSwitcher from "./projects/ProjectSwitcher.svelte";
   import ProjectsLayer from "./projects/ProjectsLayer.svelte";
   import { projects, projectUi } from "../lib/projectStore.svelte";
+  import { account } from "../lib/account.svelte";
+  import { startChatCore, type ChatCore } from "../lib/chatCore";
+  import { createChatReducer, type ChatReducer, type CompactChoiceRequest } from "../lib/chatReducer";
+  import { chatPrefs } from "../lib/chatPrefs.svelte";
+  import type { ContextReportData, MentionItem, RunMode, SlashItem } from "../lib/uiTypes";
+  import CompactPlaque from "./context/CompactPlaque.svelte";
 
   let turns = $state<Turn[]>([]);
   let mark = $state<MarkState>("idle");
@@ -63,7 +71,9 @@
   const projectName = $derived(projects.current?.name ?? "isocode");
   const projectBranch = $derived(projects.current?.branch || "main");
   // a browser tab has no sidecar: without ?replay the live source has nothing to talk to
-  const unavailable = !demo && config.mode === "live" && (!inTauri() || !config.task);
+  // no task in the address: the window is a free chat with the agent (harness chat --events), in a browser tab with a scripted stub
+  const freeChat = !demo && config.mode === "live" && !config.task;
+  const unavailable = false;
   let core: CoreRun | null = null;
   let reducer: EventReducer | null = null;
 
@@ -261,6 +271,13 @@
     if (demo) {
       running = true;
       await runScenario(makeApi(runId));
+    } else if (freeChat) {
+      running = false;
+      void chatCore?.close();
+      chatCore = null;
+      chatReducer = createChatReducer(chatHost());
+      // started up front: the palettes and the ring need the core's answers before the first message
+      void openChat();
     } else if (unavailable) {
       running = false;
       beginTurn();
@@ -309,6 +326,7 @@
   function stop() {
     runId += 1;
     core?.stop();
+    chatCore?.stop();
     core = null;
     running = false;
     showMark("idle", true);
@@ -336,7 +354,111 @@
     }
   }
 
+  // ---- free chat: one `harness chat --events` process per window, started on the first message
+  let chatCore: ChatCore | null = null;
+  let chatReducer: ChatReducer | null = null;
+  let slashItems = $state<SlashItem[]>([]);
+  let mentionItems = $state<MentionItem[]>([]);
+  let report = $state<ContextReportData | null>(null);
+  let compacting = $state(false);
+  let plaque = $state<{ models: string[]; current: string; provider: string } | null>(null);
+  let chatMode = $state<RunMode>(chatPrefs.value.mode);
+
+  function chatHost() {
+    const base = makeHost();
+    return {
+      ...base,
+      finish: (meta?: Partial<TurnMeta>) => {
+        base.finish(meta);
+        running = false;
+        showMark("idle", true);
+        chatCore?.context();
+      },
+      started: (info: { mode: RunMode }) => {
+        chatMode = info.mode;
+        chatCore?.slash();
+        chatCore?.context();
+      },
+      slash: (items: SlashItem[]) => (slashItems = items),
+      files: (_query: string, items: MentionItem[]) => (mentionItems = items),
+      context: (r: ContextReportData) => {
+        report = r;
+        contextUsed = r.used_estimate;
+        compacting = false;
+      },
+      compactChoice: (req: CompactChoiceRequest) =>
+        (plaque = { provider: req.provider, current: req.current, models: req.models.map((m) => `${req.provider}/${m}`) }),
+      mode: (m: RunMode) => (chatMode = m),
+    };
+  }
+
+  async function openChat(): Promise<ChatCore> {
+    if (chatCore) return chatCore;
+    const choice = await modelStore.runChoice();
+    const { mode, window, autoCompact, history } = chatPrefs.value;
+    const core = await startChatCore({
+      root: projects.current?.path ?? config.root ?? ".", mode, provider: choice.provider, model: choice.model,
+      flags: { window, autoCompact, history },
+      onEvent: (event) => chatReducer?.apply(event),
+      onFailure: (message) => {
+        chatReducer?.fail(message);
+        running = false;
+        showMark("idle", true);
+      },
+    });
+    chatCore = core;
+    void core.finished.then(() => {
+      if (chatCore === core) chatCore = null;
+      running = false;
+    });
+    return core;
+  }
+
+  async function sendChat(text: string) {
+    atBottom = true;
+    running = true;
+    showMark("thinking", true);
+    beginTurn();
+    turns.push({ id: `u${++uid}`, role: "user", text });
+    addTokens(Math.ceil(text.length / 3), 0);
+    chatReducer ??= createChatReducer(chatHost());
+    const core = await openChat();
+    core.send(text);
+  }
+
+  function answerAsk(id: string, answers: Record<string, string> | null) {
+    chatCore?.answer(id, answers);
+    chatReducer?.answered(id, answers);
+  }
+
+  function setMode(mode: RunMode) {
+    chatPrefs.set({ mode });
+    chatMode = mode;
+    chatCore?.setMode(mode);
+  }
+
+  function compactNow(focus: string) {
+    compacting = true;
+    chatCore?.compact(focus || undefined);
+    setTimeout(() => chatCore?.context(), 3000);
+  }
+
+  async function choosePlaque(model: string | null) {
+    const current = plaque;
+    plaque = null;
+    if (!current || !chatCore) return;
+    if (model) {
+      await chatPrefs.setCompactModel(model);
+      const at = model.indexOf("/");
+      chatCore.compactChoice(model.slice(0, at), model.slice(at + 1));
+    } else {
+      if (model === "") await chatPrefs.setCompactModel("");
+      chatCore.compactChoice(null, null);
+    }
+  }
+
   async function send(text: string) {
+    if (freeChat) return sendChat(text);
     const myRun = ++runId;
     beginTurn();
     turns.push({ id: `u${++uid}`, role: "user", text });
@@ -375,6 +497,7 @@
     if (content) observer.observe(content);
     return () => {
       runId += 1;
+      void chatCore?.close();
       clearInterval(tick);
       clearTimeout(markTimer);
       observer.disconnect();
@@ -439,7 +562,8 @@
     return [...own, ...(stub?.tasks ?? []).filter((t) => !own.some((o) => o.id === t.id))];
   });
   const filtersOn = $derived(activeCount(filters) > 0);
-  const visibleTasks = $derived(filtersOn ? filterTasks(taskEntries, filters, Date.now()) : taskEntries);
+  let taskSort = $state<TaskSort>({ key: "period", dir: "desc" });
+  const visibleTasks = $derived(sortTasks(filtersOn ? filterTasks(taskEntries, filters, Date.now()) : taskEntries, taskSort));
   const corpus = $derived.by((): Corpus => {
     const id = tasks[0]?.id ?? "dialog";
     const live = corpusFromTurns(turns, id, Date.now(), firstSeen);
@@ -538,6 +662,7 @@
         <span class="rcopy"><b>Оркестратор</b><small>проект {projectName} · {projectBranch}</small></span>
       </button>
 
+      <div class="sortrow"><SortMenu value={taskSort} onchange={(next) => (taskSort = next)} /></div>
       <TaskFilters bind:filters total={taskEntries.length} found={visibleTasks.length} />
       <TaskList
         tasks={visibleTasks} total={taskEntries.length} {filters} filtered={filtersOn} activeId={activeTaskId || (tasks[0]?.id ?? "")}
@@ -569,6 +694,7 @@
     </div>
 
     <div class="side-foot">
+      {#if account.isAdmin}<a class="gear" href="#/admin">Администрирование</a>{/if}
       <a class="gear" href="#/settings" aria-keyshortcuts="Meta+, Control+,">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>Настройки
         <span class="kbds" aria-hidden="true"><span class="sx-kbd">{mac ? "⌘" : "Ctrl"}</span><span class="sx-kbd">,</span></span>
@@ -609,7 +735,11 @@
             <div class="agent m-fade" class:flash={flashTurn === turn.id} data-turn={turn.id}>
               <div class="avatar"><MarkTile state={turn.live ? mark : merged ? "done" : "idle"} size={38} /></div>
               <div class="blocks">
-                <BlockList blocks={turn.blocks} oninspect={(b) => (selected = b)} {onpick} {onmerge} onstop={stop} />
+                <BlockList
+                  blocks={turn.blocks} oninspect={(b) => (selected = b)} {onpick} {onmerge} onstop={stop}
+                  onanswer={(id, a) => answerAsk(id, a)} onskip={(id) => answerAsk(id, null)}
+                  onrestore={(cp) => void sendChat(`Восстанови чекпоинт ${cp}`)} onkill={(job) => void sendChat(`Останови фоновую задачу ${job}`)}
+                  onmemory={() => (location.hash = "#/settings/memory")} />
                 {#if turn.meta && !turn.live}
                   <footer class="meta m-fade">
                     <span>{turn.meta.seconds} с</span><i></i>
@@ -631,7 +761,10 @@
     </button>
 
     <div class="dock">
-      <Composer busy={running} bind:effort {contextUsed} offline={offlineNow} onsend={(t) => void send(t)} onstop={stop} />
+      <Composer
+        busy={running} bind:effort {contextUsed} offline={offlineNow} onsend={(t) => void send(t)} onstop={stop}
+        chat={freeChat ? { slash: slashItems, mentions: mentionItems, mode: chatMode, report, compacting, onmode: setMode, onfiles: (q) => void openChat().then((c) => c.files(q)), onreport: () => chatCore?.context(), oncompact: compactNow } : undefined} />
+      <CompactPlaque open={plaque !== null} models={plaque?.models ?? []} current={plaque?.current ?? ""} onchoose={(m) => void choosePlaque(m)} />
     </div>
     {/if}
   </section>
@@ -692,6 +825,7 @@
 {/if}
 
 <style>
+  .sortrow { display: flex; justify-content: flex-end; padding: 0 var(--space-3) var(--space-1); }
   .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); height: calc(100vh - var(--titlebar-h)); height: calc(100dvh - var(--titlebar-h)); background: var(--bg); }
   .app.with-panel { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w); }
 

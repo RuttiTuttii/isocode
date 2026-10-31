@@ -70,8 +70,13 @@ def test_load_specs_handles_missing_and_broken_files(tmp_path: Path) -> None:
 
 
 def test_manager_is_lazy_and_reports_state(manager: McpManager) -> None:
-    assert manager.status() == [{"name": "fake", "enabled": True, "state": "idle", "tools": None, "error": ""}]
+    idle = manager.status()[0]
+    assert {k: idle[k] for k in ("name", "enabled", "state", "tools", "schema_tokens", "error")} == {
+        "name": "fake", "enabled": True, "state": "idle", "tools": None, "schema_tokens": None, "error": ""}
+    assert idle["command"].endswith("fake_mcp_server.py")
     assert manager.status(probe=True)[0]["state"] == "ok" and manager.status()[0]["tools"] == 6
+    # a rough price of loading every schema, the number the settings screen shows next to the server
+    assert manager.status()[0]["schema_tokens"] > 100
 
 
 def test_manager_marks_a_crashing_server_down_and_keeps_others() -> None:

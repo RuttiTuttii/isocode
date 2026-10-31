@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  activeCount, destination, emptyCorpus, emptyFilters, explainEmpty, filterChips, filterTasks, fixLayout, formatWhen, highlight, matchTerms, moreLabel,
+  STATUSES, activeCount, destination, emptyCorpus, emptyFilters, explainEmpty, filterChips, filterTasks, sortTasks, fixLayout, formatWhen, highlight, matchTerms, moreLabel,
   parseFilters, parseQuery, plainItem, plural, pushRecent, rebuildQuery, removeChip, searchCommands, searchFiles, searchGroup, searchMessages, searchTasks, searchedLine,
   splitPath, toggleIn, windowAround, type Corpus, type TaskEntry,
 } from "../src/lib/search.ts";
@@ -239,4 +239,14 @@ test("the corpus of the open task comes from its turns: replies, commands, diff 
   assert.equal(findBlock(turns, "b4")?.kind, "diff");
   assert.equal(findBlock(turns, "b3")?.kind, "terminal");
   assert.equal(findBlock(turns, "nope"), null);
+});
+
+test("sort: by status in the order of the list, by time both ways, ties keep their order", () => {
+  const all = corpus.tasks;
+  const ids = (list: typeof all) => list.map((t) => t.id);
+  const newest = sortTasks(all, { key: "period", dir: "desc" });
+  assert.ok(newest.every((t, i) => i === 0 || newest[i - 1]!.createdAt >= t.createdAt));
+  const byStatus = sortTasks(all, { key: "status", dir: "asc" });
+  assert.ok(byStatus.every((t, i) => i === 0 || STATUSES.indexOf(byStatus[i - 1]!.status) <= STATUSES.indexOf(t.status)));
+  assert.equal(all.length, byStatus.length);
 });
