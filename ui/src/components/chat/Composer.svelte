@@ -72,7 +72,11 @@
   const slashOpen = $derived(!!chat && !dismissed && token?.sign === "/");
   const atOpen = $derived(!!chat && !dismissed && token?.sign === "@");
   // the paths named with @ in the text are the chips above it
-  const files = $derived([...new Set([...value.matchAll(/(?:^|\s)@(\S+)/g)].map((m) => m[1]!))]);
+  const files = $derived.by(() => {
+    // the word being typed is not a chip yet
+    const text = token?.sign === "@" ? value.slice(0, token.at) + value.slice(caret) : value;
+    return [...new Set([...text.matchAll(/(?:^|\s)@(\S+)/g)].map((m) => m[1]!))];
+  });
 
   $effect(() => {
     if (atOpen) chat?.onfiles(token?.query ?? "");
@@ -157,8 +161,9 @@
   textarea { width: 100%; resize: none; border: 0; outline: none; background: transparent; font: var(--fs-md) / var(--lh-body) var(--font-sans); color: var(--text); max-height: 200px; margin-bottom: var(--space-2); }
   textarea:focus-visible { box-shadow: none; outline: none; }
   textarea::placeholder { color: var(--text-faint); }
-  .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
-  .left, .right { display: flex; align-items: center; gap: var(--space-3); }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+  .left { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); flex: 1 1 auto; min-width: 0; }
+  .right { display: flex; align-items: center; gap: var(--space-3); flex: none; }
   .offline { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--fs-xs); }
   .off-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--space-3); border: 1px solid color-mix(in oklab, var(--warning) 45%, transparent); border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning); font-weight: 500; cursor: help; }
   .off-chip i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
