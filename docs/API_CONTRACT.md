@@ -231,10 +231,11 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 ## chat
 
-`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--web auto|on|off] [--context-window N] [--auto-compact on|off] [--backend B] [--max-steps 20]`
+`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--web auto|on|off] [--context-window N] [--auto-compact on|off] [--history on|off] [--backend B] [--max-steps 20]`
 
 - the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
 - `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
+- past chats, see `docs/CHATS.md`: with `--history on` (default) the chat is saved in the project database, the first line printed is `[chat:xxxxxxxx]` (stderr under `--json`, the id is also the `chat` field of the json answer). once another saved chat exists the model gets `chat_search(query, limit?)` and `chat_open(chat, lines?)`. there is no resume.
 - context and compaction, see `docs/CONTEXT.md`: `/context` prints the window by segment, `/compact [focus]` and automatic compaction replace older messages by a summary, `/compact-model` chooses the model that writes it (asked once before the first compaction in a terminal, saved in `$HARNESS_HOME/compact.json`). `--context-window` overrides the provider's `context_window` (config field, 0 = unknown, then 128000). under `--json` the payload gains `context`: `{window, used_estimate, measured_last_request, free, reserve, compact_at, deferred_mcp_tokens, estimate: true, segments: [{name, tokens, detail}], usage: {chat|compaction: {input, output, calls}}}`. every number is an estimate (characters / 4) except `measured_last_request` and `usage`, which come from the provider.
 - skills and inputs, see `docs/SKILLS.md`: `skill_load(name, file?)` is registered when at least one skill is `on`, and the one-line listing of every `on` skill rides in the system prompt (3000 characters at most). `/skill:name request`, `/command args` and `@path` in the message are expanded before the model sees it; the person's typed text is what `remember` quotes are checked against. an unusable command (unknown skill, switched off, unknown `/word`) exits 2 in one-shot mode and prints the reason in the interactive prompt without sending anything to the model.
 - mcp: with a `$HARNESS_HOME/mcp.json` the model also gets `tool_search`, `mcp_call` and `mcp_servers` for external stdio servers, see `docs/MCP.md`. no file means no mcp tools, a broken file only prints `mcp warning: ...`.
@@ -247,7 +248,19 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 - with a message: one turn. without it: an interactive prompt, `/exit` or end of input leaves. under `--json` use a message, stdout carries one object.
 - **ok:** `{"ok": true, "replies": ["..."], "prompt_tokens": 14, "completion_tokens": 6}`
 - **failure:** `{"ok": false, "error": "..."}`, exit 1 for the step limit or a model that keeps breaking the tool format, exit 2 for a missing config or sandbox.
-- not yet: no timeline events (`record_event`), no `chat_search`. the history lives only for the run.
+- not yet: no timeline events (`record_event`), no `--resume`. what the model sees of a chat lives only for the run, the saved copy is for search and reading.
+
+---
+
+## chats list / search / show / rm
+
+`harness chats list|search QUERY [--limit N] [--json]`, `harness chats show ID [--lines 1-120] [--json]`, `harness chats rm ID [--json]` (all take `--root R`, `--config`, `--db`).
+
+- **list ok:** `{"ok": true, "chats": [{"id": "chat:1a2b3c4d", "started": "2026-10-31 11:33:02", "last": "...", "messages": 9, "title": "first user message, 80 chars"}]}`, newest first, times in UTC.
+- **search ok:** `{"ok": true, "hits": [{"chat": "chat:...", "when": "...", "role": "user", "tool": "", "snippet": "... [matched] words", "line": 5}]}`, at most two hits per chat.
+- **show ok:** `{"ok": true, "chat": "chat:...", "total_lines": 31, "from": 1, "lines": ["[user] ..."]}`.
+- **rm ok:** `{"ok": true, "removed": "chat:...", "messages": 9}`.
+- **errors:** bad id (`chat:` plus 4 to 16 hex characters), unknown chat, bad `--lines`: `{"ok": false, "error": "..."}`, exit 2.
 
 ---
 
