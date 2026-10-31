@@ -141,7 +141,9 @@ def _remember(ctx: ToolContext, args: dict[str, Any]) -> str:
         if len(quote) < 3 or not hits:
             raise ValueError("quote is not an exact piece of the person's messages: pass their words as typed, or omit quote")
         source, message_id = "user_said", hits[-1]
-    entry = store.add(args["text"], source, quote, message_id)
+    entry = store.add(args["text"], source, quote, message_id, ctx.chat if source == "user_said" else "")
+    ctx.notify("memory_saved", {"id": entry.id, "scope": entry.scope, "source": entry.source, "text": entry.text,
+                               "quote": entry.quote, "chat": entry.chat})
     kind = "the person's words" if entry.source == "user_said" else "your own inference"
     return f"remembered {entry.id} ({scope}, {kind})"
 

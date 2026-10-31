@@ -37,6 +37,8 @@ class ToolContext:
     memory: dict[str, MemoryStore] = field(default_factory=dict)
     # the current todo list, replaced whole on every todo_write
     todos: list[dict[str, str]] = field(default_factory=list)
+    # id of the running chat (chat:xxxxxxxx), empty when history is off
+    chat: str = ""
 
     def notify(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.emit is not None:

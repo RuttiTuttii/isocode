@@ -29,6 +29,8 @@ class MemoryEntry:
     message_id: int = -1
     created_at: float = 0.0
     enabled: bool = True
+    # the chat the quote came from (chat:xxxxxxxx), so the ui can open the source message; empty when typed by hand
+    chat: str = ""
 
 
 class MemoryStore:
@@ -54,7 +56,7 @@ class MemoryStore:
     def list(self, enabled_only: bool = True) -> list[MemoryEntry]:
         return [e for e in self._load() if e.enabled or not enabled_only]
 
-    def add(self, text: str, source: str, quote: str = "", message_id: int = -1) -> MemoryEntry:
+    def add(self, text: str, source: str, quote: str = "", message_id: int = -1, chat: str = "") -> MemoryEntry:
         text = text.strip()
         if not text or len(text) > MAX_TEXT:
             raise ValueError(f"memory text must be 1..{MAX_TEXT} chars")
@@ -70,7 +72,7 @@ class MemoryStore:
         if len(entries) >= MAX_ENTRIES:
             raise ValueError(f"memory is full ({MAX_ENTRIES} entries), the person has to remove some")
         seq = max((int(e.id[1:]) for e in entries), default=0) + 1
-        entry = MemoryEntry(f"{self.scope[0]}{seq}", self.scope, text, source, quote, message_id, time.time())
+        entry = MemoryEntry(f"{self.scope[0]}{seq}", self.scope, text, source, quote, message_id, time.time(), True, chat)
         self._save([*entries, entry])
         return entry
 
@@ -82,7 +84,7 @@ class MemoryStore:
                     if not text.strip() or len(text) > MAX_TEXT:
                         raise ValueError(f"memory text must be 1..{MAX_TEXT} chars")
                     # a hand edit makes it the person's own entry, the old quote no longer matches the text
-                    entry.text, entry.source, entry.quote, entry.message_id = text.strip(), "user_said", "", -1
+                    entry.text, entry.source, entry.quote, entry.message_id, entry.chat = text.strip(), "user_said", "", -1, ""
                 if enabled is not None:
                     entry.enabled = enabled
                 self._save(entries)

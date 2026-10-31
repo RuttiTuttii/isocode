@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -18,7 +19,7 @@ from harness.tools import compact as cmp
 from harness.tools.chats import ChatStore
 from harness.tools.context import DEFAULT_WINDOW, ContextReport, build_report, keep_recent_for, reserve_for
 from harness.tools.memory import memory_block
-from harness.tools.protocol import ToolCall, ToolFormatError, format_result, parse_tool_calls
+from harness.tools.protocol import _BLOCK, ToolCall, ToolFormatError, format_result, parse_tool_calls
 from harness.tools.registry import Registry
 
 MAX_STEPS = 20
@@ -53,6 +54,11 @@ NATIVE_PROMPT = (
 
 class ChatLoopError(RuntimeError):
     # the loop gave up, the message says why and how far it got
+    pass
+
+
+class ChatStopped(ChatLoopError):
+    # the person pressed stop: the turn ends at the next safe point, nothing is rolled back
     pass
 
 
@@ -95,6 +101,8 @@ class ChatLoop:
     chats: ChatStore | None = None
     session: str = ""
     history_failed: bool = False
+    # set from another thread to end the running turn at the next step or tool call
+    cancel: threading.Event | None = None
 
     def _notify(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.observer is None:
@@ -111,6 +119,7 @@ class ChatLoop:
         if ctx.emit is None:
             ctx.emit = self._notify
         ctx.user_texts = lambda: list(self.typed)
+        ctx.chat = self.session
 
     def _parts(self) -> dict[str, str]:
         prompt = self.system_prompt or (NATIVE_PROMPT if self.native else SYSTEM_PROMPT)
@@ -250,6 +259,24 @@ class ChatLoop:
             # a failed or pointless compaction must not stop the work: the provider's own overflow error is the backstop
             self._notify("compaction_failed", {"error": str(exc)})
 
+    def _check_cancel(self) -> None:
+        if self.cancel is not None and self.cancel.is_set():
+            raise ChatStopped("stopped by the person")
+
+    def _memory_entries(self) -> list[dict[str, str]]:
+        # what rides in the system prompt this turn, for the "from memory" chip
+        rows = []
+        for store in self.registry.ctx.memory.values():
+            for e in store.list():
+                rows.append({"id": e.id, "scope": e.scope, "source": e.source, "text": e.text, "quote": e.quote})
+        return rows
+
+    def _say(self, text: str, final: bool) -> None:
+        # assistant text for the ui; in text mode the tool blocks are not for the person's eyes
+        shown = text if self.native else _BLOCK.sub("", text)
+        if shown.strip():
+            self._notify("text_delta", {"text": shown.strip(), "final": final})
+
     def send(self, text: str, expanded: str | None = None) -> str:
         # one user turn: loops until the model answers without a tool call. `text` is what the person typed,
         # `expanded` is what the model gets (a skill, a command or attached files): quotes are checked against
@@ -257,8 +284,12 @@ class ChatLoop:
         self.typed.append(text)
         self.history.append(ChatMessage(role="user", content=expanded if expanded is not None else text, typed=True))
         self._log("user", text)
+        entries = self._memory_entries()
+        if entries:
+            self._notify("memory_used", {"entries": entries})
         format_errors = 0
         for _ in range(self.max_steps):
+            self._check_cancel()
             self._maybe_compact()
             resp = self._chat()
             self._record_usage(resp, "chat")
@@ -266,10 +297,12 @@ class ChatLoop:
                 self.history.append(ChatMessage(role="assistant", content=resp.text, tool_calls=resp.tool_calls))
                 if resp.text:
                     self._log("assistant", resp.text)
+                self._say(resp.text, final=not resp.tool_calls)
                 if not resp.tool_calls:
                     return resp.text
                 # every call gets exactly one answer by id, a provider rejects a history with a dangling call
                 for call in resp.tool_calls:
+                    self._check_cancel()
                     self._log("tool", f"call {json.dumps(call.args, ensure_ascii=False, default=str)}", call.name)
                     body = self._run(ToolCall(call.name, call.args), bad_args=call.error)
                     self._log("tool", body, call.name)
@@ -286,10 +319,12 @@ class ChatLoop:
                 self.history.append(ChatMessage(role="user", content=f"[format error] {exc}. fix the block and try again."))
                 continue
             format_errors = 0
+            self._say(resp.text, final=not calls)
             if not calls:
                 return resp.text
             results = []
             for call in calls:
+                self._check_cancel()
                 results.append(self._run(call))
                 self._log("tool", results[-1], call.name)
             self.history.append(ChatMessage(role="user", content="\n\n".join(results)))

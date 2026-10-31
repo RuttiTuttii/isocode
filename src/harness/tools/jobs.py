@@ -58,6 +58,7 @@ class JobManager:
         self._seq += 1
         job = Job(f"job{self._seq}", cmd, entry.id, proc)
         self.jobs[job.id] = job
+        self.ctx.notify("job_started", {"job": job.id, "ref": entry.id, "cmd": cmd})
         threading.Thread(target=self._pump, args=(job,), daemon=True).start()
         return job
 
@@ -70,7 +71,10 @@ class JobManager:
                 chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
                 if not chunk:
                     break
-                self.ctx.store.append(job.ref, decoder.decode(chunk))
+                text = decoder.decode(chunk)
+                self.ctx.store.append(job.ref, text)
+                if text:
+                    self.ctx.notify("job_output", {"job": job.id, "text": text})
         except (OSError, ValueError):
             pass
         self.ctx.store.append(job.ref, decoder.decode(b"", final=True))
@@ -78,7 +82,9 @@ class JobManager:
             code = job.proc.proc.wait(timeout=5)
         except Exception:
             code = -9
-        self.ctx.store.finish(job.ref, code, int((time.monotonic() - job.started) * 1000))
+        seconds = int(time.monotonic() - job.started)
+        self.ctx.store.finish(job.ref, code, seconds * 1000)
+        self.ctx.notify("job_finished", {"job": job.id, "code": code, "killed": job.killed, "seconds": seconds})
 
     def get(self, job_id: str) -> Job:
         job = self.jobs.get(job_id)

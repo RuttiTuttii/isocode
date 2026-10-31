@@ -156,6 +156,7 @@ def _checkpoint(ctx: ToolContext, args: dict[str, Any]) -> str:
     label = args.get("label", "").strip()[:100] or "manual"
     new_id, commit = _snapshot(ctx, label)
     count = len([f for f in _git(ctx, "ls-tree", "-r", "--name-only", commit).splitlines() if f])
+    ctx.notify("checkpoint_saved", {"checkpoint": new_id, "files": count})
     return f"saved {new_id} ({count} files), undo later with restore {new_id}"
 
 
@@ -181,6 +182,7 @@ def _restore(ctx: ToolContext, args: dict[str, Any]) -> str:
     if wanted:
         _git(ctx, "restore", f"--source={commit}", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul",
              input_text="\0".join(wanted) + "\0")
+    ctx.notify("checkpoint_restored", {"checkpoint": target, "files": len(wanted), "removed": removed, "safety": safety})
     return f"restored {target}: {len(wanted)} files written, {removed} removed, previous state saved as {safety}"
 
 
