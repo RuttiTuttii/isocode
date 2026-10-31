@@ -109,6 +109,10 @@
   --dur-slower: 700ms;
   --stagger: 45ms;
   --dur-ink: 1100ms;
+  /* loop periods of the activity indicators, the same as in the app's motion.css */
+  --loop-spin: 0.9s;
+  --loop-shimmer: 1.6s;
+  --loop-pulse: 1.8s;
 
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -302,13 +306,13 @@
 .m-press:active:not(:disabled) { transform: scale(0.97); }
 .m-live { position: relative; }
 .m-live::before, .m-live::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: currentColor; }
-.m-live::before { animation: m-pulse 1.8s var(--ease-in-out) infinite; }
-.m-live::after { animation: m-ring 1.8s var(--ease-out) infinite; }
+.m-live::before { animation: m-pulse var(--loop-pulse) var(--ease-in-out) infinite; }
+.m-live::after { animation: m-ring var(--loop-pulse) var(--ease-out) infinite; }
 .m-shimmer {
   background: linear-gradient(100deg, var(--surface-sunken) 30%, var(--surface-raised) 50%, var(--surface-sunken) 70%) 0 0 / 200% 100%;
-  animation: m-shimmer 1.6s linear infinite;
+  animation: m-shimmer var(--loop-shimmer) linear infinite;
 }
-.m-spin { animation: m-spin 0.9s linear infinite; }
+.m-spin { animation: m-spin var(--loop-spin) linear infinite; }
 .m-draw { transform-origin: left center; animation: m-draw var(--dur-slower) var(--ease-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
 .m-ink { stroke-dasharray: 1 1; animation: m-ink var(--dur-ink) var(--ease-in-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
 .m-shake { animation: m-shake calc(var(--dur-base) + var(--stagger)) var(--ease-standard) 1; }
@@ -316,13 +320,16 @@
 /* loops are decoration: they stop for reduced motion (system, "reduced" and "off") */
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion="full"]) .m-live::before, :root:not([data-motion="full"]) .m-live::after,
-  :root:not([data-motion="full"]) .m-shimmer, :root:not([data-motion="full"]) .m-spin { animation: none; }
+  :root:not([data-motion="full"]) .m-shimmer, :root:not([data-motion="full"]) .m-spin,
+  :root:not([data-motion="full"]) .tk-progress, :root:not([data-motion="full"]) .icon-btn.spinning .ic { animation: none; }
   :root:not([data-motion="full"]) .m-live::after { opacity: 0; }
 }
 :root[data-motion="off"] .m-live::before, :root[data-motion="off"] .m-live::after,
 :root[data-motion="off"] .m-shimmer, :root[data-motion="off"] .m-spin,
 :root[data-motion="reduced"] .m-live::before, :root[data-motion="reduced"] .m-live::after,
-:root[data-motion="reduced"] .m-shimmer, :root[data-motion="reduced"] .m-spin { animation: none; }
+:root[data-motion="reduced"] .m-shimmer, :root[data-motion="reduced"] .m-spin,
+:root[data-motion="off"] .tk-progress, :root[data-motion="off"] .icon-btn.spinning .ic,
+:root[data-motion="reduced"] .tk-progress, :root[data-motion="reduced"] .icon-btn.spinning .ic { animation: none; }
 :root[data-motion="off"] .m-live::after, :root[data-motion="reduced"] .m-live::after { opacity: 0; }
 
 /* a theme switch is instant: no color fades across the window for two frames */
@@ -736,7 +743,7 @@ textarea.input { height: auto; min-height: 84px; padding: var(--space-2) var(--s
 .view-titles { display: grid; gap: var(--space-1); min-width: 0; }
 .view-sub { color: var(--text-muted); min-height: 1.55em; }
 .view-actions { display: flex; align-items: center; gap: var(--space-2); }
-.icon-btn.spinning .ic { animation: m-spin 0.9s linear infinite; }
+.icon-btn.spinning .ic { animation: m-spin var(--loop-spin) linear infinite; }
 .toolbar { display: flex; align-items: center; gap: var(--space-3); }
 .toolbar .search { width: 280px; }
 .toolbar .search .ic { left: var(--space-2); }
@@ -847,7 +854,7 @@ textarea.input { height: auto; min-height: 84px; padding: var(--space-2) var(--s
 .pill-btn .chev { transition: transform var(--dur-base) var(--ease-out); }
 .pill-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
 
-.tk-progress { height: 2px; flex: none; opacity: 0; transition: opacity var(--dur-fast) var(--ease-standard); background: linear-gradient(100deg, transparent 20%, var(--accent) 50%, transparent 80%) 0 0 / 200% 100%; animation: m-shimmer 1.6s linear infinite; }
+.tk-progress { height: 2px; flex: none; opacity: 0; transition: opacity var(--dur-fast) var(--ease-standard); background: linear-gradient(100deg, transparent 20%, var(--accent) 50%, transparent 80%) 0 0 / 200% 100%; animation: m-shimmer var(--loop-shimmer) linear infinite; }
 .tk-list-pane.is-loading .tk-progress { opacity: 1; }
 .tk-list-pane.is-loading .tk-list { opacity: 0.55; transition: opacity var(--dur-base) var(--ease-standard); }
 .tk-list-pane > .collapse .notice { margin: var(--space-2) var(--space-3) 0; }
@@ -950,11 +957,11 @@ textarea.input { height: auto; min-height: 84px; padding: var(--space-2) var(--s
     position: fixed; z-index: var(--z-sticky); inset: var(--topbar-h) 0 0 0;
     border: 0; border-radius: 0; box-shadow: none; overflow-y: auto; background: var(--bg);
     visibility: hidden; opacity: 0; transform: translateX(var(--slide)); pointer-events: none;
-    transition: opacity var(--dur-base) var(--ease-in), transform var(--dur-base) var(--ease-in), visibility 0s linear var(--dur-base);
+    transition: opacity var(--dur-base) var(--ease-in), transform var(--dur-base) var(--ease-in), visibility var(--dur-base) step-end;
   }
   .tk-split.has-detail .tk-detail-pane {
     visibility: visible; opacity: 1; transform: none; pointer-events: auto;
-    transition: opacity var(--dur-slow) var(--ease-out), transform var(--dur-slow) var(--ease-out), visibility 0s;
+    transition: opacity var(--dur-slow) var(--ease-out), transform var(--dur-slow) var(--ease-out), visibility var(--dur-slow) step-start;
   }
   .tk-detail-pane .tk-panel { width: calc(100% - 2 * var(--space-4)); margin: var(--space-4) auto var(--space-7); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); }
 }

@@ -1,6 +1,6 @@
 /* isocode admin page: plain DOM, no framework, no build step.
    security rules of this file: text from the server reaches the DOM only through textContent and text nodes,
-   there is no innerHTML anywhere, requests go to the same origin and only to /v1/auth/* and /v1/admin/* */
+   no html parsing sinks are used at all, requests go to the same origin and only to /v1/auth/* and /v1/admin/* */
 (function () {
   'use strict';
 
@@ -1068,7 +1068,7 @@
     const msg = messageSlot();
     let countdown = 0;
 
-    const form = h('form', { class: 'auth-form', novalidate: true, 'aria-label': 'Вход для администраторов' }, msg.el, login.el, pass.el, submit);
+    const form = h('form', { class: 'auth-form', method: 'post', novalidate: true, 'aria-label': 'Вход для администраторов' }, msg.el, login.el, pass.el, submit);
     const card = h('section', { class: 'auth-card', 'aria-labelledby': 'auth-title' },
       h('div', { class: 'auth-head' },
         brandMark('auth-mark'),
@@ -1157,7 +1157,7 @@
     const submit = btn('Сменить пароль', { type: 'submit', variant: 'primary', wide: true });
     const leave = btn('Выйти', { variant: 'ghost', wide: true, onClick: () => logout() });
     const msg = messageSlot();
-    const form = h('form', { class: 'auth-form', novalidate: true, 'aria-label': 'Смена пароля' }, msg.el, oldF.el, newF.el, repF.el, submit, leave);
+    const form = h('form', { class: 'auth-form', method: 'post', novalidate: true, 'aria-label': 'Смена пароля' }, msg.el, oldF.el, newF.el, repF.el, submit, leave);
     const card = h('section', { class: 'auth-card', 'aria-labelledby': 'auth-title' },
       h('div', { class: 'auth-head' },
         brandMark('auth-mark'),
@@ -2363,7 +2363,7 @@
       const counter = h('span', { class: 'reply-count num', 'aria-live': 'polite' });
       const send = btn('Отправить', { type: 'submit', variant: 'primary', size: 'sm', icon: 'send' });
       const replyMsg = messageSlot();
-      const form = h('form', { class: 'reply', novalidate: true, 'aria-label': 'Ответ на обращение' },
+      const form = h('form', { class: 'reply', method: 'post', novalidate: true, 'aria-label': 'Ответ на обращение' },
         replyMsg.el, ta,
         h('div', { class: 'reply-foot' }, counter, h('span', { class: 'reply-hint', text: 'Ctrl+Enter' }), send));
       const syncCounter = () => {
