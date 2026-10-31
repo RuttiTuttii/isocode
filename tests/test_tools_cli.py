@@ -21,6 +21,12 @@ class _Script:
         return ChatResponse(text=self.answers.pop(0), model="m", prompt_tokens=7, completion_tokens=3)
 
 
+@pytest.fixture(autouse=True)
+def _home(tmp_path: Path, monkeypatch) -> None:
+    # global memory lives under HARNESS_HOME, never let a test touch the real one
+    monkeypatch.setenv("HARNESS_HOME", str(tmp_path / "home"))
+
+
 def _project(tmp_path: Path) -> Path:
     # a config with one active provider, the gateway itself is replaced by the script
     (tmp_path / "config.yaml").write_text(
@@ -83,3 +89,68 @@ def test_loop_failure_becomes_a_clean_exit_code(tmp_path: Path, monkeypatch, cap
 
 def test_chat_is_registered_in_the_main_parser() -> None:
     assert cli.build_parser().parse_args(["chat", "--mode", "direct"]).func is chat_cli.cmd_chat
+
+
+def test_chat_prints_a_snippet_and_saves_memory_with_the_real_quote(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = _project(tmp_path)
+    (root / "app.py").write_text("one\ntwo\nthree\n")
+    script = _Script(
+        _tool("show_user", src="app.py", lines="2-3", title="the middle"),
+        _tool("remember", scope="project", text="user wants short answers", quote="short answers"),
+        "done",
+    )
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: script)
+    assert main(["chat", "show me app.py lines 2-3 and keep it to short answers", "--root", str(root), "--mode", "direct"]) == 0
+    out = capsys.readouterr().out
+    assert "--- the middle [file:excerpt] app.py:2-3" in out and "two\nthree" in out
+    entry = json.loads((root / ".harness" / "memory" / "project.json").read_text())[0]
+    assert entry["source"] == "user_said" and entry["quote"] == "short answers" and entry["message_id"] == 0
+
+
+def test_saved_memory_reaches_the_next_system_prompt(tmp_path: Path, monkeypatch) -> None:
+    root = _project(tmp_path)
+    assert main(["memory", "add", "--root", str(root), "--scope", "project", "--text", "tests run with pytest -q"]) == 0
+    seen: list[ChatRequest] = []
+
+    class _Spy(_Script):
+        def chat(self, provider, request, timeout_s=60.0):
+            seen.append(request)
+            return super().chat(provider, request, timeout_s)
+
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Spy("ok"))
+    assert main(["chat", "hi", "--root", str(root), "--mode", "direct"]) == 0
+    assert "p1 [project, user] tests run with pytest -q" in seen[0].messages[0].content
+
+
+def test_memory_commands_list_edit_switch_and_remove(tmp_path: Path, capsys) -> None:
+    root = str(_project(tmp_path))
+    assert main(["memory", "add", "--root", root, "--scope", "global", "--text", "answers in russian"]) == 0
+    assert main(["memory", "add", "--root", root, "--scope", "project", "--text", "uses uv"]) == 0
+    capsys.readouterr()
+    assert main(["memory", "list", "--root", root, "--json"]) == 0
+    entries = json.loads(capsys.readouterr().out)["entries"]
+    assert [e["id"] for e in entries] == ["g1", "p1"] and all(e["source"] == "user_said" for e in entries)
+    assert main(["memory", "edit", "p1", "--root", root, "--text", "uses uv and ruff"]) == 0
+    assert main(["memory", "off", "g1", "--root", root]) == 0
+    capsys.readouterr()
+    assert main(["memory", "list", "--root", root, "--json"]) == 0
+    assert [e["text"] for e in json.loads(capsys.readouterr().out)["entries"]] == ["uses uv and ruff"]
+    assert main(["memory", "list", "--root", root, "--all", "--json"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["entries"]) == 2
+    assert main(["memory", "rm", "p1", "--root", root]) == 0
+    assert main(["memory", "rm", "p1", "--root", root]) == 2
+    assert main(["memory", "rm", "x9", "--root", root]) == 2
+    assert main(["memory", "add", "--root", root, "--scope", "project", "--text", "password = hunter2hunter2"]) == 2
+
+
+def test_ask_terminal_maps_numbers_to_values_and_keeps_custom_text(monkeypatch) -> None:
+    answers = iter(["2", "my own words", ""])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    questions = [
+        {"id": "db", "prompt": "db?", "options": [{"value": "pg", "label": "postgres"}, {"value": "my", "label": "mysql"}]},
+        {"id": "why", "prompt": "why?"},
+        {"id": "skip", "prompt": "skip me"},
+    ]
+    assert chat_cli._ask_terminal(questions) == {"db": "my", "why": "my own words"}
+    monkeypatch.setattr("builtins.input", lambda prompt="": (_ for _ in ()).throw(EOFError))
+    assert chat_cli._ask_terminal(questions) is None

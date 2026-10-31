@@ -3,19 +3,67 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
+from typing import Any
 
 from harness.config import HarnessConfig, default_config_path, load_config, resolve_model
 from harness.jsonout import emit_ok, fail, is_json, tell
 from harness.providers.gateway import build_gateway
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
 from harness.tools.fs import register_fs
+from harness.tools.interact import register_interact
 from harness.tools.loop import MAX_STEPS, ChatLoop, ChatLoopError
+from harness.tools.memory import SCOPES, MemoryStore
 from harness.tools.registry import Registry, ToolContext
 from harness.tools.shell import register_shell
 from harness.tools.store import OutputStore
 
 MODES = ("strict", "direct")
+
+
+def memory_stores(root: Path) -> dict[str, MemoryStore]:
+    # global memory follows the person across projects, project memory stays inside the folder
+    from harness.projects import user_root
+
+    return {
+        "global": MemoryStore(user_root() / "memory" / "global.json", "global"),
+        "project": MemoryStore(root / ".harness" / "memory" / "project.json", "project"),
+    }
+
+
+def _ask_terminal(questions: list[dict[str, Any]]) -> dict[str, str] | None:
+    # plain numbered prompt, enter on an empty line skips; end of input skips everything
+    answers: dict[str, str] = {}
+    try:
+        for q in questions:
+            print(f"? {q['prompt']}")
+            options = q.get("options", [])
+            for i, opt in enumerate(options, 1):
+                print(f"  {i}. {opt['label']}")
+            hint = "number or your own text" if options and q.get("allow_other", True) else "number" if options else "text"
+            raw = input(f"  ({hint}) > ").strip()
+            if not raw:
+                continue
+            chosen = options[int(raw) - 1]["value"] if raw.isdigit() and 1 <= int(raw) <= len(options) else raw
+            answers[q["id"]] = chosen
+    except EOFError:
+        return None
+    return answers or None
+
+
+def _observer(args: argparse.Namespace):
+    # snippets and the todo list reach the terminal, under --json they go to stderr so stdout stays one object
+    def on_event(kind: str, payload: dict[str, Any]) -> None:
+        if kind == "snippet":
+            nums = payload["numbers"]
+            tell(args, f"--- {payload['title']} [{payload['kind']}] {payload['source']}:{nums[0]}-{nums[-1]}")
+            for line in payload["lines"]:
+                tell(args, line)
+        elif kind == "todo":
+            tell(args, "todo: " + "; ".join(f"[{i['status']}] {i['content']}" for i in payload["items"]))
+
+    return on_event
 
 
 def _make_runner(args: argparse.Namespace, config: HarnessConfig, root: Path):
@@ -41,12 +89,18 @@ def cmd_chat(args: argparse.Namespace) -> int:
         runner.start()
     except RuntimeError as exc:
         return fail(args, f"{exc}; or pass --mode direct to run commands without isolation", 2)
-    registry = Registry(ToolContext(root=root, store=OutputStore(root / ".harness" / "outputs"), runner=runner))
+    interactive = sys.stdin.isatty() and not is_json(args)
+    registry = Registry(ToolContext(
+        root=root, store=OutputStore(root / ".harness" / "outputs"), runner=runner,
+        memory=memory_stores(root), ask=_ask_terminal if interactive else None,
+    ))
     register_fs(registry)
     register_shell(registry)
+    register_interact(registry)
     loop = ChatLoop(
         gateway=build_gateway(config, root), provider=provider,
         model=resolve_model(config, provider, args.model), registry=registry, max_steps=int(args.max_steps),
+        observer=_observer(args),
     )
     if args.mode == "direct":
         tell(args, "mode direct: commands run on this machine without isolation")
@@ -91,3 +145,83 @@ def register_chat_command(sub, json_parent=None) -> None:
     chat_p.add_argument("--backend", default="", help="sandbox backend override for strict mode")
     chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)
     chat_p.set_defaults(func=cmd_chat)
+
+
+def _store_for(args: argparse.Namespace, entry_id: str) -> MemoryStore:
+    # the id prefix names the scope: g1 is global, p3 is project
+    scope = {"g": "global", "p": "project"}.get(entry_id[:1])
+    if scope is None:
+        raise KeyError(f"bad memory id: {entry_id}, expected g<N> or p<N>")
+    return memory_stores(Path(args.root).resolve())[scope]
+
+
+def cmd_memory_list(args: argparse.Namespace) -> int:
+    stores = memory_stores(Path(args.root).resolve())
+    rows = [e for s in SCOPES if args.scope in ("all", s) for e in stores[s].list(enabled_only=not args.all)]
+    if is_json(args):
+        emit_ok({"entries": [e.__dict__ for e in rows]})
+        return 0
+    for e in rows:
+        tag = "user" if e.source == "user_said" else "inferred"
+        tell(args, f"{e.id} [{e.scope}, {tag}{'' if e.enabled else ', off'}] {e.text}")
+        if e.quote:
+            tell(args, f"     you said: \"{e.quote}\"")
+    return 0
+
+
+def cmd_memory_add(args: argparse.Namespace) -> int:
+    # an entry typed by the person is their own words, no quote needed
+    store = memory_stores(Path(args.root).resolve())[args.scope]
+    try:
+        entry = store.add(args.text, "user_said")
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    if is_json(args):
+        emit_ok({"entry": entry.__dict__})
+    else:
+        tell(args, f"added {entry.id}")
+    return 0
+
+
+def cmd_memory_change(args: argparse.Namespace) -> int:
+    # edit, on, off and rm share one path: find the store by id prefix, apply, report
+    try:
+        store = _store_for(args, args.id)
+        if args.action == "rm":
+            store.delete(args.id)
+            entry = None
+        else:
+            entry = store.update(args.id, text=getattr(args, "text", None), enabled={"on": True, "off": False}.get(args.action))
+    except (KeyError, ValueError) as exc:
+        return fail(args, str(exc.args[0]), 2)
+    if is_json(args):
+        emit_ok({"entry": entry.__dict__ if entry else None, "removed": args.id if entry is None else ""})
+    else:
+        tell(args, f"{args.action} {args.id}: done")
+    return 0
+
+
+def register_memory_commands(memory_sub, json_parent=None) -> None:
+    # the person's side of memory: list it, add to it, fix it, switch entries off or delete them
+    parents = [json_parent] if json_parent is not None else []
+
+    def base(name: str, help_text: str) -> argparse.ArgumentParser:
+        p = memory_sub.add_parser(name, help=help_text, parents=parents)
+        p.add_argument("--root", default=".", help="project root, project memory lives there")
+        return p
+
+    list_p = base("list", "show saved memory with where each entry came from")
+    list_p.add_argument("--scope", choices=("all", *SCOPES), default="all")
+    list_p.add_argument("--all", action="store_true", help="include switched off entries")
+    list_p.set_defaults(func=cmd_memory_list)
+    add_p = base("add", "add an entry in your own words")
+    add_p.add_argument("--scope", choices=SCOPES, required=True)
+    add_p.add_argument("--text", required=True)
+    add_p.set_defaults(func=cmd_memory_add)
+    for action, help_text in (("edit", "change an entry text"), ("on", "switch an entry on"),
+                              ("off", "switch an entry off"), ("rm", "delete an entry")):
+        p = base(action, help_text)
+        p.add_argument("id", help="g<N> for global, p<N> for project")
+        if action == "edit":
+            p.add_argument("--text", required=True)
+        p.set_defaults(func=cmd_memory_change, action=action)

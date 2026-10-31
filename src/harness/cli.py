@@ -35,7 +35,7 @@ from harness.sandbox.install import InstallError, install_image
 from harness.sandbox.probe import probe_machine
 from harness.sandbox.runner import build_runner, detect_runtime, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
-from harness.tools.cli import register_chat_command
+from harness.tools.cli import register_chat_command, register_memory_commands
 
 
 def _find_example_config() -> Path | None:
@@ -1945,7 +1945,7 @@ def build_parser() -> argparse.ArgumentParser:
     events_p.add_argument("--limit", type=int, default=100, help="maximum events")
     events_p.set_defaults(func=_cmd_events)
 
-    memory_p = sub.add_parser("memory", help="dialog index")
+    memory_p = sub.add_parser("memory", help="dialog index and saved memory")
     memory_sub = memory_p.add_subparsers(dest="memory_cmd", required=True)
     search_p = memory_sub.add_parser("search", help="full-text search over past dialog turns", parents=[jp])
     search_p.add_argument("query")
@@ -1955,6 +1955,7 @@ def build_parser() -> argparse.ArgumentParser:
     search_p.add_argument("--config", default=None, help="config path override")
     search_p.add_argument("--db", default=None, help="db path override")
     search_p.set_defaults(func=_cmd_memory_search)
+    register_memory_commands(memory_sub, jp)
 
     pre_p = sub.add_parser("preflight", help="check this machine before the first task", parents=[jp])
     pre_p.add_argument("--root", default=".", help="project root")
