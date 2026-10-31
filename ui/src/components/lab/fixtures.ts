@@ -456,3 +456,54 @@ export function transcript(n: number): string[] {
   for (let i = 0; i < n; i++) out.push(said[i % said.length] ?? "");
   return out;
 }
+
+// ---------------------------------------------------------------- admin
+import type { AdminUser, TicketCounts, TicketDetail, TicketRow } from "../../lib/uiTypes";
+
+export const ME = "u1";
+const NAMES = ["anna", "boris", "vera", "gleb", "dina", "egor", "zoya", "ilya", "kira", "lev", "mila", "nikita", "olga", "pavel", "rita", "semyon"];
+export const USERS: AdminUser[] = [
+  { id: "u1", login: "admin", role: "admin", disabled: false, must_change: false, created_at: NOW - 200 * DAY },
+  { id: "u2", login: "anna.k", role: "admin", disabled: false, must_change: false, created_at: NOW - 120 * DAY },
+  { id: "u3", login: "boris", role: "user", disabled: true, must_change: false, created_at: NOW - 90 * DAY },
+  { id: "u4", login: "vera_dev", role: "user", disabled: false, must_change: true, created_at: NOW - 3 * DAY },
+  { id: "u5", login: LONG_LOGIN, role: "user", disabled: false, must_change: true, created_at: NOW - DAY },
+  { id: "u6", login: "gleb", role: "user", disabled: false, must_change: false, created_at: NOW - 40 * DAY }
+];
+export const USERS_1000: AdminUser[] = [
+  ...USERS,
+  ...range(7, 1000).map((i): AdminUser => ({
+    id: `u${i}`,
+    login: `${NAMES[i % NAMES.length]}.${String(i).padStart(4, "0")}`,
+    role: i % 50 === 0 ? "admin" : "user",
+    disabled: i % 37 === 0,
+    must_change: i % 23 === 0,
+    created_at: NOW - (i % 400) * DAY - i
+  }))
+];
+
+export const TICKETS: TicketRow[] = [
+  { id: 14, kind: "password_reset", status: "open", login: "", title: "Не могу войти, забыла пароль", contact: "vera@example.org", created_at: NOW - 1800, updated_at: NOW - 1800 },
+  { id: 13, kind: "bug", status: "open", login: "gleb", title: "После обновления 0.4.2 не открывается терминал задачи на Windows, окно остаётся пустым и через минуту падает", contact: "", created_at: NOW - 5 * 3600, updated_at: NOW - 3 * 3600 },
+  { id: 12, kind: "question", status: "open", login: "anna.k", title: "Как подключить свой mcp-сервер?", contact: "", created_at: NOW - DAY, updated_at: NOW - DAY },
+  { id: 11, kind: "bug", status: "in_progress", login: LONG_LOGIN, title: "Квота гостя сбрасывается раньше полуночи", contact: "", created_at: NOW - 3 * DAY, updated_at: NOW - 2 * DAY },
+  { id: 9, kind: "question", status: "closed", login: "boris", title: "Можно ли запускать без Docker?", contact: "", created_at: NOW - 9 * DAY, updated_at: NOW - 8 * DAY }
+];
+export const TICKET_COUNTS: TicketCounts = { open: 3, in_progress: 1, closed: 12 };
+
+export function ticketDetail(id: number): TicketDetail | null {
+  const t = TICKETS.find((x) => x.id === id);
+  if (!t) return null;
+  const base = { ...t, closed_by: t.status === "closed" ? "admin" : "", meta: { version: "0.4.2", platform: "Windows 11 x64" } as Record<string, unknown> };
+  if (t.kind === "password_reset")
+    return { ...base, body: "Здравствуйте. Не могу войти в аккаунт vera_dev, пароль не подходит. Почта та же, что в профиле.", meta: { ...base.meta, login: "vera_dev" }, comments: [] };
+  return {
+    ...base,
+    body: "Открываю задачу, нажимаю «Терминал», окно пустое. Через минуту приложение закрывается без сообщения.\n\nЛог приложил бы, но не нашёл, где он лежит.",
+    comments: [
+      { id: 1, author: t.login || "anonymous", is_admin: false, body: "Повторяется каждый раз, на двух машинах.", created_at: t.created_at + 600 },
+      { id: 2, author: "u1", is_admin: true, body: "Спасибо. Лог лежит в %APPDATA%\\isocode\\logs, приложи последний файл.", created_at: t.created_at + 3600 },
+      { id: 3, author: t.login || "anonymous", is_admin: false, body: "Приложил: isocode-2026-10-31.log", created_at: t.created_at + 7200 }
+    ]
+  };
+}

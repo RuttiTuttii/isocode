@@ -2,6 +2,7 @@
   // tabs with a sliding underline. with a panel snippet the content crossfades: the old one leaves left, the new one comes from the right
   import type { Snippet } from "svelte";
   import { enter, glide, leave } from "./motion";
+  import Odometer from "./Odometer.svelte";
 
   interface Tab {
     value: T;
@@ -79,7 +80,7 @@
         onkeydown={(e) => key(e, i)}
       >
         {t.label}
-        {#if t.badge !== undefined && t.badge !== 0}<span class="x-badge">{t.badge}</span>{/if}
+        {#if t.badge !== undefined && t.badge !== 0}<span class="x-badge">{#if typeof t.badge === "number"}<Odometer value={t.badge} />{:else}{t.badge}{/if}</span>{/if}
       </button>
     {/each}
     <span bind:this={bar} class="bar" aria-hidden="true"></span>
@@ -100,7 +101,7 @@
   .list {
     position: relative;
     display: flex;
-    gap: var(--space-5);
+    gap: var(--space-4);
     border-bottom: 1px solid var(--border);
   }
   .tab {
@@ -113,6 +114,7 @@
     background: transparent;
     color: var(--text-muted);
     font: 500 var(--fs-sm) / 1 var(--font-sans);
+    white-space: nowrap;
     cursor: pointer;
     transition: color var(--dur-base) var(--ease-standard);
   }

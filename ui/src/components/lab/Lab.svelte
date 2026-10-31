@@ -11,6 +11,7 @@
   import SettingsDemo from "./demos/SettingsDemo.svelte";
   import ChatsDemo from "./demos/ChatsDemo.svelte";
   import SortDemo from "./demos/SortDemo.svelte";
+  import AdminDemo from "./demos/AdminDemo.svelte";
 
   interface Group {
     id: string;
@@ -25,7 +26,8 @@
     { id: "context", label: "Контекст", view: ContextDemo, states: ["normal", "loading", "empty", "long", "other"] },
     { id: "settings", label: "Настройки", view: SettingsDemo, states: ["normal", "loading", "empty", "error", "long", "other"] },
     { id: "chats", label: "Чаты", view: ChatsDemo, states: ["normal", "loading", "empty", "error", "long", "other"] },
-    { id: "sort", label: "Сортировка", view: SortDemo, states: ["normal"] }
+    { id: "sort", label: "Сортировка", view: SortDemo, states: ["normal"] },
+    { id: "admin", label: "Администрирование", view: AdminDemo, states: ["normal", "loading", "empty", "error", "long", "other"] }
   ];
 
   type Theme = "light" | "dark";
