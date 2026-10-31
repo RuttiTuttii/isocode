@@ -1,0 +1,195 @@
+// what `harness memory|skill|mcp|chats|compact-model|files|admin ... --json` answer with (docs/API_CONTRACT.md), parsed defensively into the
+// shapes of uiTypes.ts, and the argument lists that ask for them. no runtime imports: node tests load it, chatApi.ts is the thin glue.
+
+import type {
+  AdminUser, ChatHit, ChatSummary, McpServerRow, MemoryEntry, MemoryScope, SkillRow, TicketCounts, TicketDetail, TicketKind, TicketRow, TicketStatus,
+} from "./uiTypes";
+
+export type Wire = { ok: boolean; [k: string]: unknown };
+export interface Failed {
+  ok: false;
+  error: string;
+  reason: string;
+}
+export type Result<T> = ({ ok: true } & T) | Failed;
+
+const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
+const num = (v: unknown, d = 0): number => (typeof v === "number" && Number.isFinite(v) ? v : d);
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const rec = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T => (allowed.includes(v as T) ? (v as T) : d);
+
+// "--name=value": a value that starts with a dash is still a value
+export const eq = (name: string, value: string) => `${name}=${value}`;
+
+export function failed(wire: Wire, fallback = "Ядро не ответило"): Failed {
+  return { ok: false, error: str(wire["error"], fallback), reason: str(wire["reason"], str(wire["code"], "core_error")) };
+}
+
+function parsed<T>(wire: Wire, build: () => T): Result<T> {
+  if (wire.ok !== true) return failed(wire);
+  return { ok: true, ...build() };
+}
+
+// ---- memory
+export const memoryEntry = (raw: unknown): MemoryEntry => {
+  const e = rec(raw);
+  return {
+    id: str(e["id"]), scope: oneOf<MemoryScope>(e["scope"], ["global", "project"], "project"), text: str(e["text"]),
+    source: e["source"] === "user_said" ? "user_said" : "inferred", quote: str(e["quote"]), chat: str(e["chat"]),
+    message_id: num(e["message_id"], -1), created_at: num(e["created_at"]), enabled: e["enabled"] !== false,
+  };
+};
+export const parseMemoryList = (wire: Wire): Result<{ entries: MemoryEntry[] }> => parsed(wire, () => ({ entries: arr(wire["entries"]).map(memoryEntry) }));
+export const parseMemoryEntry = (wire: Wire): Result<{ entry: MemoryEntry | null }> =>
+  parsed(wire, () => ({ entry: wire["entry"] ? memoryEntry(wire["entry"]) : null }));
+
+// ---- skills
+export const skillRow = (raw: unknown): SkillRow => {
+  const s = rec(raw);
+  return {
+    name: str(s["name"]), status: oneOf(s["status"], ["on", "off", "invalid", "shadowed"] as const, "invalid"), source: s["source"] === "project" ? "project" : "user",
+    auto: s["auto"] !== false, description: str(s["description"]), path: str(s["path"]), error: str(s["error"]),
+    listing_tokens: num(s["listing_tokens"]), body_tokens: num(s["body_tokens"]),
+  };
+};
+export const parseSkillList = (wire: Wire): Result<{ skills: SkillRow[] }> => parsed(wire, () => ({ skills: arr(wire["skills"]).map(skillRow) }));
+export const parseSkillShow = (wire: Wire): Result<{ skill: SkillRow; text: string }> => parsed(wire, () => ({ skill: skillRow(wire["skill"]), text: str(wire["text"]) }));
+
+// ---- mcp
+export const mcpRow = (raw: unknown): McpServerRow => {
+  const r = rec(raw);
+  const tools = r["tools"];
+  const tokens = r["schema_tokens"];
+  return {
+    name: str(r["name"]), enabled: r["enabled"] !== false, state: oneOf(r["state"], ["off", "idle", "ok", "down"] as const, "idle"),
+    tools: typeof tools === "number" ? tools : null, schema_tokens: typeof tokens === "number" ? tokens : null, error: str(r["error"]), command: str(r["command"]),
+  };
+};
+export interface McpConfigRow {
+  name: string;
+  enabled: boolean;
+  command: string;
+  args: string[];
+  env: { key: string; value: string }[];
+  timeout: number;
+  transport: "stdio" | "http";
+}
+export const parseMcpConfig = (wire: Wire): Result<{ servers: McpConfigRow[] }> =>
+  parsed(wire, () => ({
+    servers: arr(wire["servers"]).map((raw) => {
+      const r = rec(raw);
+      return {
+        name: str(r["name"]), enabled: r["enabled"] !== false, command: str(r["command"]), args: arr(r["args"]).map((a) => str(a)),
+        env: arr(r["env"]).map((e) => ({ key: str(rec(e)["key"]), value: str(rec(e)["value"]) })), timeout: num(r["timeout"], 30), transport: r["transport"] === "http" ? "http" as const : "stdio" as const,
+      };
+    }),
+  }));
+export const parseMcpCheck = (wire: Wire): Result<{ servers: McpServerRow[] }> => parsed(wire, () => ({ servers: arr(wire["servers"]).map(mcpRow) }));
+
+// the config says what is written, the check says what runs: one row per server for the settings screen
+export function mergeMcp(config: McpConfigRow[], check: McpServerRow[]): McpServerRow[] {
+  const byName = new Map(check.map((r) => [r.name, r]));
+  return config.map((c) => {
+    const probed = byName.get(c.name);
+    if (probed) return { ...probed, command: probed.command || [c.command, ...c.args].join(" ") };
+    return { name: c.name, enabled: c.enabled, state: c.enabled ? "idle" : "off", tools: null, schema_tokens: null, error: "", command: [c.command, ...c.args].join(" ") };
+  });
+}
+
+// ---- chats
+export const parseChatList = (wire: Wire): Result<{ chats: ChatSummary[] }> =>
+  parsed(wire, () => ({
+    chats: arr(wire["chats"]).map((raw) => {
+      const c = rec(raw);
+      return { id: str(c["id"]), started: str(c["started"]), last: str(c["last"]), messages: num(c["messages"]), title: str(c["title"]) };
+    }),
+  }));
+export const parseChatHits = (wire: Wire): Result<{ hits: ChatHit[] }> =>
+  parsed(wire, () => ({
+    hits: arr(wire["hits"]).map((raw) => {
+      const h = rec(raw);
+      return { chat: str(h["chat"]), when: str(h["when"]), role: str(h["role"]), tool: str(h["tool"]), snippet: str(h["snippet"]), line: num(h["line"], 1) };
+    }),
+  }));
+export const parseChatShow = (wire: Wire): Result<{ chat: string; total: number; from: number; lines: string[] }> =>
+  parsed(wire, () => ({ chat: str(wire["chat"]), total: num(wire["total_lines"]), from: num(wire["from"], 1), lines: arr(wire["lines"]).map((l) => str(l)) }));
+
+// ---- compact model
+export const parseCompactModel = (wire: Wire): Result<{ model: { provider: string; model: string } | null }> =>
+  parsed(wire, () => {
+    const m = rec(wire["compact_model"]);
+    return { model: m["model"] ? { provider: str(m["provider"]), model: str(m["model"]) } : null };
+  });
+
+// ---- admin
+export const adminUser = (raw: unknown): AdminUser => {
+  const u = rec(raw);
+  return { id: str(u["id"]), login: str(u["login"]), role: u["role"] === "admin" ? "admin" : "user", disabled: u["disabled"] === true, must_change: u["must_change"] === true, created_at: num(u["created_at"]) };
+};
+export const parseUsers = (wire: Wire): Result<{ users: AdminUser[] }> => parsed(wire, () => ({ users: arr(wire["users"]).map(adminUser) }));
+export const parseTempPassword = (wire: Wire): Result<{ password: string }> => parsed(wire, () => ({ password: str(wire["temp_password"]) }));
+
+const STATUSES = ["open", "in_progress", "closed"] as const;
+const KINDS = ["bug", "password_reset", "question"] as const;
+export const ticketRow = (raw: unknown): TicketRow => {
+  const t = rec(raw);
+  return {
+    id: num(t["id"]), kind: oneOf<TicketKind>(t["kind"], KINDS, "question"), status: oneOf<TicketStatus>(t["status"], STATUSES, "open"), login: str(t["login"]),
+    title: str(t["title"]), contact: str(t["contact"]), created_at: num(t["created_at"]), updated_at: num(t["updated_at"]),
+  };
+};
+export const ticketDetail = (raw: unknown): TicketDetail => {
+  const t = rec(raw);
+  return {
+    ...ticketRow(t), body: str(t["body"]), meta: rec(t["meta"]), closed_by: str(t["closed_by"]),
+    comments: arr(t["comments"]).map((c) => {
+      const k = rec(c);
+      return { id: num(k["id"]), author: str(k["author"]), is_admin: k["is_admin"] === true, body: str(k["body"]), created_at: num(k["created_at"]) };
+    }),
+  };
+};
+export const parseTickets = (wire: Wire): Result<{ tickets: TicketRow[]; counts: TicketCounts }> =>
+  parsed(wire, () => {
+    const c = rec(wire["counts"]);
+    return { tickets: arr(wire["tickets"]).map(ticketRow), counts: { open: num(c["open"]), in_progress: num(c["in_progress"]), closed: num(c["closed"]) } };
+  });
+export const parseTicket = (wire: Wire): Result<{ ticket: TicketDetail }> => parsed(wire, () => ({ ticket: ticketDetail(wire["ticket"]) }));
+
+// ---- argument lists
+const R = (root: string) => ["--root", root];
+export const args = {
+  memoryList: (root: string): string[] => ["memory", "list", ...R(root), "--all", "--json"],
+  memoryAdd: (root: string, scope: MemoryScope, text: string): string[] => ["memory", "add", ...R(root), eq("--scope", scope), eq("--text", text), "--json"],
+  memoryEdit: (root: string, id: string, text: string): string[] => ["memory", "edit", id, ...R(root), eq("--text", text), "--json"],
+  memoryToggle: (root: string, id: string, on: boolean): string[] => ["memory", on ? "on" : "off", id, ...R(root), "--json"],
+  memoryRemove: (root: string, id: string): string[] => ["memory", "rm", id, ...R(root), "--json"],
+  skillList: (root: string): string[] => ["skill", "list", ...R(root), "--json"],
+  skillCheck: (root: string): string[] => ["skill", "check", ...R(root), "--json"],
+  skillShow: (root: string, name: string): string[] => ["skill", "show", name, ...R(root), "--json"],
+  skillToggle: (root: string, name: string, on: boolean): string[] => ["skill", on ? "on" : "off", name, ...R(root), "--json"],
+  mcpList: (): string[] => ["mcp", "list", "--json"],
+  mcpCheck: (): string[] => ["mcp", "check", "--json"],
+  mcpAdd: (name: string, command: string, cmdArgs: string[], env: { key: string; value: string }[], timeout: number): string[] => [
+    "mcp", "add", name, eq("--command", command), ...cmdArgs.map((a) => eq("--arg", a)), ...env.map((e) => eq("--env", `${e.key}=${e.value}`)), eq("--timeout", String(timeout)), "--json",
+  ],
+  mcpRemove: (name: string): string[] => ["mcp", "remove", name, "--json"],
+  mcpToggle: (name: string, on: boolean): string[] => ["mcp", on ? "on" : "off", name, "--json"],
+  chatsList: (root: string): string[] => ["chats", "list", ...R(root), "--json"],
+  chatsSearch: (root: string, query: string): string[] => ["chats", "search", ...R(root), "--json", "--", query],
+  chatsShow: (root: string, id: string, from: number, to: number): string[] => ["chats", "show", id, ...R(root), eq("--lines", `${from}-${to}`), "--json"],
+  chatsRemove: (root: string, id: string): string[] => ["chats", "rm", id, ...R(root), "--json"],
+  compactModelGet: (): string[] => ["compact-model", "get", "--json"],
+  compactModelSet: (provider: string, model: string): string[] => ["compact-model", "set", eq("--provider", provider), eq("--model", model), "--json"],
+  compactModelClear: (): string[] => ["compact-model", "set", "--clear", "--json"],
+  adminUsers: (root: string): string[] => ["admin", "users", ...R(root), "--json"],
+  adminRole: (root: string, id: string, role: string): string[] => ["admin", "role", ...R(root), eq("--id", id), eq("--role", role), "--json"],
+  adminDisable: (root: string, id: string, disabled: boolean): string[] => ["admin", "disable", ...R(root), eq("--id", id), ...(disabled ? [] : ["--enable"]), "--json"],
+  adminReset: (root: string, id: string): string[] => ["admin", "reset-password", ...R(root), eq("--id", id), "--json"],
+  adminTickets: (root: string, status: string, kind: string, limit: number, offset: number): string[] => [
+    "admin", "tickets", ...R(root), ...(status !== "all" ? [eq("--status", status)] : []), ...(kind !== "all" ? [eq("--kind", kind)] : []), eq("--limit", String(limit)), eq("--offset", String(offset)), "--json",
+  ],
+  adminTicket: (root: string, id: number): string[] => ["admin", "ticket", ...R(root), eq("--id", String(id)), "--json"],
+  adminComment: (root: string, id: number, body: string): string[] => ["admin", "ticket-comment", ...R(root), eq("--id", String(id)), eq("--body", body), "--json"],
+  adminStatus: (root: string, id: number, status: string): string[] => ["admin", "ticket-status", ...R(root), eq("--id", String(id)), eq("--status", status), "--json"],
+};

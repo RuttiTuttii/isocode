@@ -26,6 +26,8 @@ export interface ChatCoreOptions {
   mode: RunMode;
   provider?: string;
   model?: string;
+  // the settings that are flags of the process: window, automatic compaction, saving chats
+  flags?: ChatFlags;
   onEvent(event: StreamEvent): void;
   // the core could not start or died: the text is for the person
   onFailure(message: string): void;
@@ -34,9 +36,26 @@ export interface ChatCoreOptions {
 // "--name=value": a value that starts with a dash is still a value
 const eq = (name: string, value: string) => `${name}=${value}`;
 
-export function chatArgs(options: Pick<ChatCoreOptions, "root" | "mode" | "provider" | "model">): string[] {
+export interface ChatFlags {
+  // tokens the model reads at once, 0 means unknown and the core guesses
+  window: number;
+  autoCompact: boolean;
+  // save the chat in the project database (needed for chat_search)
+  history: boolean;
+}
+export const DEFAULT_FLAGS: ChatFlags = { window: 0, autoCompact: true, history: true };
+
+export function flagArgs(flags: ChatFlags): string[] {
+  return [
+    ...(flags.window > 0 ? [eq("--context-window", String(Math.round(flags.window)))] : []),
+    ...(flags.autoCompact ? [] : [eq("--auto-compact", "off")]),
+    ...(flags.history ? [] : [eq("--history", "off")]),
+  ];
+}
+
+export function chatArgs(options: Pick<ChatCoreOptions, "root" | "mode" | "provider" | "model" | "flags">): string[] {
   const args = ["chat", "--events", "--root", options.root, eq("--mode", options.mode)];
   if (options.provider) args.push(eq("--provider", options.provider));
   if (options.model) args.push(eq("--model", options.model));
-  return args;
+  return [...args, ...flagArgs(options.flags ?? DEFAULT_FLAGS)];
 }

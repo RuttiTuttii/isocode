@@ -1,0 +1,197 @@
+// the wire parsers, the argument lists, the browser stub of the one-shot core commands, and the chat settings: `npm run test:events`
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { chatArgs, flagArgs } from "../src/lib/chatProtocol.ts";
+import { DEFAULT_SETTINGS, loadSettings, parseSettings, saveSettings } from "../src/lib/chatSettings.ts";
+import {
+  args, mergeMcp, parseChatHits, parseChatList, parseChatShow, parseCompactModel, parseMcpCheck, parseMcpConfig, parseMemoryEntry, parseMemoryList,
+  parseSkillList, parseTempPassword, parseTicket, parseTickets, parseUsers, type Wire,
+} from "../src/lib/coreWire.ts";
+import { mockCore } from "../src/mocks/core-stub.ts";
+
+const ok = <T extends { ok: boolean }>(r: T): Extract<T, { ok: true }> => {
+  assert.equal(r.ok, true, JSON.stringify(r));
+  return r as Extract<T, { ok: true }>;
+};
+
+test("a failed answer keeps the core's text and reason, whatever the command", () => {
+  for (const parse of [parseMemoryList, parseSkillList, parseUsers, parseTickets, parseChatList, parseMcpCheck]) {
+    const r = parse({ ok: false, error: "forbidden for you", reason: "forbidden" } as Wire);
+    assert.deepEqual(r, { ok: false, error: "forbidden for you", reason: "forbidden" });
+  }
+  assert.deepEqual(parseUsers({ ok: false } as Wire), { ok: false, error: "Ядро не ответило", reason: "core_error" });
+  assert.equal((parseUsers({ ok: false, code: "unauthorized", error: "x" } as Wire) as { reason: string }).reason, "unauthorized");
+});
+
+test("memory entries are coerced: unknown scope and source fall back to the safe side", () => {
+  const { entries } = ok(parseMemoryList({ ok: true, entries: [
+    { id: "g1", scope: "global", text: "a", source: "user_said", quote: "q", chat: "chat:1a2b3c4d", message_id: 3, created_at: 9, enabled: true },
+    { id: "x", scope: "team", text: 5, source: "robot" },
+    "junk",
+  ] }));
+  assert.deepEqual(entries[0], { id: "g1", scope: "global", text: "a", source: "user_said", quote: "q", chat: "chat:1a2b3c4d", message_id: 3, created_at: 9, enabled: true });
+  // an unknown source is never "the person's words"
+  assert.deepEqual([entries[1]!.scope, entries[1]!.source, entries[1]!.text, entries[1]!.message_id, entries[1]!.enabled], ["project", "inferred", "", -1, true]);
+  assert.equal(entries.length, 3);
+  assert.equal(ok(parseMemoryEntry({ ok: true, entry: null })).entry, null);
+});
+
+test("skills and mcp rows", () => {
+  const { skills } = ok(parseSkillList({ ok: true, skills: [{ name: "a", status: "weird", source: "project", auto: false, listing_tokens: 4 }] }));
+  assert.deepEqual([skills[0]!.status, skills[0]!.source, skills[0]!.auto, skills[0]!.listing_tokens], ["invalid", "project", false, 4]);
+  const check = ok(parseMcpCheck({ ok: true, servers: [{ name: "rea", enabled: true, state: "ok", tools: 207, schema_tokens: 469200, error: "", command: "npx x" }, { name: "n", state: "boom" }] })).servers;
+  assert.deepEqual([check[0]!.tools, check[0]!.schema_tokens, check[1]!.state, check[1]!.tools], [207, 469200, "idle", null]);
+  const cfg = ok(parseMcpConfig({ ok: true, servers: [{ name: "rea", enabled: true, command: "npx", args: ["-y", "pkg"], env: [{ key: "T", value: "${T}" }], timeout: 90, transport: "stdio" }, { name: "old", enabled: false, command: "x", args: [] }] })).servers;
+  const merged = mergeMcp(cfg, [check[0]!]);
+  assert.deepEqual(merged.map((r) => [r.name, r.state, r.tools]), [["rea", "ok", 207], ["old", "off", null]]);
+  assert.equal(merged[1]!.command, "x");
+  assert.equal(mergeMcp(cfg, [])[0]!.state, "idle");
+});
+
+test("chats, compact model, users and tickets", () => {
+  assert.deepEqual(ok(parseChatList({ ok: true, chats: [{ id: "chat:1a2b3c4d", messages: 9, title: "t", started: "s", last: "l" }] })).chats[0], { id: "chat:1a2b3c4d", started: "s", last: "l", messages: 9, title: "t" });
+  assert.equal(ok(parseChatHits({ ok: true, hits: [{ chat: "c", snippet: "[a] b" }] })).hits[0]!.line, 1);
+  assert.deepEqual(ok(parseChatShow({ ok: true, chat: "c", total_lines: 31, from: 1, lines: ["[user] hi"] })), { ok: true, chat: "c", total: 31, from: 1, lines: ["[user] hi"] });
+  assert.deepEqual(ok(parseCompactModel({ ok: true, compact_model: { provider: "p", model: "m" } })).model, { provider: "p", model: "m" });
+  assert.equal(ok(parseCompactModel({ ok: true, compact_model: null })).model, null);
+  assert.equal(ok(parseTempPassword({ ok: true, temp_password: "abc" })).password, "abc");
+  const { users } = ok(parseUsers({ ok: true, users: [{ id: "u1", login: "a", role: "root", disabled: 1, must_change: true, created_at: 5 }] }));
+  assert.deepEqual([users[0]!.role, users[0]!.disabled, users[0]!.must_change], ["user", false, true]);
+  const t = ok(parseTickets({ ok: true, tickets: [{ id: 3, kind: "x", status: "y", title: "T" }], counts: { open: 2 } }));
+  assert.deepEqual([t.tickets[0]!.kind, t.tickets[0]!.status, t.counts], ["question", "open", { open: 2, in_progress: 0, closed: 0 }]);
+  const d = ok(parseTicket({ ok: true, ticket: { id: 1, body: "b", meta: { v: 1 }, comments: [{ id: 2, author: "u", is_admin: true, body: "c", created_at: 1 }, null] } })).ticket;
+  assert.deepEqual([d.comments.length, d.comments[0]!.is_admin, d.meta], [2, true, { v: 1 }]);
+});
+
+test("argument lists use the = form for values and -- before free text", () => {
+  assert.deepEqual(args.memoryAdd("/p", "global", "-x text"), ["memory", "add", "--root", "/p", "--scope=global", "--text=-x text", "--json"]);
+  assert.deepEqual(args.memoryToggle("/p", "p3", false), ["memory", "off", "p3", "--root", "/p", "--json"]);
+  assert.deepEqual(args.chatsSearch("/p", "-rf deploy"), ["chats", "search", "--root", "/p", "--json", "--", "-rf deploy"]);
+  assert.deepEqual(args.mcpAdd("rea", "npx", ["-y", "pkg"], [{ key: "T", value: "${T}" }], 90), ["mcp", "add", "rea", "--command=npx", "--arg=-y", "--arg=pkg", "--env=T=${T}", "--timeout=90", "--json"]);
+  assert.deepEqual(args.adminDisable("/p", "u1", false), ["admin", "disable", "--root", "/p", "--id=u1", "--enable", "--json"]);
+  assert.deepEqual(args.adminDisable("/p", "u1", true), ["admin", "disable", "--root", "/p", "--id=u1", "--json"]);
+  assert.deepEqual(args.adminTickets("/p", "all", "all", 50, 0), ["admin", "tickets", "--root", "/p", "--limit=50", "--offset=0", "--json"]);
+  assert.deepEqual(args.adminTickets("/p", "open", "bug", 20, 40), ["admin", "tickets", "--root", "/p", "--status=open", "--kind=bug", "--limit=20", "--offset=40", "--json"]);
+  assert.deepEqual(args.compactModelClear(), ["compact-model", "set", "--clear", "--json"]);
+});
+
+test("chat flags go onto the command line only when they differ from the defaults", () => {
+  assert.deepEqual(flagArgs({ window: 0, autoCompact: true, history: true }), []);
+  assert.deepEqual(flagArgs({ window: 200000, autoCompact: false, history: false }), ["--context-window=200000", "--auto-compact=off", "--history=off"]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", flags: { window: 32000, autoCompact: true, history: true } }), ["chat", "--events", "--root", "/p", "--mode=direct", "--context-window=32000"]);
+});
+
+test("chat settings survive garbage, a blocked storage and a round trip", () => {
+  assert.deepEqual(parseSettings(null), DEFAULT_SETTINGS);
+  assert.deepEqual(parseSettings({ window: -5, autoCompact: "yes", history: 0, mode: "root" }), DEFAULT_SETTINGS);
+  assert.deepEqual(parseSettings({ window: 128000.4, autoCompact: false, mode: "direct" }), { window: 128000, autoCompact: false, history: true, mode: "direct" });
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  saveSettings(storage, { window: 64000, autoCompact: false, history: false, mode: "direct" });
+  assert.deepEqual(loadSettings(storage), { window: 64000, autoCompact: false, history: false, mode: "direct" });
+  assert.deepEqual(loadSettings(null), DEFAULT_SETTINGS);
+  assert.deepEqual(loadSettings({ getItem: () => "{broken", setItem: () => undefined }), DEFAULT_SETTINGS);
+  saveSettings({ getItem: () => null, setItem: () => { throw new Error("quota"); } }, DEFAULT_SETTINGS);
+});
+
+// ---- the stub
+test("stub memory: add, edit turns an entry into the person's own words, toggle, remove, secrets refused", () => {
+  const before = ok(parseMemoryList(mockCore(args.memoryList("/p")))).entries.length;
+  const added = ok(parseMemoryEntry(mockCore(args.memoryAdd("/p", "project", "новая запись")))).entry!;
+  assert.deepEqual([added.source, added.scope, added.enabled], ["user_said", "project", true]);
+  assert.equal(ok(parseMemoryList(mockCore(args.memoryList("/p")))).entries.length, before + 1);
+  assert.equal(mockCore(args.memoryAdd("/p", "project", "key sk-abcdefghijklmnopqrstu")).ok, false);
+  assert.equal(mockCore(args.memoryAdd("/p", "project", "  ")).ok, false);
+  const edited = ok(parseMemoryEntry(mockCore(args.memoryEdit("/p", "p2", "поправлено")))).entry!;
+  assert.deepEqual([edited.text, edited.source, edited.quote], ["поправлено", "user_said", ""]);
+  assert.equal(ok(parseMemoryEntry(mockCore(args.memoryToggle("/p", "p2", false)))).entry!.enabled, false);
+  assert.equal(ok(parseMemoryList(mockCore(["memory", "list", "--root", "/p", "--json"]))).entries.some((e) => e.id === "p2"), false);
+  assert.equal(mockCore(args.memoryRemove("/p", added.id)).ok, true);
+  assert.equal(mockCore(args.memoryRemove("/p", added.id)).ok, false);
+});
+
+test("stub skills: invalid and shadowed ones cannot be switched on", () => {
+  const skills = ok(parseSkillList(mockCore(args.skillList("/p")))).skills;
+  assert.ok(skills.some((s) => s.status === "invalid") && skills.some((s) => s.status === "shadowed") && skills.some((s) => !s.auto));
+  assert.equal(mockCore(args.skillToggle("/p", "broken", true)).ok, false);
+  assert.equal(mockCore(args.skillToggle("/p", "pdf-tools", true)).ok, true);
+  assert.equal(ok(parseSkillList(mockCore(args.skillList("/p")))).skills.find((s) => s.name === "pdf-tools")!.status, "on");
+  assert.match(String(mockCore(args.skillShow("/p", "reviewer")).text), /\[skill reviewer/);
+  assert.equal(mockCore(args.skillShow("/p", "ghost")).ok, false);
+});
+
+test("stub mcp: config and check differ, add validates, remove and toggle work", () => {
+  const cfg = ok(parseMcpConfig(mockCore(args.mcpList()))).servers;
+  const check = ok(parseMcpCheck(mockCore(args.mcpCheck()))).servers;
+  const merged = mergeMcp(cfg, check);
+  assert.deepEqual(merged.map((r) => r.state), ["ok", "down", "off"]);
+  assert.match(merged[1]!.error, /ModuleNotFoundError/);
+  assert.equal(merged[0]!.tools, 207);
+  assert.equal(mockCore(args.mcpAdd("bad name", "x", [], [], 30)).ok, false);
+  assert.equal(mockCore(args.mcpAdd("rea", "x", [], [], 30)).ok, false);
+  assert.equal(mockCore(args.mcpAdd("fresh", "uvx", ["tool"], [], 30)).ok, true);
+  assert.equal(ok(parseMcpConfig(mockCore(args.mcpList()))).servers.at(-1)!.args[0], "tool");
+  assert.equal(mockCore(args.mcpToggle("fresh", false)).ok, true);
+  assert.equal(mockCore(args.mcpRemove("fresh")).ok, true);
+  assert.equal(mockCore(args.mcpRemove("fresh")).ok, false);
+});
+
+test("stub chats: list, search with the match in brackets, read by range, remove", () => {
+  const list = ok(parseChatList(mockCore(args.chatsList("/p")))).chats;
+  assert.ok(list.length >= 4 && list[0]!.id.startsWith("chat:"));
+  const hits = ok(parseChatHits(mockCore(args.chatsSearch("/p", "compact")))).hits;
+  assert.ok(hits.length >= 1 && hits[0]!.snippet.includes("[compact]"));
+  const shown = ok(parseChatShow(mockCore(args.chatsShow("/p", list[0]!.id, 1, 6))));
+  assert.deepEqual([shown.lines.length, shown.total > 6], [6, true]);
+  assert.equal(mockCore(args.chatsShow("/p", "chat:deadbeef", 1, 5)).ok, false);
+  assert.equal(mockCore(args.chatsRemove("/p", list.at(-1)!.id)).ok, true);
+  assert.equal(ok(parseChatList(mockCore(args.chatsList("/p")))).chats.length, list.length - 1);
+});
+
+test("stub compact model: set, get, clear", () => {
+  assert.equal(ok(parseCompactModel(mockCore(args.compactModelGet()))).model, null);
+  assert.deepEqual(ok(parseCompactModel(mockCore(args.compactModelSet("p", "cheap")))).model, { provider: "p", model: "cheap" });
+  assert.equal(ok(parseCompactModel(mockCore(args.compactModelClear()))).model, null);
+});
+
+test("stub admin: users, role and block changes, self protection, a one-time password", () => {
+  const users = ok(parseUsers(mockCore(args.adminUsers("/p")))).users;
+  assert.ok(users.length >= 12 && users.some((u) => u.login.length >= 40) && users.some((u) => u.disabled) && users.some((u) => u.must_change));
+  const anna = users.find((u) => u.login === "anna")!;
+  const boris = users.find((u) => u.login === "boris")!;
+  const denied = mockCore(args.adminDisable("/p", anna.id, true));
+  assert.deepEqual([denied.ok, denied.reason], [false, "forbidden"]);
+  assert.equal(mockCore(args.adminRole("/p", boris.id, "admin")).ok, true);
+  assert.equal(ok(parseUsers(mockCore(args.adminUsers("/p")))).users.find((u) => u.id === boris.id)!.role, "admin");
+  assert.equal(mockCore(args.adminDisable("/p", boris.id, true)).ok, true);
+  assert.equal(ok(parseUsers(mockCore(args.adminUsers("/p")))).users.find((u) => u.id === boris.id)!.disabled, true);
+  assert.equal(mockCore(args.adminDisable("/p", boris.id, false)).ok, true);
+  assert.match(ok(parseTempPassword(mockCore(args.adminReset("/p", boris.id)))).password, /^[A-Za-z0-9]{16}$/);
+  assert.equal(mockCore(args.adminReset("/p", "nobody")).ok, false);
+});
+
+test("stub admin tickets: counts follow the filters' source, details, comments, a closed ticket refuses replies", () => {
+  const all = ok(parseTickets(mockCore(args.adminTickets("/p", "all", "all", 50, 0))));
+  assert.equal(all.tickets.length, 23);
+  assert.equal(all.counts.open + all.counts.in_progress + all.counts.closed, 23);
+  const open = ok(parseTickets(mockCore(args.adminTickets("/p", "open", "all", 50, 0))));
+  assert.ok(open.tickets.every((t) => t.status === "open") && open.tickets.length === all.counts.open);
+  assert.deepEqual(open.counts, all.counts, "counts always describe every ticket, not the page");
+  const page = ok(parseTickets(mockCore(args.adminTickets("/p", "all", "bug", 3, 3))));
+  assert.ok(page.tickets.length <= 3 && page.tickets.every((t) => t.kind === "bug"));
+  const first = all.tickets[0]!;
+  const detail = ok(parseTicket(mockCore(args.adminTicket("/p", first.id)))).ticket;
+  assert.ok(detail.body.length > 0 && detail.meta["version"] === "0.2.0");
+  assert.equal(mockCore(args.adminStatus("/p", first.id, "in_progress")).ok, true);
+  assert.equal(mockCore(args.adminComment("/p", first.id, "Ответ")).ok, true);
+  assert.equal(ok(parseTicket(mockCore(args.adminTicket("/p", first.id)))).ticket.comments.at(-1)!.body, "Ответ");
+  assert.equal(mockCore(args.adminStatus("/p", first.id, "closed")).ok, true);
+  const refused = mockCore(args.adminComment("/p", first.id, "поздно"));
+  assert.deepEqual([refused.ok, refused.reason], [false, "conflict"]);
+  assert.equal(ok(parseTicket(mockCore(args.adminTicket("/p", first.id)))).ticket.closed_by, "u01");
+  assert.equal(mockCore(args.adminTicket("/p", 9999)).ok, false);
+});
+
+test("stub: an unknown command fails clearly", () => {
+  assert.equal(mockCore(["warp", "drive"]).ok, false);
+});
