@@ -33,15 +33,15 @@
 
 <button
   type="button"
-  class="cp m-press {size}"
+  class="cp m-press z-{size}"
   class:compact
-  class:done={phase === "done"}
+  class:x-done={phase === "done"}
   class:fail={phase === "fail"}
   aria-label={compact ? said : undefined}
   title={compact ? label : undefined}
   onclick={copy}
 >
-  <span class="glyph">
+  <span class="x-glyph">
     {#key phase}
       <span class="g">
         {#if phase === "done"}<Icon name="check" size={14} ink />{:else if phase === "fail"}<Icon name="x" size={14} />{:else}<Icon name="copy" size={14} />{/if}
@@ -49,7 +49,7 @@
     {/key}
   </span>
   {#if !compact}
-    <span class="lbl">
+    <span class="x-lbl">
       {#key said}<span class="w">{said}</span>{/key}
     </span>
   {/if}
@@ -72,17 +72,17 @@
     white-space: nowrap;
     cursor: pointer;
   }
-  .sm { height: 28px; }
-  .md { height: 32px; border-color: var(--border-strong); background: var(--surface-raised); color: var(--text); padding: 0 var(--space-3); }
+  .z-sm { height: 28px; }
+  .z-md { height: 32px; border-color: var(--border-strong); background: var(--surface-raised); color: var(--text); padding: 0 var(--space-3); }
   .compact { width: 28px; padding: 0; justify-content: center; }
   .cp:hover { background: color-mix(in oklab, var(--text) 6%, transparent); color: var(--text); }
-  .md:hover { background: color-mix(in oklab, var(--text) 4%, var(--surface-raised)); }
+  .z-md:hover { background: color-mix(in oklab, var(--text) 4%, var(--surface-raised)); }
   .cp:focus-visible { box-shadow: var(--ring); border-radius: var(--radius-sm); }
-  .done { color: var(--success); }
-  .done:hover { color: var(--success); }
+  .x-done { color: var(--success); }
+  .x-done:hover { color: var(--success); }
   .fail { color: var(--danger); }
-  .glyph, .lbl { display: grid; align-items: center; }
-  .glyph > *, .lbl > * { grid-area: 1 / 1; }
+  .x-glyph, .x-lbl { display: grid; align-items: center; }
+  .x-glyph > *, .x-lbl > * { grid-area: 1 / 1; }
   .g { display: inline-flex; animation: m-pop var(--dur-slow) var(--ease-spring) both; }
   .w { animation: m-fade var(--dur-base) var(--ease-standard) both; }
 </style>

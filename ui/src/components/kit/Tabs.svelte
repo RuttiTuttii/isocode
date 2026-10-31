@@ -79,7 +79,7 @@
         onkeydown={(e) => key(e, i)}
       >
         {t.label}
-        {#if t.badge !== undefined && t.badge !== 0}<span class="badge">{t.badge}</span>{/if}
+        {#if t.badge !== undefined && t.badge !== 0}<span class="x-badge">{t.badge}</span>{/if}
       </button>
     {/each}
     <span bind:this={bar} class="bar" aria-hidden="true"></span>
@@ -118,7 +118,7 @@
   }
   .tab:hover, .tab[aria-selected="true"] { color: var(--text); }
   .tab:focus-visible { box-shadow: var(--ring); }
-  .badge {
+  .x-badge {
     min-width: 18px;
     height: 18px;
     padding: 0 5px;

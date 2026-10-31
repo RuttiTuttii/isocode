@@ -79,7 +79,7 @@
         role="option"
         aria-selected={i === active}
         aria-disabled={r.disabled || undefined}
-        class:on={i === active}
+        class:x-on={i === active}
         class:off={r.disabled}
         tabindex="-1"
         onpointermove={() => !r.disabled && (active = i)}
@@ -114,7 +114,7 @@
     cursor: pointer;
     transition: background-color var(--dur-instant) var(--ease-standard);
   }
-  .opt.on { background: color-mix(in oklab, var(--accent-soft) 85%, transparent); }
+  .opt.x-on { background: color-mix(in oklab, var(--accent-soft) 85%, transparent); }
   .opt.off { opacity: 0.5; cursor: default; }
   .none { padding: var(--space-3); color: var(--text-muted); font-size: var(--fs-sm); }
 </style>

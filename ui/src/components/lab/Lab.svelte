@@ -9,6 +9,7 @@
   import ComposerDemo from "./demos/ComposerDemo.svelte";
   import ContextDemo from "./demos/ContextDemo.svelte";
   import SettingsDemo from "./demos/SettingsDemo.svelte";
+  import ChatsDemo from "./demos/ChatsDemo.svelte";
 
   interface Group {
     id: string;
@@ -21,7 +22,8 @@
     { id: "chat", label: "Блоки чата", view: ChatDemo, states: ["normal", "loading", "empty", "error", "long", "other"] },
     { id: "composer", label: "Поле ввода", view: ComposerDemo, states: ["normal", "empty", "long", "other"] },
     { id: "context", label: "Контекст", view: ContextDemo, states: ["normal", "loading", "empty", "long", "other"] },
-    { id: "settings", label: "Настройки", view: SettingsDemo, states: ["normal", "loading", "empty", "error", "long", "other"] }
+    { id: "settings", label: "Настройки", view: SettingsDemo, states: ["normal", "loading", "empty", "error", "long", "other"] },
+    { id: "chats", label: "Чаты", view: ChatsDemo, states: ["normal", "loading", "empty", "error", "long", "other"] }
   ];
 
   type Theme = "light" | "dark";
@@ -74,7 +76,7 @@
       {/each}
     </ul>
   </nav>
-  <div class="main">
+  <div class="x-main">
     <header class="bar">
       <Segmented label="Тема" size="sm" bind:value={theme} options={[{ value: "light", label: "Светлая" }, { value: "dark", label: "Тёмная" }]} />
       <Segmented
@@ -125,7 +127,7 @@
   }
   .nav:hover { background: color-mix(in oklab, var(--text) 4%, transparent); color: var(--text); }
   .nav[aria-current="page"] { background: var(--accent-soft); color: var(--text); }
-  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .x-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .bar {
     position: sticky;
     top: 0;

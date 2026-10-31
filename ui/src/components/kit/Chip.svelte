@@ -36,10 +36,10 @@
   <button
     bind:this={el}
     type="button"
-    class="chip m-press {tone} {size}"
+    class="chip m-press tn-{tone} z-{size}"
     class:dashed
     class:solid
-    class:mono
+    class:x-mono={mono}
     {title}
     aria-expanded={expanded}
     {onclick}
@@ -47,7 +47,7 @@
     {#if icon}<Icon name={icon} size={12} />{/if}<span class="t">{@render children()}</span>
   </button>
 {:else}
-  <span bind:this={el} class="chip {tone} {size}" class:dashed class:solid class:mono {title}>
+  <span bind:this={el} class="chip tn-{tone} z-{size}" class:dashed class:solid class:x-mono={mono} {title}>
     {#if icon}<Icon name={icon} size={12} />{/if}<span class="t">{@render children()}</span>
   </span>
 {/if}
@@ -71,15 +71,15 @@
     white-space: nowrap;
     vertical-align: middle;
   }
-  .sm { height: 22px; }
-  .md { height: 26px; padding: 0 11px; font-size: var(--fs-xs); }
+  .z-sm { height: 22px; }
+  .z-md { height: 26px; padding: 0 11px; font-size: var(--fs-xs); }
   .t { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .mono .t { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-  .accent { --c: var(--accent-text); --w: var(--accent-soft); }
-  .ok { --c: var(--success); --w: var(--success-soft); }
-  .warn { --c: var(--warning); --w: var(--warning-soft); }
-  .danger { --c: var(--danger); --w: var(--danger-soft); }
-  .info { --c: var(--info); --w: var(--info-soft); }
+  .x-mono .t { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .tn-accent { --c: var(--accent-text); --w: var(--accent-soft); }
+  .tn-ok { --c: var(--success); --w: var(--success-soft); }
+  .tn-warn { --c: var(--warning); --w: var(--warning-soft); }
+  .tn-danger { --c: var(--danger); --w: var(--danger-soft); }
+  .tn-info { --c: var(--info); --w: var(--info-soft); }
   .dashed { border-style: dashed; border-color: color-mix(in oklab, var(--c) 55%, transparent); background: transparent; }
   .solid { background: var(--c); border-color: var(--c); color: var(--text-inverse); }
   button.chip { cursor: pointer; }

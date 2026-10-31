@@ -16,7 +16,7 @@
   const glyph: Record<string, IconName> = { info: "info", warn: "warn", danger: "alert", ok: "check" };
 </script>
 
-<div class="notice {tone} m-rise" role={tone === "danger" ? "alert" : "status"}>
+<div class="notice tn-{tone} m-rise" role={tone === "danger" ? "alert" : "status"}>
   <span class="ic"><Icon name={glyph[tone] ?? "info"} ink={tone === "ok"} /></span>
   <div class="msg">
     {#if title}<strong class="title">{title}</strong>{/if}
@@ -42,9 +42,9 @@
     font-size: var(--fs-sm);
     line-height: var(--lh-body);
   }
-  .warn { --c: var(--warning); --w: var(--warning-soft); }
-  .danger { --c: var(--danger); --w: var(--danger-soft); }
-  .ok { --c: var(--success); --w: var(--success-soft); }
+  .tn-warn { --c: var(--warning); --w: var(--warning-soft); }
+  .tn-danger { --c: var(--danger); --w: var(--danger-soft); }
+  .tn-ok { --c: var(--success); --w: var(--success-soft); }
   .ic { color: var(--c); display: inline-flex; }
   .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .title { font-weight: 600; margin-right: 6px; }

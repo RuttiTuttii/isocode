@@ -15,7 +15,7 @@
 </script>
 
 <div class="empty" class:compact>
-  <span class="tile m-pop"><Icon name={icon} size={compact ? 16 : 20} ink /></span>
+  <span class="x-tile m-pop"><Icon name={icon} size={compact ? 16 : 20} ink /></span>
   <p class="title m-rise" style:--i={1}>{title}</p>
   {#if text}<p class="text m-rise" style:--i={2}>{text}</p>{/if}
   {#if action}<div class="act m-rise" style:--i={3}>{@render action()}</div>{/if}
@@ -31,7 +31,7 @@
     text-align: center;
   }
   .compact { padding: var(--space-5) var(--space-4); }
-  .tile {
+  .x-tile {
     display: grid;
     place-items: center;
     width: 44px;
@@ -42,7 +42,7 @@
     background: var(--surface-raised);
     color: var(--accent-text);
   }
-  .compact .tile { width: 34px; height: 34px; margin-bottom: var(--space-1); }
+  .compact .x-tile { width: 34px; height: 34px; margin-bottom: var(--space-1); }
   .title {
     margin: 0;
     font: 400 var(--fs-lg) / var(--lh-snug) var(--font-display);

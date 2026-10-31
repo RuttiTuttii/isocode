@@ -57,7 +57,7 @@
   <Card flush>
     <Row title="Окно контекста" hint="0 значит неизвестно, считаем 128 тыс." id="ctx-window">
       <div class="win">
-        <div class="num">
+        <div class="x-num">
           <Field
             id="ctx-window"
             mono
@@ -77,7 +77,7 @@
           onchange={(v) => { set({ window: Number(v) }); return false; }}
         />
       </div>
-      {#if value.window > 0}<p class="now">Сейчас: {fmtInt(value.window)} токенов</p>{/if}
+      {#if value.window > 0}<p class="x-now">Сейчас: {fmtInt(value.window)} токенов</p>{/if}
     </Row>
     <Row title="Автоматическое сжатие" hint="Перед запросом, когда оценка доходит до окна минус резерв">
       <Toggle label="Автоматическое сжатие" checked={value.autoCompact} onchange={(v) => set({ autoCompact: v })} />
@@ -95,9 +95,9 @@
 
 <style>
   .win { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); width: 100%; }
-  .num { display: flex; align-items: flex-start; gap: var(--space-2); max-width: 260px; }
-  .num :global(.field) { flex: 1; }
+  .x-num { display: flex; align-items: flex-start; gap: var(--space-2); max-width: 260px; }
+  .x-num :global(.field) { flex: 1; }
   .unit { line-height: 34px; color: var(--text-muted); font-size: var(--fs-xs); }
-  .now { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+  .x-now { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
   .sel { width: min(100%, 360px); }
 </style>

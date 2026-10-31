@@ -171,7 +171,7 @@
         </div>
       </Popover>
       <Drawer open={drawer} title="pdf-tools" subtitle="~/.harness/skills/pdf-tools/SKILL.md" onclose={() => (drawer = false)}>
-        <pre class="mono">---
+        <pre class="x-mono">---
 name: pdf-tools
 description: Extract text and tables from PDF files.
 ---
@@ -229,5 +229,5 @@ description: Extract text and tables from PDF files.
   :global(.fold) + .row { margin-top: var(--space-3); }
   .sk { display: flex; flex-direction: column; gap: var(--space-2); max-width: 420px; margin-top: var(--space-3); }
   .narrow { max-width: 260px; display: inline-flex; min-width: 0; }
-  .mono { margin: 0; font: 400 var(--fs-xs) / var(--lh-body) var(--font-mono); white-space: pre-wrap; }
+  .x-mono { margin: 0; font: 400 var(--fs-xs) / var(--lh-body) var(--font-mono); white-space: pre-wrap; }
 </style>

@@ -25,14 +25,14 @@
   {/key}
   {#if data.state === "saved"}
     <span class="txt">
-      Точка отката · <span class="mono">{data.checkpoint}</span> · {fmtInt(data.files)}
+      Точка отката · <span class="x-mono">{data.checkpoint}</span> · {fmtInt(data.files)}
       {plural(data.files, "файл", "файла", "файлов")}
     </span>
     <Button bind:el={anchor} size="sm" variant="ghost" icon="refresh" aria-expanded={confirm} onclick={() => (confirm = !confirm)}>
       Откатить
     </Button>
   {:else}
-    <span class="txt m-fade">Откат выполнен · <span class="mono">{data.checkpoint}</span></span>
+    <span class="txt m-fade">Откат выполнен · <span class="x-mono">{data.checkpoint}</span></span>
   {/if}
 </div>
 
@@ -65,7 +65,7 @@
   .ic { display: inline-flex; }
   .restored .ic { color: var(--success); }
   .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mono { font: 500 var(--fs-xs) / 1 var(--font-mono); color: var(--text); }
+  .x-mono { font: 500 var(--fs-xs) / 1 var(--font-mono); color: var(--text); }
   .pop { padding: var(--space-3); }
   .q { margin: 0 0 var(--space-3); font-size: var(--fs-sm); line-height: var(--lh-body); }
   .acts { display: flex; justify-content: flex-end; gap: var(--space-2); }

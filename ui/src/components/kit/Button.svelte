@@ -32,8 +32,8 @@
 <button
   bind:this={el}
   {type}
-  class="btn m-press {variant} {size}"
-  class:busy={loading}
+  class="x-btn m-press v-{variant} z-{size}"
+  class:x-busy={loading}
   disabled={disabled || loading}
   aria-busy={loading || undefined}
   {...rest}
@@ -47,7 +47,7 @@
 </button>
 
 <style>
-  .btn {
+  .x-btn {
     position: relative;
     display: inline-flex;
     align-items: center;
@@ -64,8 +64,8 @@
     -webkit-user-select: none;
     user-select: none;
   }
-  .sm { height: 28px; padding: 0 var(--space-3); font-size: var(--fs-xs); }
-  .md { height: 32px; padding: 0 var(--space-3); }
+  .z-sm { height: 28px; padding: 0 var(--space-3); font-size: var(--fs-xs); }
+  .z-md { height: 32px; padding: 0 var(--space-3); }
   .face {
     display: inline-flex;
     align-items: center;
@@ -75,7 +75,7 @@
   }
   .label { overflow: hidden; text-overflow: ellipsis; }
   /* the label keeps its box while the spinner sits on top, so the width never jumps */
-  .busy .face { opacity: 0; transform: scale(0.96); }
+  .x-busy .face { opacity: 0; transform: scale(0.96); }
   .spinner {
     position: absolute;
     inset: 0;
@@ -84,17 +84,17 @@
     animation: m-pop var(--dur-base) var(--ease-spring) both;
   }
 
-  .default:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 4%, var(--surface-raised)); }
-  .primary { background: var(--text); border-color: var(--text); color: var(--text-inverse); }
-  .primary:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 86%, var(--bg)); }
-  .accent { background: var(--mark-accent); border-color: var(--mark-accent); color: var(--text-inverse); }
-  .accent:hover:not(:disabled) { background: color-mix(in oklab, var(--mark-accent) 88%, var(--text)); }
-  .danger { background: transparent; border-color: transparent; color: var(--danger); }
-  .danger:hover:not(:disabled) { background: var(--danger-soft); }
-  .ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
-  .ghost:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 5%, transparent); color: var(--text); }
+  .v-default:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 4%, var(--surface-raised)); }
+  .v-primary { background: var(--text); border-color: var(--text); color: var(--text-inverse); }
+  .v-primary:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 86%, var(--bg)); }
+  .v-accent { background: var(--mark-accent); border-color: var(--mark-accent); color: var(--text-inverse); }
+  .v-accent:hover:not(:disabled) { background: color-mix(in oklab, var(--mark-accent) 88%, var(--text)); }
+  .v-danger { background: transparent; border-color: transparent; color: var(--danger); }
+  .v-danger:hover:not(:disabled) { background: var(--danger-soft); }
+  .v-ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
+  .v-ghost:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 5%, transparent); color: var(--text); }
 
-  .btn:focus-visible { box-shadow: var(--ring); border-radius: var(--radius-sm); }
-  .btn:disabled { cursor: default; }
-  .btn:disabled:not(.busy) { opacity: 0.45; }
+  .x-btn:focus-visible { box-shadow: var(--ring); border-radius: var(--radius-sm); }
+  .x-btn:disabled { cursor: default; }
+  .x-btn:disabled:not(.x-busy) { opacity: 0.45; }
 </style>

@@ -22,7 +22,7 @@
 <div class="tool-row is-{data.status}" class:open>
   <button
     type="button"
-    class="line"
+    class="x-line"
     aria-expanded={expandable ? open : undefined}
     aria-controls={expandable ? uid : undefined}
     disabled={!expandable}
@@ -35,9 +35,9 @@
       {#if data.status === "running"}
         <Spinner size={12} label="Выполняется" />
       {:else if data.status === "ok"}
-        <span class="ok"><Icon name="check" size={14} ink label="Готово" /></span>
+        <span class="x-ok"><Icon name="check" size={14} ink label="Готово" /></span>
       {:else}
-        <span class="err"><Icon name="alert" size={14} label="Ошибка" /></span>
+        <span class="x-err"><Icon name="alert" size={14} label="Ошибка" /></span>
       {/if}
       <span class="sec">{fmtSec(data.seconds)}</span>
       {#if expandable}<span class="chev" class:turned={open}><Icon name="chevron-right" size={12} /></span>{/if}
@@ -66,7 +66,7 @@
   /* rows that follow each other read as one list: the gap closes, borders overlap, inner corners square off */
   :global(.tool-row + .tool-row) { margin-top: -13px; border-top-left-radius: 0; border-top-right-radius: 0; }
   :global(.tool-row:has(+ .tool-row)) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-  .line {
+  .x-line {
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -80,9 +80,9 @@
     text-align: left;
     cursor: pointer;
   }
-  .line:disabled { cursor: default; opacity: 1; }
-  .line:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 4%, transparent); }
-  .line:focus-visible { box-shadow: inset var(--ring); }
+  .x-line:disabled { cursor: default; opacity: 1; }
+  .x-line:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 4%, transparent); }
+  .x-line:focus-visible { box-shadow: inset var(--ring); }
   .ic { display: inline-flex; color: var(--text-muted); }
   .name { flex: none; font: 500 var(--fs-xs) / 1 var(--font-mono); }
   .args {
@@ -95,8 +95,8 @@
     font: 400 var(--fs-xs) / 1 var(--font-mono);
   }
   .end { display: inline-flex; align-items: center; gap: var(--space-2); flex: none; color: var(--text-muted); }
-  .ok { display: inline-flex; color: var(--success); }
-  .err { display: inline-flex; color: var(--danger); }
+  .x-ok { display: inline-flex; color: var(--success); }
+  .x-err { display: inline-flex; color: var(--danger); }
   .sec { min-width: 34px; text-align: right; font: 400 var(--fs-2xs) / 1 var(--font-mono); font-variant-numeric: tabular-nums; }
   .chev { display: inline-flex; transition: transform var(--dur-base) var(--ease-out); }
   .chev.turned { transform: rotate(90deg); }

@@ -80,9 +80,9 @@
   function lineClass(i: number): string {
     if (data.kind !== "diff") return "";
     const t = stripAnsi(data.lines[i] ?? "");
-    if (t.startsWith("+") && !t.startsWith("+++")) return "add";
-    if (t.startsWith("-") && !t.startsWith("---")) return "del";
-    if (t.startsWith("@@")) return "hunk";
+    if (t.startsWith("+") && !t.startsWith("+++")) return "d-add";
+    if (t.startsWith("-") && !t.startsWith("---")) return "d-del";
+    if (t.startsWith("@@")) return "d-hunk";
     return "";
   }
   // a jump in the numbers (grep hits) gets a thin dashed divider
@@ -107,7 +107,7 @@
     <span class="kic"><Icon name={kind.icon} size={14} /></span>
     <span class="kind">{kind.label}</span>
     <span class="title">{data.title}</span>
-    <span class="src"><Chip mono title={source}>{source}</Chip></span>
+    <span class="x-src"><Chip mono title={source}>{source}</Chip></span>
     <span class="tools">
       {#if isFile && onopen}
         <IconButton icon="open" label="Открыть файл" onclick={() => onopen?.(data.source)} />
@@ -132,7 +132,7 @@
         </div>
       {/if}
       <div class="clip" class:peeked={hidden > 0 && !more}>
-        <div bind:this={scroller} class="scroll" class:capped={more}>
+        <div bind:this={scroller} class="x-scroll" class:capped={more}>
           <div class="code" role="presentation">
             {#each head as line, i (i)}{@render row(line, i)}{/each}
             {#if hidden > 0}
@@ -188,8 +188,8 @@
   .kic { display: inline-flex; color: var(--mutc); }
   .kind { flex: none; font: 500 var(--fs-2xs) / 1 var(--font-sans); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--mutc); }
   .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--fs-sm) / 1 var(--font-sans); }
-  .src { display: inline-flex; min-width: 0; flex: 0 1 auto; max-width: 45%; }
-  .dark .src :global(.chip) { --c: var(--term-dim); --w: transparent; }
+  .x-src { display: inline-flex; min-width: 0; flex: 0 1 auto; max-width: 45%; }
+  .dark .x-src :global(.chip) { --c: var(--term-dim); --w: transparent; }
   .tools { display: inline-flex; align-items: center; margin-left: auto; flex: none; }
   .dark .tools :global(button) { color: var(--term-dim); }
   .dark .tools :global(button:hover) { color: var(--term-fg); background: color-mix(in oklab, var(--term-fg) 10%, transparent); }
@@ -213,8 +213,8 @@
 
   /* peek: 12 lines always, the rest unfolds through grid rows; after the unfold the body scrolls inside 480px */
   .clip { position: relative; }
-  .scroll { overflow: hidden; }
-  .scroll.capped { max-height: 480px; overflow: auto; }
+  .x-scroll { overflow: hidden; }
+  .x-scroll.capped { max-height: 480px; overflow: auto; }
   .rest { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--dur-base) var(--ease-in); }
   .rest.open { grid-template-rows: 1fr; transition: grid-template-rows var(--dur-slow) var(--ease-out); }
   .rest-in { min-height: 0; overflow: hidden; }
@@ -233,11 +233,11 @@
   .tx { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .empty { color: var(--mutc); }
   .gap { border-top: 1px dashed var(--border); }
-  .add { background: var(--diff-add-bg); }
-  .add .tx { color: var(--diff-add); }
-  .del { background: var(--diff-del-bg); }
-  .del .tx { color: var(--diff-del); }
-  .hunk .tx { color: var(--info); }
+  .d-add { background: var(--diff-add-bg); }
+  .d-add .tx { color: var(--diff-add); }
+  .d-del { background: var(--diff-del-bg); }
+  .d-del .tx { color: var(--diff-del); }
+  .d-hunk .tx { color: var(--info); }
   .mask {
     position: absolute;
     left: 0;

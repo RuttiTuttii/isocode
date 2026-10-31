@@ -20,7 +20,7 @@
 </script>
 
 <Sheet {open} title="Сжатие контекста" width={560} onclose={() => onchoose(null)}>
-  <p class="lead">
+  <p class="x-lead">
     Беседа стала длинной, старые сообщения превратятся в краткое резюме. Выбери модель, которая его напишет. Для этого
     хватает недорогой.
   </p>
@@ -30,10 +30,10 @@
         <input type="radio" name="compact-model" value={o.value} bind:group={pick} data-autofocus={i === 0 || undefined} />
         <span class="txt">
           {#if o.value === ""}
-            <span class="main">Как в чате <span class="def">по умолчанию</span></span>
+            <span class="x-main">Как в чате <span class="def">по умолчанию</span></span>
             <span class="sub">{o.sub}</span>
           {:else}
-            <span class="main mono">{o.main}</span>
+            <span class="x-main x-mono">{o.main}</span>
           {/if}
         </span>
         <span class="check" aria-hidden="true">
@@ -50,7 +50,7 @@
 </Sheet>
 
 <style>
-  .lead { margin: 0; color: var(--text-muted); font-size: var(--fs-sm); line-height: var(--lh-body); }
+  .x-lead { margin: 0; color: var(--text-muted); font-size: var(--fs-sm); line-height: var(--lh-body); }
   .opts {
     display: flex;
     flex-direction: column;
@@ -80,8 +80,8 @@
   .opt:has(input:focus-visible) { box-shadow: var(--ring); }
   .opt input { position: absolute; opacity: 0; pointer-events: none; }
   .txt { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-  .main { font: 600 var(--fs-sm) / 1.3 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mono { font: 500 var(--fs-sm) / 1.3 var(--font-mono); }
+  .x-main { font: 600 var(--fs-sm) / 1.3 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .x-mono { font: 500 var(--fs-sm) / 1.3 var(--font-mono); }
   .def { margin-left: 6px; color: var(--accent-text); font: 500 var(--fs-2xs) / 1 var(--font-sans); letter-spacing: var(--tracking-label); text-transform: uppercase; }
   .sub { color: var(--text-muted); font: 400 var(--fs-xs) / 1.3 var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .check { width: 16px; height: 16px; color: var(--accent-strong); flex: none; }

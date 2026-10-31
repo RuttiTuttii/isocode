@@ -190,7 +190,7 @@
     error={saveError}
     onkeydown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitAdd(); } }}
   />
-  <p class="hint">Секреты, ключи и содержимое файлов сюда не пиши.</p>
+  <p class="x-hint">Секреты, ключи и содержимое файлов сюда не пиши.</p>
   {#snippet actions()}
     <Button variant="ghost" onclick={() => (adding = false)}>Отмена</Button>
     <Button variant="primary" loading={saving} disabled={!addText.trim() || addText.length > MAX} onclick={submitAdd}>Сохранить</Button>
@@ -222,5 +222,5 @@
   .list > :first-child :global(.mrow) { border-top: 0; }
   .sk { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4) var(--space-5); }
   .sk + .sk { border-top: 1px solid var(--border); }
-  .hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); }
+  .x-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); }
 </style>

@@ -8,7 +8,7 @@
 </script>
 
 <svg
-  class="spin m-spin"
+  class="x-spin m-spin"
   width={size}
   height={size}
   viewBox="0 0 16 16"
@@ -21,7 +21,7 @@
 </svg>
 
 <style>
-  .spin {
+  .x-spin {
     flex: none;
     display: block;
     fill: none;

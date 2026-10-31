@@ -108,22 +108,22 @@
         <div>
           <article class="card srv" class:off={!s.enabled}>
             <header class="top">
-              <span class="dot {s.state}" class:m-live={s.state === "ok"} title={STATE[s.state]}></span>
+              <span class="dot ms-{s.state}" class:m-live={s.state === "ok"} title={STATE[s.state]}></span>
               <div class="id">
                 <h3 class="name">{s.name}</h3>
                 <p class="cmd" title={s.command}>{s.command}</p>
               </div>
-              <span class="st {s.state}">{STATE[s.state]}</span>
+              <span class="st ms-{s.state}">{STATE[s.state]}</span>
             </header>
             <div class="nums">
               <span>{s.tools === null ? "инструменты появятся после первого запуска" : `${fmtInt(s.tools)} ${plural(s.tools, "инструмент", "инструмента", "инструментов")}`}</span>
               {#if s.schema_tokens !== null}
                 <span class="ctx">в контексте 0 · отложено {fmtK(s.schema_tokens)}</span>
-                <span class="mini" title="Сколько стоили бы все схемы сервера в контексте"><span class="fill" style:transform="scaleX({s.schema_tokens / maxSchema})"></span></span>
+                <span class="mini" title="Сколько стоили бы все схемы сервера в контексте"><span class="x-fill" style:transform="scaleX({s.schema_tokens / maxSchema})"></span></span>
               {/if}
             </div>
             {#if s.state === "down" && s.error}
-              <div class="err">
+              <div class="x-err">
                 <pre>{s.error}</pre>
                 <CopyButton text={s.error} />
               </div>
@@ -159,11 +159,11 @@
   <Field label="Аргументы" mono placeholder="-y rea-agents@6.5.0 mcp" hint="Одной строкой, пробелы разделяют, кавычки группируют" bind:value={argLine} />
   <div class="env">
     <div class="envhead">
-      <span class="lbl">Переменные окружения</span>
+      <span class="x-lbl">Переменные окружения</span>
       <Button size="sm" variant="ghost" icon="plus" onclick={() => (env = [...env, { key: "", value: "", id: ++envId }])}>Добавить</Button>
     </div>
     {#each env as e, i (e.id)}
-      <div class="kv k-fold" in:fold out:fold>
+      <div class="x-kv k-fold" in:fold out:fold>
         <div class="kvin">
           <input class="k" placeholder="KEY" aria-label="Имя переменной {i + 1}" bind:value={e.key} />
           <input class="v" placeholder={"${KEY}"} aria-label="Значение переменной {i + 1}" bind:value={e.value} />
@@ -171,10 +171,10 @@
         </div>
       </div>
     {/each}
-    <p class="hint">Пиши <code>{"${VAR}"}</code>: значение подставится из оболочки, секрет останется там, а не в файле.</p>
+    <p class="x-hint">Пиши <code>{"${VAR}"}</code>: значение подставится из оболочки, секрет останется там, а не в файле.</p>
   </div>
-  <div class="preview" aria-live="polite">
-    <span class="lbl">будет запущено:</span>
+  <div class="x-preview" aria-live="polite">
+    <span class="x-lbl">будет запущено:</span>
     <code>{preview}</code>
   </div>
   {#if saveError}<Notice tone="danger">{saveError}</Notice>{/if}
@@ -191,30 +191,30 @@
   .srv.off .top, .srv.off .nums { opacity: 0.6; }
   .top { display: flex; align-items: flex-start; gap: var(--space-3); }
   .dot { flex: none; width: 9px; height: 9px; margin-top: 6px; border-radius: 50%; color: var(--success); background: var(--success); }
-  .dot.down { color: var(--danger); background: var(--danger); }
-  .dot.idle { color: var(--text-faint); background: var(--text-faint); }
-  .dot.off { background: transparent; border: 1.5px dashed var(--text-faint); }
+  .dot.ms-down { color: var(--danger); background: var(--danger); }
+  .dot.ms-idle { color: var(--text-faint); background: var(--text-faint); }
+  .dot.ms-off { background: transparent; border: 1.5px dashed var(--text-faint); }
   /* the ok pulse stays soft: m-live at a third of its strength */
   .dot.m-live::before, .dot.m-live::after { opacity: 0.35; }
   .id { flex: 1; min-width: 0; }
   .name { margin: 0; font: 600 14px / 1.4 var(--font-sans); }
   .cmd { margin: 2px 0 0; color: var(--text-muted); font: 400 var(--fs-xs) / 1.4 var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .st { flex: none; font-size: var(--fs-xs); color: var(--text-muted); }
-  .st.ok { color: var(--success); }
-  .st.down { color: var(--danger); }
+  .st.ms-ok { color: var(--success); }
+  .st.ms-down { color: var(--danger); }
   .nums { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; padding-left: 21px; color: var(--text-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
   .ctx { color: var(--text-muted); }
   .mini { width: 120px; height: 3px; border-radius: 2px; background: var(--surface-sunken); overflow: hidden; transform-origin: left center; animation: m-draw var(--dur-slower) var(--ease-out) both; }
-  .fill { display: block; height: 100%; background: var(--mark-warn); transform-origin: left center; transition: transform var(--dur-slow) var(--ease-out); }
-  .err { display: flex; align-items: flex-start; gap: var(--space-2); margin-left: 21px; padding: var(--space-2) var(--space-1) var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--danger-soft); }
-  .err pre { flex: 1; min-width: 0; margin: 0; max-height: 160px; overflow: auto; color: var(--danger); font: 400 var(--fs-xs) / 1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .x-fill { display: block; height: 100%; background: var(--mark-warn); transform-origin: left center; transition: transform var(--dur-slow) var(--ease-out); }
+  .x-err { display: flex; align-items: flex-start; gap: var(--space-2); margin-left: 21px; padding: var(--space-2) var(--space-1) var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--danger-soft); }
+  .x-err pre { flex: 1; min-width: 0; margin: 0; max-height: 160px; overflow: auto; color: var(--danger); font: 400 var(--fs-xs) / 1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
   .acts { display: flex; align-items: center; gap: var(--space-3); padding-left: 21px; }
   .sw { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-muted); font-size: var(--fs-xs); }
   .sp { flex: 1; }
   .two { display: grid; grid-template-columns: 1fr 140px; gap: var(--space-3); }
   .env { display: flex; flex-direction: column; gap: 6px; }
   .envhead { display: flex; align-items: center; justify-content: space-between; }
-  .lbl { font: 500 var(--fs-xs) / 1.3 var(--font-sans); }
+  .x-lbl { font: 500 var(--fs-xs) / 1.3 var(--font-sans); }
   .kvin { display: grid; grid-template-columns: 180px 1fr 28px; gap: 6px; align-items: center; padding: 1px; }
   .kvin input {
     height: 30px;
@@ -228,9 +228,9 @@
     outline: none;
   }
   .kvin input:focus { border-color: var(--focus); box-shadow: var(--ring); }
-  .hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: var(--lh-body); }
+  .x-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: var(--lh-body); }
   code { font-family: var(--font-mono); font-size: 0.95em; }
-  .preview { display: flex; gap: var(--space-2); align-items: baseline; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-sunken); min-width: 0; }
-  .preview .lbl { flex: none; color: var(--text-muted); font-weight: 400; }
-  .preview code { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-xs); }
+  .x-preview { display: flex; gap: var(--space-2); align-items: baseline; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-sunken); min-width: 0; }
+  .x-preview .x-lbl { flex: none; color: var(--text-muted); font-weight: 400; }
+  .x-preview code { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-xs); }
 </style>

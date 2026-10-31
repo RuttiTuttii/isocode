@@ -73,9 +73,9 @@
           <div class="bar">
             <span class="fake">isocode · <b>isocode-auto</b> <Icon name="chevron-down" size={12} /></span>
             <ModeSwitch {mode} onchange={(m) => { log("onchange", m); mode = m; }} />
-            <span class="fake muted">рассуждение · средний</span>
+            <span class="fake x-muted">рассуждение · средний</span>
             <span class="sp"></span>
-            <span class="ring" aria-hidden="true"></span><span class="fake muted">13%</span>
+            <span class="ring" aria-hidden="true"></span><span class="fake x-muted">13%</span>
             <span class="send" aria-hidden="true"><Icon name="send" size={14} /></span>
           </div>
         </div>
@@ -128,7 +128,7 @@
   .bar { display: flex; align-items: center; gap: var(--space-3); }
   .fake { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-pill); font-size: var(--fs-xs); color: var(--text-muted); }
   .fake b { color: var(--text); font-weight: 500; }
-  .muted { border: 0; padding: 0; }
+  .x-muted { border: 0; padding: 0; }
   .sp { flex: 1; }
   .ring { width: 18px; height: 18px; border: 2px solid var(--border); border-top-color: var(--mark-accent); border-radius: 50%; }
   .send { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--mark-accent); color: var(--text-inverse); }

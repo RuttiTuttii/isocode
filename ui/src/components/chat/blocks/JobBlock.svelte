@@ -49,7 +49,7 @@
     <span class="id">{data.job}</span>
     <span class="dot">·</span>
     <span class="cmd" title={data.cmd}>{data.cmd}</span>
-    <span class="st {status.tone}" role="status">
+    <span class="st tn-{status.tone}" role="status">
       {#if status.tone === "live"}<span class="live m-live" aria-hidden="true"></span>{/if}
       {status.text}
     </span>
@@ -97,11 +97,11 @@
   .id { color: var(--term-prompt); font-weight: 600; }
   .cmd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--term-fg); }
   .st { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-sans); }
-  .st.live { color: var(--term-ok); }
-  .st.ok { color: var(--term-ok); }
-  .st.err { color: var(--term-err); }
-  .st.warn { color: var(--term-warn); }
-  .live { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .st.tn-live { color: var(--term-ok); }
+  .st.tn-ok { color: var(--term-ok); }
+  .st.tn-err { color: var(--term-err); }
+  .st.tn-warn { color: var(--term-warn); }
+  .tn-live { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .sec { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
   .kill :global(button) { color: var(--term-dim); }
   .kill :global(button:hover) { color: var(--term-err); background: color-mix(in oklab, var(--term-err) 14%, transparent); }

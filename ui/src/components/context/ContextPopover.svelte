@@ -62,10 +62,10 @@
       <span class="of"><Odometer value={report.used_estimate} from={0} format={fmtK} /> из {fmtK(report.window)}</span>
     </header>
 
-    <div class="bar" class:busy={compacting} role="img" aria-label="Занято {Math.round(pct)}% окна">
+    <div class="bar" class:x-busy={compacting} role="img" aria-label="Занято {Math.round(pct)}% окна">
       {#each segs as s, i (s.name)}
         <span
-          class="seg"
+          class="x-seg"
           class:dim={hot !== null && hot !== i}
           style:flex-basis="{s.w}%"
           style:background={s.color}
@@ -104,8 +104,8 @@
     {#if report.usage.chat || report.usage.compaction}
       <div class="paid">
         <p class="cap">Оплачено</p>
-        {#if report.usage.chat}<p class="row"><span>Чат</span><span class="num">{usageLine(report.usage.chat)}</span></p>{/if}
-        {#if report.usage.compaction}<p class="row"><span>Сжатие</span><span class="num">{usageLine(report.usage.compaction)}</span></p>{/if}
+        {#if report.usage.chat}<p class="row"><span>Чат</span><span class="x-num">{usageLine(report.usage.chat)}</span></p>{/if}
+        {#if report.usage.compaction}<p class="row"><span>Сжатие</span><span class="x-num">{usageLine(report.usage.compaction)}</span></p>{/if}
       </div>
     {/if}
 
@@ -138,7 +138,7 @@
     background: var(--surface-sunken);
     overflow: hidden;
   }
-  .seg {
+  .x-seg {
     flex-shrink: 0;
     min-width: 2px;
     transform-origin: left center;
@@ -146,7 +146,7 @@
     animation-delay: calc(var(--i) * var(--stagger));
     transition: opacity var(--dur-fast) var(--ease-standard);
   }
-  .seg.dim { opacity: 0.3; }
+  .x-seg.dim { opacity: 0.3; }
   .spacer { flex: 1; }
   .reserve {
     flex-shrink: 0;
@@ -154,7 +154,7 @@
     animation: m-fade var(--dur-slow) var(--ease-standard) both;
     animation-delay: calc(6 * var(--stagger));
   }
-  .busy .seg { opacity: 0.55; }
+  .x-busy .x-seg { opacity: 0.55; }
   .shim { position: absolute; inset: 0; opacity: 0.6; mix-blend-mode: overlay; }
   .legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
   .legend li {
@@ -180,7 +180,7 @@
   .paid { padding-top: var(--space-3); border-top: 1px solid var(--border); }
   .cap { margin: 0 0 var(--space-1); font: 500 var(--fs-2xs) / 1 var(--font-sans); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-muted); }
   .row { display: flex; justify-content: space-between; gap: var(--space-3); margin: 0; font-size: var(--fs-xs); line-height: 1.8; }
-  .num { color: var(--text-muted); font-variant-numeric: tabular-nums; text-align: right; }
+  .x-num { color: var(--text-muted); font-variant-numeric: tabular-nums; text-align: right; }
   .foot { padding-top: var(--space-3); border-top: 1px solid var(--border); }
   .ask { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) 2px 2px; }
   .acts { display: flex; justify-content: flex-end; gap: var(--space-2); }

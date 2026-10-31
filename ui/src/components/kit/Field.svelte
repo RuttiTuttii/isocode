@@ -68,7 +68,7 @@
       {/if}
     </div>
   {/if}
-  <div bind:this={box} class="box {kind}" class:mono class:bad={!!error}>
+  <div bind:this={box} class="box {kind}" class:x-mono={mono} class:bad={!!error}>
     {#if kind === "textarea"}
       <textarea
         bind:this={el}
@@ -116,10 +116,10 @@
       />
     {/if}
   </div>
-  {#if hint}<p class="hint" id="{id}-h">{hint}</p>{/if}
+  {#if hint}<p class="x-hint" id="{id}-h">{hint}</p>{/if}
   {#if error}
     <div class="k-fold" transition:fold>
-      <p class="err" id="{id}-e" role="alert">{error}</p>
+      <p class="x-err" id="{id}-e" role="alert">{error}</p>
     </div>
   {/if}
 </div>
@@ -155,10 +155,10 @@
   select { height: 32px; padding: 0 32px 0 var(--space-3); appearance: none; -webkit-appearance: none; cursor: pointer; }
   select option { background: var(--surface-raised); color: var(--text); }
   .caret { position: absolute; right: 10px; top: 50%; translate: 0 -50%; color: var(--text-muted); pointer-events: none; }
-  .mono input, .mono textarea, .mono select { font-family: var(--font-mono); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+  .x-mono input, .x-mono textarea, .x-mono select { font-family: var(--font-mono); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
   ::placeholder { color: var(--text-muted); opacity: 0.8; }
-  .hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: var(--lh-body); }
-  .err { margin: 0; min-height: 0; color: var(--danger); font-size: var(--fs-xs); line-height: var(--lh-body); }
+  .x-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: var(--lh-body); }
+  .x-err { margin: 0; min-height: 0; color: var(--danger); font-size: var(--fs-xs); line-height: var(--lh-body); }
   .box:has(:disabled) { opacity: 0.55; }
 
 </style>

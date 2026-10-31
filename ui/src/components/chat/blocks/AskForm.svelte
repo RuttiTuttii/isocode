@@ -89,7 +89,7 @@
       <span class="label">Вопрос{data.questions.length > 1 ? ` ${step + 1} из ${data.questions.length}` : ""}</span>
       {#if data.questions.length > 1}
         <span class="dashes" aria-hidden="true">
-          {#each data.questions as _, i (i)}<span class="dash" class:on={i === step} class:past={i < step}></span>{/each}
+          {#each data.questions as _, i (i)}<span class="dash" class:x-on={i === step} class:past={i < step}></span>{/each}
         </span>
       {/if}
     </header>
@@ -168,7 +168,7 @@
   .dashes { display: inline-flex; gap: 4px; }
   .dash { width: 18px; height: 3px; border-radius: 2px; background: var(--border-strong); transform-origin: left; transition: background-color var(--dur-base) var(--ease-standard), transform var(--dur-slow) var(--ease-spring); }
   .dash.past { background: color-mix(in oklab, var(--mark-accent) 55%, var(--border-strong)); }
-  .dash.on { background: var(--mark-accent); transform: scaleX(1.15); }
+  .dash.x-on { background: var(--mark-accent); transform: scaleX(1.15); }
   .stage { display: grid; }
   .pane { grid-area: 1 / 1; min-width: 0; }
   .q {

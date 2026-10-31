@@ -47,7 +47,7 @@
   {#snippet row(it: MentionItem)}
     {@const [a, m, b] = splitMatch(shown(it.path), query)}
     <span class="ic"><Icon name={it.kind === "dir" ? "folder" : "file"} size={14} /></span>
-    <span class="path" title={it.path}>{a}{#if m}<mark>{m}</mark>{/if}{b}</span>
+    <span class="x-path" title={it.path}>{a}{#if m}<mark>{m}</mark>{/if}{b}</span>
     {#if it.kind === "dir"}
       <span class="chev"><Icon name="chevron-right" size={12} /></span>
     {:else if it.bytes !== undefined}
@@ -58,7 +58,7 @@
 
 <style>
   .ic { display: inline-flex; color: var(--text-muted); }
-  .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--fs-sm) / 1 var(--font-mono); }
+  .x-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--fs-sm) / 1 var(--font-mono); }
   mark { background: transparent; color: var(--accent-text); font-weight: 700; }
   .chev { display: inline-flex; color: var(--text-muted); }
   .size { flex: none; color: var(--text-muted); font: 400 var(--fs-2xs) / 1 var(--font-mono); font-variant-numeric: tabular-nums; }

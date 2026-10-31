@@ -20,7 +20,7 @@
     bind:this={el}
     type="button"
     class="ib m-press {tone}"
-    class:on={pressed}
+    class:x-on={pressed}
     aria-label={label}
     aria-pressed={pressed}
     {disabled}
@@ -45,7 +45,7 @@
     color: var(--text-muted);
     cursor: pointer;
   }
-  .ib:hover:not(:disabled), .ib.on { background: color-mix(in oklab, var(--text) 6%, transparent); color: var(--text); }
+  .ib:hover:not(:disabled), .ib.x-on { background: color-mix(in oklab, var(--text) 6%, transparent); color: var(--text); }
   .danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
   .ib:focus-visible { box-shadow: var(--ring); border-radius: var(--radius-sm); }
   .ib:disabled { opacity: 0.4; cursor: default; }

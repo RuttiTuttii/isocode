@@ -85,8 +85,8 @@
   }
 </script>
 
-<div bind:this={root} class="seg {size}" class:full class:warn class:off={disabled} role="radiogroup" aria-label={label}>
-  <span bind:this={pill} class="pill" aria-hidden="true"></span>
+<div bind:this={root} class="x-seg z-{size}" class:x-full={full} class:x-warn={warn} class:off={disabled} role="radiogroup" aria-label={label}>
+  <span bind:this={pill} class="x-pill" aria-hidden="true"></span>
   {#each options as o, i (o.value)}
     <button
       bind:this={buttons[i]}
@@ -107,7 +107,7 @@
 </div>
 
 <style>
-  .seg {
+  .x-seg {
     position: relative;
     display: inline-flex;
     align-items: stretch;
@@ -118,11 +118,11 @@
     isolation: isolate;
     max-width: 100%;
   }
-  .full { display: flex; }
-  .full .opt { flex: 1 1 0; }
-  .md { height: 32px; }
-  .sm { height: 26px; }
-  .pill {
+  .x-full { display: flex; }
+  .x-full .opt { flex: 1 1 0; }
+  .z-md { height: 32px; }
+  .z-sm { height: 26px; }
+  .x-pill {
     position: absolute;
     top: 2px;
     bottom: 2px;
@@ -135,7 +135,7 @@
     opacity: 0;
     transition: background-color var(--dur-base) var(--ease-standard), opacity var(--dur-fast) var(--ease-standard);
   }
-  .warn .pill { background: var(--warning-soft); }
+  .x-warn .x-pill { background: var(--warning-soft); }
   .opt {
     display: inline-flex;
     align-items: center;
@@ -152,10 +152,10 @@
     cursor: pointer;
     transition: color var(--dur-slow) var(--ease-out);
   }
-  .sm .opt { padding: 0 var(--space-2); font-size: var(--fs-xs); }
+  .z-sm .opt { padding: 0 var(--space-2); font-size: var(--fs-xs); }
   .opt:hover:not(:disabled) { color: var(--text); }
   .opt[aria-checked="true"] { color: var(--text); }
-  .warn .opt[aria-checked="true"] { color: var(--warning); }
+  .x-warn .opt[aria-checked="true"] { color: var(--warning); }
   .txt { overflow: hidden; text-overflow: ellipsis; }
   .count {
     color: var(--text-muted);

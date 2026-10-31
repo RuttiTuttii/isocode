@@ -56,7 +56,7 @@
     {@const [a, m, b] = splitMatch(`/${typed(it)}`, query)}
     <span class="ic"><Icon name={ICON[it.kind]} size={14} /></span>
     <span class="name">{a}{#if m}<mark>{m}</mark>{/if}{b}</span>
-    <span class="desc">{it.description}</span>
+    <span class="x-desc">{it.description}</span>
     {#if it.kind === "skill" && it.tokens !== undefined}<span class="tok">{fmtTok(it.tokens)}</span>{/if}
   {/snippet}
 </Palette>
@@ -65,6 +65,6 @@
   .ic { display: inline-flex; color: var(--text-muted); }
   .name { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 var(--fs-sm) / 1 var(--font-mono); }
   mark { background: transparent; color: var(--accent-text); font-weight: 700; }
-  .desc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-xs); }
+  .x-desc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-xs); }
   .tok { flex: none; color: var(--text-muted); font: 400 var(--fs-2xs) / 1 var(--font-mono); font-variant-numeric: tabular-nums; }
 </style>

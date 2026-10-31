@@ -37,11 +37,11 @@
 />
 
 <Sheet open={asking} title="Выполнять локально?" width={460} onclose={() => (asking = false)}>
-  <div class="warn">
+  <div class="x-warn">
     <span class="ic"><Icon name="warn" size={20} /></span>
     <p>Команды будут выполняться на этом компьютере без изоляции. Агент получит доступ к твоим файлам, сети и ключам в окружении.</p>
   </div>
-  <p class="hint">Вернуть изоляцию можно тем же переключателем.</p>
+  <p class="x-hint">Вернуть изоляцию можно тем же переключателем.</p>
   {#snippet actions()}
     <Button variant="ghost" onclick={() => (asking = false)} data-autofocus>Оставить изоляцию</Button>
     <Button variant="primary" icon="terminal" onclick={() => { asking = false; onchange("direct"); }}>Выполнять локально</Button>
@@ -49,7 +49,7 @@
 </Sheet>
 
 <style>
-  .warn {
+  .x-warn {
     display: flex;
     gap: var(--space-3);
     padding: var(--space-3) var(--space-4);
@@ -59,7 +59,7 @@
     font-size: var(--fs-sm);
     line-height: var(--lh-body);
   }
-  .warn p { margin: 0; }
+  .x-warn p { margin: 0; }
   .ic { display: inline-flex; color: var(--warning); padding-top: 1px; }
-  .hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); }
+  .x-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); }
 </style>

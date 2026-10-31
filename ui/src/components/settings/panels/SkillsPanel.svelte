@@ -77,12 +77,12 @@
 
   <Card>
     <div class="cost">
-      <p class="big">В каждом запросе: <span class="mono">~<Odometer value={perRequest} from={0} /> ток.</span></p>
+      <p class="big">В каждом запросе: <span class="x-mono">~<Odometer value={perRequest} from={0} /> ток.</span></p>
       <p class="sub">{active.length} {plural(active.length, "скилл включён", "скилла включены", "скиллов включены")}, по строке описания на каждый</p>
     </div>
     <div class="bar" role="img" aria-label="Цена описаний по скиллам">
       {#each segs as s, i (s.key)}
-        <span class="seg" style:flex-grow={s.tokens} style:background={s.color} style:--i={Math.min(i, 7)} title="{s.label}: {fmtTok(s.tokens)}"></span>
+        <span class="x-seg" style:flex-grow={s.tokens} style:background={s.color} style:--i={Math.min(i, 7)} title="{s.label}: {fmtTok(s.tokens)}"></span>
       {/each}
       {#if segs.length === 0}<span class="none"></span>{/if}
     </div>
@@ -100,18 +100,18 @@
         {#each skills as s, i (s.path)}
           {@const st = STATUS[s.status]}
           <li class="row m-rise" class:off={s.status !== "on"} style:--i={Math.min(i, 7)}>
-            <div class="main">
-              <div class="line">
+            <div class="x-main">
+              <div class="x-line">
                 <button type="button" class="name" onclick={() => open(s.name)}>{s.name}</button>
                 <Chip>{s.source === "user" ? "пользовательский" : "проектный"}</Chip>
                 {#if !s.auto}<Chip tone="warn" dashed>только вручную</Chip>{/if}
               </div>
-              <p class="desc">{s.description}</p>
-              {#if s.status === "invalid" && s.error}<p class="err">{s.error}</p>{/if}
+              <p class="x-desc">{s.description}</p>
+              {#if s.status === "invalid" && s.error}<p class="x-err">{s.error}</p>{/if}
             </div>
             <div class="price" title="Строка описания в каждом запросе и полный текст при загрузке">
               <span class="pl">постоянно <b>~{fmtInt(s.listing_tokens)}</b> / при загрузке <b>~{fmtInt(s.body_tokens)}</b> ток.</span>
-              <span class="mini"><span class="fill" style:transform="scaleX({s.body_tokens / maxBody})"></span></span>
+              <span class="mini"><span class="x-fill" style:transform="scaleX({s.body_tokens / maxBody})"></span></span>
             </div>
             <div class="state">
               <Chip tone={st.tone} icon={s.status === "on" ? "check" : s.status === "invalid" ? "alert" : undefined}>{st.text}</Chip>
@@ -141,10 +141,10 @@
   .result.bad { color: var(--danger); }
   .cost { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3); }
   .big { margin: 0; font: 600 var(--fs-sm) / 1.4 var(--font-sans); }
-  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .x-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
   .sub { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); }
   .bar { display: flex; gap: 2px; height: 8px; border-radius: var(--radius-pill); background: var(--surface-sunken); overflow: hidden; }
-  .seg { flex-basis: 0; min-width: 2px; transform-origin: left center; animation: m-draw var(--dur-slower) var(--ease-out) both; animation-delay: calc(var(--i) * var(--stagger)); }
+  .x-seg { flex-basis: 0; min-width: 2px; transform-origin: left center; animation: m-draw var(--dur-slower) var(--ease-out) both; animation-delay: calc(var(--i) * var(--stagger)); }
   .none { flex: 1; }
   .list { list-style: none; margin: 0; padding: 0; }
   .row {
@@ -157,8 +157,8 @@
   }
   .row + .row { border-top: 1px solid var(--border); }
   .row:hover { background: color-mix(in oklab, var(--text) 4%, transparent); }
-  .main { min-width: 0; }
-  .line { display: flex; align-items: center; gap: var(--space-2); min-width: 0; flex-wrap: wrap; }
+  .x-main { min-width: 0; }
+  .x-line { display: flex; align-items: center; gap: var(--space-2); min-width: 0; flex-wrap: wrap; }
   .name {
     padding: 0;
     border: 0;
@@ -173,8 +173,8 @@
   }
   .name:hover { color: var(--accent-text); }
   .name:focus-visible { box-shadow: var(--ring); }
-  .off .name, .off .desc { color: var(--text-muted); }
-  .desc {
+  .off .name, .off .x-desc { color: var(--text-muted); }
+  .x-desc {
     margin: 4px 0 0;
     color: var(--text-muted);
     font-size: var(--fs-xs);
@@ -185,12 +185,12 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
-  .err { margin: 4px 0 0; color: var(--danger); font: 400 var(--fs-xs) / var(--lh-body) var(--font-mono); overflow-wrap: anywhere; }
+  .x-err { margin: 4px 0 0; color: var(--danger); font: 400 var(--fs-xs) / var(--lh-body) var(--font-mono); overflow-wrap: anywhere; }
   .price { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
   .pl { color: var(--text-muted); font-size: var(--fs-2xs); line-height: 1.4; font-variant-numeric: tabular-nums; }
   .pl b { color: var(--text); font-weight: 500; }
   .mini { height: 3px; border-radius: 2px; background: var(--surface-sunken); overflow: hidden; }
-  .fill { display: block; height: 100%; background: var(--mark-info); transform-origin: left center; transition: transform var(--dur-slow) var(--ease-out); }
+  .x-fill { display: block; height: 100%; background: var(--mark-info); transform-origin: left center; transition: transform var(--dur-slow) var(--ease-out); }
   .state { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); min-width: 170px; }
   .sk { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4) var(--space-5); }
   .sk + .sk { border-top: 1px solid var(--border); }

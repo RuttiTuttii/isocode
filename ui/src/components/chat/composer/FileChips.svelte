@@ -23,7 +23,7 @@
         out:leave={{ scale: 0.9 }}
       >
         <Icon name={p.endsWith("/") ? "folder" : "file"} size={12} />
-        <span class="path">{midTrim(p, 38)}</span>
+        <span class="x-path">{midTrim(p, 38)}</span>
         {#if onremove}
           <button type="button" class="x" aria-label="Убрать {p}" onclick={() => onremove?.(p)}>
             <Icon name="x" size={12} />
@@ -49,7 +49,7 @@
     color: var(--text-muted);
     font: 400 var(--fs-xs) / 1 var(--font-mono);
   }
-  .path { min-width: 0; overflow: hidden; white-space: nowrap; color: var(--text); }
+  .x-path { min-width: 0; overflow: hidden; white-space: nowrap; color: var(--text); }
   .x {
     display: grid;
     place-items: center;
