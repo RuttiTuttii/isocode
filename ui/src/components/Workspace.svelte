@@ -21,8 +21,10 @@
   import CommandPalette from "./search/CommandPalette.svelte";
   import SearchIcon from "./search/Icon.svelte";
   import TaskFilters from "./search/TaskFilters.svelte";
+  import SortMenu from "./search/SortMenu.svelte";
+  import type { TaskSort } from "../lib/uiTypes";
   import TaskList from "./search/TaskList.svelte";
-  import { activeCount, emptyFilters, filterTasks, parseFilters, parseRecent, pushRecent, type Corpus, type Filters, type ItemRef, type SearchItem, type TaskEntry, type TaskStatus } from "../lib/search";
+  import { activeCount, emptyFilters, filterTasks, sortTasks, parseFilters, parseRecent, pushRecent, type Corpus, type Filters, type ItemRef, type SearchItem, type TaskEntry, type TaskStatus } from "../lib/search";
   import { corpusFromTurns, findBlock } from "../lib/searchCorpus";
   import { localSource, withDebug } from "../lib/searchSource";
   import UpdateBar from "./UpdateBar.svelte";
@@ -30,6 +32,7 @@
   import ProjectSwitcher from "./projects/ProjectSwitcher.svelte";
   import ProjectsLayer from "./projects/ProjectsLayer.svelte";
   import { projects, projectUi } from "../lib/projectStore.svelte";
+  import { account } from "../lib/account.svelte";
   import { startChatCore, type ChatCore } from "../lib/chatCore";
   import { createChatReducer, type ChatReducer, type CompactChoiceRequest } from "../lib/chatReducer";
   import { chatPrefs } from "../lib/chatPrefs.svelte";
@@ -559,7 +562,8 @@
     return [...own, ...(stub?.tasks ?? []).filter((t) => !own.some((o) => o.id === t.id))];
   });
   const filtersOn = $derived(activeCount(filters) > 0);
-  const visibleTasks = $derived(filtersOn ? filterTasks(taskEntries, filters, Date.now()) : taskEntries);
+  let taskSort = $state<TaskSort>({ key: "period", dir: "desc" });
+  const visibleTasks = $derived(sortTasks(filtersOn ? filterTasks(taskEntries, filters, Date.now()) : taskEntries, taskSort));
   const corpus = $derived.by((): Corpus => {
     const id = tasks[0]?.id ?? "dialog";
     const live = corpusFromTurns(turns, id, Date.now(), firstSeen);
@@ -658,6 +662,7 @@
         <span class="rcopy"><b>Оркестратор</b><small>проект {projectName} · {projectBranch}</small></span>
       </button>
 
+      <div class="sortrow"><SortMenu value={taskSort} onchange={(next) => (taskSort = next)} /></div>
       <TaskFilters bind:filters total={taskEntries.length} found={visibleTasks.length} />
       <TaskList
         tasks={visibleTasks} total={taskEntries.length} {filters} filtered={filtersOn} activeId={activeTaskId || (tasks[0]?.id ?? "")}
@@ -689,6 +694,7 @@
     </div>
 
     <div class="side-foot">
+      {#if account.isAdmin}<a class="gear" href="#/admin">Администрирование</a>{/if}
       <a class="gear" href="#/settings" aria-keyshortcuts="Meta+, Control+,">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>Настройки
         <span class="kbds" aria-hidden="true"><span class="sx-kbd">{mac ? "⌘" : "Ctrl"}</span><span class="sx-kbd">,</span></span>
@@ -819,6 +825,7 @@
 {/if}
 
 <style>
+  .sortrow { display: flex; justify-content: flex-end; padding: 0 var(--space-3) var(--space-1); }
   .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); height: calc(100vh - var(--titlebar-h)); height: calc(100dvh - var(--titlebar-h)); background: var(--bg); }
   .app.with-panel { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w); }
 

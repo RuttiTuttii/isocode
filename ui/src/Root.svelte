@@ -6,6 +6,7 @@
   import CriticalError, { envelopeReport, isReport } from "./components/CriticalError.svelte";
   import DesignSystem from "./components/DesignSystem.svelte";
   import Lab from "./components/lab/Lab.svelte";
+  import AdminScreen from "./components/admin/AdminScreen.svelte";
   import Onboarding from "./components/Onboarding.svelte";
   import Login from "./components/login/Login.svelte";
   import TitleBar, { titleBarVisible } from "./components/TitleBar.svelte";
@@ -95,6 +96,11 @@
   <DesignSystem />
 {:else if import.meta.env.DEV && route === "#/lab"}
   <Lab />
+{:else if route === "#/admin"}
+  <div class="adminpage">
+    <a class="back" href="#/">К работе</a>
+    <AdminScreen />
+  </div>
 {:else if route === "#/login"}
   <Login />
 {:else if route === "#/setup" || (!finished && !(settings.open && !inTauri()))}
@@ -106,6 +112,9 @@
 {/if}
 
 <style>
+  .adminpage { display: flex; flex-direction: column; min-height: calc(100dvh - var(--titlebar-h)); background: var(--bg); }
+  .adminpage .back { align-self: flex-start; margin: var(--space-3) var(--space-4) 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--fs-sm); text-decoration: none; }
+  .adminpage .back:hover { color: var(--text); background: var(--surface-sunken); }
   /* the offline check takes a blink; the mark only shows up if it takes longer than that */
   .boot { display: grid; place-items: center; min-height: calc(100vh - var(--titlebar-h)); min-height: calc(100dvh - var(--titlebar-h)); background: var(--bg); }
   .seal { display: grid; animation: m-fade var(--dur-slow) var(--ease-out) both; animation-delay: var(--dur-slow); }
