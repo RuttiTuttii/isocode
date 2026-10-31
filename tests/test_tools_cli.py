@@ -251,7 +251,9 @@ def test_doctor_reports_mcp_servers_without_failing_on_them(tmp_path: Path, caps
     capsys.readouterr()
     main(["doctor", "--root", str(root), "--json"])
     payload = json.loads(capsys.readouterr().out)
-    assert payload["mcp"] == [{"name": "fake", "enabled": True, "state": "ok", "tools": 6, "error": ""}]
+    row = payload["mcp"][0]
+    assert {k: row[k] for k in ("name", "enabled", "state", "tools", "error")} == {"name": "fake", "enabled": True, "state": "ok", "tools": 6, "error": ""}
+    assert row["schema_tokens"] > 0
     _fake_mcp(tmp_path, "crash_on_init")
     main(["doctor", "--root", str(root), "--json"])
     row = json.loads(capsys.readouterr().out)["mcp"][0]
@@ -264,8 +266,8 @@ def test_mcp_check_needs_no_config_and_goes_red_for_a_down_server(tmp_path: Path
     assert "no mcp servers configured" in capsys.readouterr().out
     _fake_mcp(tmp_path)
     assert main(["mcp", "check", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["servers"] == [
-        {"name": "fake", "enabled": True, "state": "ok", "tools": 6, "error": ""}]
+    (row,) = json.loads(capsys.readouterr().out)["servers"]
+    assert {k: row[k] for k in ("name", "enabled", "state", "tools", "error")} == {"name": "fake", "enabled": True, "state": "ok", "tools": 6, "error": ""}
     _fake_mcp(tmp_path, "crash_on_init")
     assert main(["mcp", "check", "--json"]) == 1
     out = json.loads(capsys.readouterr().out)
@@ -538,3 +540,72 @@ def test_chats_commands_list_search_show_and_remove(tmp_path: Path, monkeypatch,
     assert main(["chats", "rm", row["id"], "--root", root]) == 2
     assert main(["chats", "list", "--root", root]) == 0
     assert "no saved chats" in capsys.readouterr().out
+
+
+def test_mcp_config_can_be_edited_from_the_cli_without_touching_other_entries(tmp_path: Path, capsys) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "mcp.json").write_text(json.dumps({"mcpServers": {"keep": {"command": "x", "note": "mine"}}, "other": 1}))
+    assert main(["mcp", "add", "rea", "--command", "npx", "--arg=-y", "--arg", "rea-agents@6.5.0", "--arg", "mcp",
+                 "--env", "TOKEN=${REA_TOKEN}", "--timeout", "90", "--json"]) == 0
+    rows = {r["name"]: r for r in json.loads(capsys.readouterr().out)["servers"]}
+    assert rows["rea"]["args"] == ["-y", "rea-agents@6.5.0", "mcp"] and rows["rea"]["env"] == [{"key": "TOKEN", "value": "${REA_TOKEN}"}]
+    assert rows["rea"]["timeout"] == 90 and rows["rea"]["transport"] == "stdio"
+    assert main(["mcp", "off", "rea"]) == 0 and main(["mcp", "on", "keep"]) == 0
+    raw = json.loads((home / "mcp.json").read_text())
+    assert raw["other"] == 1 and raw["mcpServers"]["keep"]["note"] == "mine" and raw["mcpServers"]["rea"]["enabled"] is False
+    assert main(["mcp", "remove", "rea"]) == 0
+    assert "rea" not in json.loads((home / "mcp.json").read_text())["mcpServers"]
+    capsys.readouterr()
+    assert main(["mcp", "list", "--json"]) == 0
+    assert [r["name"] for r in json.loads(capsys.readouterr().out)["servers"]] == ["keep"]
+
+
+@pytest.mark.parametrize("argv", [
+    ["mcp", "add", "bad name", "--command", "x"], ["mcp", "add", "ok", "--command", " "], ["mcp", "add", "ok", "--command", "x", "--timeout", "0"],
+    ["mcp", "add", "ok", "--command", "x", "--env", "API_KEY=sk-abcdefghijklmnopqrstu"], ["mcp", "add", "ok", "--command", "x", "--env", "NOEQUALS"],
+    ["mcp", "add", "keep", "--command", "x"], ["mcp", "remove", "ghost"], ["mcp", "on", "ghost"],
+])
+def test_mcp_edit_rejects_bad_input_and_keeps_the_file(tmp_path: Path, argv: list[str]) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "mcp.json").write_text(json.dumps({"mcpServers": {"keep": {"command": "x"}}}))
+    before = (home / "mcp.json").read_text()
+    assert main(argv) == 2
+    assert (home / "mcp.json").read_text() == before
+
+
+def test_mcp_edit_refuses_a_broken_file_instead_of_overwriting_it(tmp_path: Path, capsys) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "mcp.json").write_text("{oops")
+    assert main(["mcp", "add", "a", "--command", "x"]) == 2
+    assert "not valid json" in capsys.readouterr().out and (home / "mcp.json").read_text() == "{oops"
+
+
+def test_compact_model_command_reads_saves_and_clears(tmp_path: Path, capsys) -> None:
+    assert main(["compact-model", "get", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["compact_model"] is None
+    assert main(["compact-model", "set", "--provider", "cvc", "--model", "cheap", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["compact_model"] == {"provider": "cvc", "model": "cheap"}
+    assert main(["compact-model", "set", "--provider", "cvc"]) == 2
+    capsys.readouterr()
+    assert main(["compact-model", "set", "--clear", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["compact_model"] is None
+
+
+def test_files_command_ranks_names_and_hides_protected_files(tmp_path: Path, capsys) -> None:
+    root = _project(tmp_path)
+    (root / "src").mkdir()
+    (root / "src" / "main.py").write_text("x")
+    (root / "docs").mkdir()
+    (root / "docs" / "main_notes.md").write_text("y")
+    (root / ".env").write_text("K=1")
+    assert main(["files", "--root", str(root), "--query", "main", "--json"]) == 0
+    items = json.loads(capsys.readouterr().out)["items"]
+    # both names start with "main" and sit one folder deep, the path text breaks the tie
+    assert [i["path"] for i in items] == ["docs/main_notes.md", "src/main.py"] and items[1]["kind"] == "file" and items[1]["bytes"] == 1
+    assert main(["files", "--root", str(root), "--query", "src", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["items"][0] == {"path": "src/", "kind": "dir", "bytes": 0}
+    assert main(["files", "--root", str(root), "--query", ".env", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["items"] == []

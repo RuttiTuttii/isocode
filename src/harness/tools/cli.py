@@ -11,7 +11,7 @@ from typing import Any
 
 from harness.config import HarnessConfig, default_config_path, load_config, resolve_model
 from harness.jsonout import emit_ok, fail, is_json, tell
-from harness.mcp.servers import McpManager, load_specs
+from harness.mcp.servers import McpManager, add_server, list_raw, load_specs, remove_server, set_server_enabled
 from harness.providers.gateway import build_gateway
 from harness.skills import SkillManager
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
@@ -441,12 +441,101 @@ def cmd_mcp_check(args: argparse.Namespace) -> int:
     return 1 if any(r["state"] == "down" for r in rows) else 0
 
 
+def cmd_mcp_edit(args: argparse.Namespace) -> int:
+    # list, add, remove, on and off all work on the user-level mcp.json and never start a server
+    try:
+        if args.mcp_action == "add":
+            env: dict[str, str] = {}
+            for pair in args.env:
+                key, sep, value = pair.partition("=")
+                if not sep or not key:
+                    return fail(args, f"--env expects KEY=VALUE, got {key or pair!r}", 2)
+                env[key] = value
+            add_server(args.name, args.command, list(args.arg), env, float(args.timeout))
+        elif args.mcp_action == "remove":
+            remove_server(args.name)
+        elif args.mcp_action in ("on", "off"):
+            set_server_enabled(args.name, args.mcp_action == "on")
+    except (ValueError, KeyError) as exc:
+        return fail(args, str(exc.args[0]), 2)
+    rows = list_raw()
+    if is_json(args):
+        emit_ok({"servers": rows})
+    else:
+        for r in rows:
+            tell(args, f"{r['name']}: {'on' if r['enabled'] else 'off'}, {r['command']} {' '.join(r['args'])}".rstrip())
+        if not rows:
+            tell(args, "no mcp servers configured")
+    return 0
+
+
+def cmd_compact_model(args: argparse.Namespace) -> int:
+    # the model that writes the compaction summary, chosen once and kept in $HARNESS_HOME/compact.json
+    if args.compact_action == "set":
+        if args.clear:
+            _compact_state_path().unlink(missing_ok=True)
+        elif args.provider and args.model:
+            save_compact_target(args.provider, args.model)
+        else:
+            return fail(args, "set needs --provider and --model, or --clear", 2)
+    target = load_compact_target()
+    value = {"provider": target[0], "model": target[1]} if target else None
+    if is_json(args):
+        emit_ok({"compact_model": value})
+    else:
+        tell(args, f"{value['provider']}/{value['model']}" if value else "same as the chat")
+    return 0
+
+
+def cmd_files(args: argparse.Namespace) -> int:
+    from harness.tools.files import complete_files
+
+    items = complete_files(Path(args.root), args.query, args.limit)
+    if is_json(args):
+        emit_ok({"items": items})
+    else:
+        for item in items:
+            tell(args, item["path"])
+    return 0
+
+
+def register_misc_commands(sub, json_parent=None) -> None:
+    parents = [json_parent] if json_parent is not None else []
+    cm = sub.add_parser("compact-model", help="the model that writes compaction summaries", parents=parents)
+    cm_sub = cm.add_subparsers(dest="compact_action", required=True)
+    get_p = cm_sub.add_parser("get", help="show the saved choice", parents=parents)
+    get_p.set_defaults(func=cmd_compact_model)
+    set_p = cm_sub.add_parser("set", help="save a choice, or --clear to use the chat model again", parents=parents)
+    set_p.add_argument("--provider", default="")
+    set_p.add_argument("--model", default="")
+    set_p.add_argument("--clear", action="store_true")
+    set_p.set_defaults(func=cmd_compact_model)
+    files_p = sub.add_parser("files", help="project file names that match a query, for @mention completion", parents=parents)
+    files_p.add_argument("--root", default=".")
+    files_p.add_argument("--query", default="")
+    files_p.add_argument("--limit", type=int, default=20)
+    files_p.set_defaults(func=cmd_files)
+
+
 def register_mcp_commands(sub, json_parent=None) -> None:
     parents = [json_parent] if json_parent is not None else []
     mcp_p = sub.add_parser("mcp", help="external mcp servers from $HARNESS_HOME/mcp.json")
     mcp_sub = mcp_p.add_subparsers(dest="mcp_cmd", required=True)
     check_p = mcp_sub.add_parser("check", help="start every enabled server once and list its tools", parents=parents)
     check_p.set_defaults(func=cmd_mcp_check)
+    list_p = mcp_sub.add_parser("list", help="configured servers as written in mcp.json, nothing is started", parents=parents)
+    list_p.set_defaults(func=cmd_mcp_edit, mcp_action="list")
+    add_p = mcp_sub.add_parser("add", help="add a stdio server to mcp.json", parents=parents)
+    add_p.add_argument("name")
+    add_p.add_argument("--command", required=True, help="program to start, for example npx")
+    add_p.add_argument("--arg", action="append", default=[], help="one argument, repeat for several")
+    add_p.add_argument("--env", action="append", default=[], help="KEY=VALUE, a value like ${VAR} reads your shell")
+    add_p.add_argument("--timeout", type=float, default=30)
+    add_p.set_defaults(func=cmd_mcp_edit, mcp_action="add")
+    for action in ("remove", "on", "off"):
+        p = mcp_sub.add_parser(action, help=f"{action} a server in mcp.json", parents=parents)
+        p.add_argument("name")
+        p.set_defaults(func=cmd_mcp_edit, mcp_action=action)
 
 
 def _skill_row(skill) -> dict[str, Any]:
