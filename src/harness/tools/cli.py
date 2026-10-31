@@ -249,3 +249,29 @@ def register_memory_commands(memory_sub, json_parent=None) -> None:
         if action == "edit":
             p.add_argument("--text", required=True)
         p.set_defaults(func=cmd_memory_change, action=action)
+
+
+def cmd_mcp_check(args: argparse.Namespace) -> int:
+    # needs no config and no db: only $HARNESS_HOME/mcp.json, so it works in any folder
+    from harness.mcp.servers import mcp_config_path, probe_servers
+
+    rows, warnings = probe_servers()
+    for warning in warnings:
+        tell(args, f"warning: {warning}")
+    if not rows:
+        tell(args, f"no mcp servers configured in {mcp_config_path()}")
+    for row in rows:
+        detail = f", {row['tools']} tools" if row["tools"] is not None else ""
+        tell(args, f"{row['name']}: {row['state']}{detail}{' - ' + row['error'] if row['error'] else ''}")
+    if is_json(args):
+        emit_ok({"servers": rows, "warnings": warnings})
+    # a server that is down is the whole point of asking, so here it does turn the exit code red
+    return 1 if any(r["state"] == "down" for r in rows) else 0
+
+
+def register_mcp_commands(sub, json_parent=None) -> None:
+    parents = [json_parent] if json_parent is not None else []
+    mcp_p = sub.add_parser("mcp", help="external mcp servers from $HARNESS_HOME/mcp.json")
+    mcp_sub = mcp_p.add_subparsers(dest="mcp_cmd", required=True)
+    check_p = mcp_sub.add_parser("check", help="start every enabled server once and list its tools", parents=parents)
+    check_p.set_defaults(func=cmd_mcp_check)

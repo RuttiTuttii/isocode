@@ -256,3 +256,17 @@ def test_doctor_reports_mcp_servers_without_failing_on_them(tmp_path: Path, caps
     main(["doctor", "--root", str(root), "--json"])
     row = json.loads(capsys.readouterr().out)["mcp"][0]
     assert row["state"] == "down" and "cannot load plugin x" in row["error"]
+
+
+def test_mcp_check_needs_no_config_and_goes_red_for_a_down_server(tmp_path: Path, capsys) -> None:
+    # no config.yaml anywhere: the command only reads the user-level mcp.json
+    assert main(["mcp", "check"]) == 0
+    assert "no mcp servers configured" in capsys.readouterr().out
+    _fake_mcp(tmp_path)
+    assert main(["mcp", "check", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["servers"] == [
+        {"name": "fake", "enabled": True, "state": "ok", "tools": 6, "error": ""}]
+    _fake_mcp(tmp_path, "crash_on_init")
+    assert main(["mcp", "check", "--json"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["servers"][0]["state"] == "down" and "cannot load plugin x" in out["servers"][0]["error"]

@@ -246,6 +246,16 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 ---
 
+## mcp check
+
+`harness mcp check [--json]`
+
+- reads only `$HARNESS_HOME/mcp.json`, no config and no db needed. starts every enabled server once, lists its tools, closes it.
+- **ok:** `{"ok": true, "servers": [{"name": "rea", "enabled": true, "state": "ok|down|off", "tools": 207, "error": ""}], "warnings": []}`
+- exit 1 when any server is `down` (the json is still printed), 0 otherwise, including no file at all.
+
+---
+
 ## memory list / add / edit / on / off / rm
 
 `harness memory list [--scope all|global|project] [--all] --json`, `harness memory add --scope S --text T --json`, `harness memory edit ID --text T`, `harness memory on|off|rm ID` (all take `--root R`). ids are `g<N>` for global and `p<N>` for project and are not reused.
