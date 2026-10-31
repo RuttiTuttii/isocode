@@ -231,12 +231,25 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 `harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--backend B] [--max-steps 20]`
 
-- the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root` and shell tools (`run`, `read_output`). protocol and tool list: `docs/PLAN_TOOLS.md`.
+- the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
+- `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
+- memory: the system prompt carries the enabled entries of the global memory (`$HARNESS_HOME/memory/global.json`) and the project memory (`<root>/.harness/memory/project.json`), capped at 3000 characters. an entry made by `remember` with a `quote` is stored as `user_said` only when the quote is an exact piece of something typed in the chat, otherwise as `inferred`.
 - `--mode strict` (default) runs commands in the configured sandbox backend. without any isolation the command fails with exit 2 and a hint to use `--mode direct`. `direct` runs commands locally in the project folder, without isolation.
 - with a message: one turn. without it: an interactive prompt, `/exit` or end of input leaves. under `--json` use a message, stdout carries one object.
 - **ok:** `{"ok": true, "replies": ["..."], "prompt_tokens": 14, "completion_tokens": 6}`
 - **failure:** `{"ok": false, "error": "..."}`, exit 1 for the step limit or a model that keeps breaking the tool format, exit 2 for a missing config or sandbox.
-- not yet: no timeline events (`record_event`), no `show_user`, no compaction. the history lives only for the run.
+- not yet: no timeline events (`record_event`), no compaction, no git or background tools. the history lives only for the run.
+
+---
+
+## memory list / add / edit / on / off / rm
+
+`harness memory list [--scope all|global|project] [--all] --json`, `harness memory add --scope S --text T --json`, `harness memory edit ID --text T`, `harness memory on|off|rm ID` (all take `--root R`). ids are `g<N>` for global and `p<N>` for project and are not reused.
+
+- **list ok:** `{"ok": true, "entries": [{"id": "g1", "scope": "global", "text": "...", "source": "user_said", "quote": "...", "message_id": 1, "created_at": 1.7e9, "enabled": true}]}`. `--all` includes switched off entries.
+- `source` is `user_said` or `inferred`. an entry added or edited here counts as `user_said` with an empty quote, because the person typed it.
+- **errors:** unknown id, bad id prefix, empty or over 500 characters text, or text that looks like a key: `{"ok": false, "error": "..."}`, exit 2.
+- the existing `harness memory search` (dialog index) is unchanged.
 
 ---
 
