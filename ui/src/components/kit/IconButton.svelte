@@ -12,7 +12,7 @@
     pressed?: boolean;
     el?: HTMLButtonElement | null;
   }
-  let { icon, label, tip = "top", tone = "default", pressed, el = $bindable(null), disabled, ...rest }: Props = $props();
+  let { icon, label, tip = "top", tone = "default", pressed, el = $bindable(), disabled, ...rest }: Props = $props();
 </script>
 
 <span class="wrap">

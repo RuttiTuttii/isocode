@@ -23,7 +23,7 @@
     iconRight,
     disabled = false,
     type = "button",
-    el = $bindable(null),
+    el = $bindable(),
     children,
     ...rest
   }: Props = $props();

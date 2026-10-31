@@ -353,3 +353,74 @@ export const MODELS = [
   "mistral/devstral-small",
   "meta/llama-5-70b"
 ];
+
+// ---------------------------------------------------------------- settings
+import type { ContextSettings, McpServerRow, MemoryEntry, SkillRow } from "../../lib/uiTypes";
+
+const DAY = 86_400;
+const LONG_MEMORY =
+  "Архитектура проекта: ядро на Python не зависит от интерфейса, приложение на Tauri и Svelte общается с ним только через события и json-ответы, внешние инструменты запускаются отдельными процессами. Тесты лежат в tests/ и гоняются через pytest -q, интерфейс проверяется svelte-check без ошибок и предупреждений. Ветки задач называются task/номер-слово, коммиты в стиле conventional commits строчными. Секреты не попадают ни в git, ни в память, ни в логи.";
+
+export const MEMORY: MemoryEntry[] = [
+  { id: "g1", scope: "global", text: "Отвечать по-русски, коротко, без вступлений", source: "user_said", quote: "пиши по-русски и без воды", chat: "chat:1a2b3c4d", message_id: 3, created_at: NOW - 12 * DAY, enabled: true },
+  { id: "g2", scope: "global", text: "Работает инженером, пишет на C, Python и TypeScript", source: "inferred", quote: "", chat: "", message_id: -1, created_at: NOW - 9 * DAY, enabled: true },
+  { id: "g3", scope: "global", text: "Предпочитает таблицы для сравнений и короткие списки", source: "user_said", quote: "сравнения давай таблицей", chat: "", message_id: -1, created_at: NOW - 5 * DAY, enabled: false },
+  { id: "g4", scope: "global", text: "Не предлагать задачи, о которых не спрашивали", source: "user_said", quote: "не предлагай то, о чём я не спрашивал", chat: "chat:9f8e7d6c", message_id: 41, created_at: NOW - 2 * DAY, enabled: true },
+  { id: "p1", scope: "project", text: "Тесты запускаются через pytest -q из корня репозитория", source: "inferred", quote: "", chat: "", message_id: -1, created_at: NOW - 20 * DAY, enabled: true },
+  { id: "p2", scope: "project", text: "Ветки задач называются task/<номер>-<слово>", source: "user_said", quote: "ветки называй task/номер-слово", chat: "chat:1a2b3c4d", message_id: 12, created_at: NOW - 18 * DAY, enabled: true },
+  { id: "p3", scope: "project", text: "Refresh-токен хранится в httpOnly cookie", source: "inferred", quote: "", chat: "", message_id: -1, created_at: NOW - 3 * DAY, enabled: true },
+  { id: "p4", scope: "project", text: "Интерфейс проверяется svelte-check без предупреждений", source: "user_said", quote: "0 ошибок и 0 предупреждений", chat: "chat:5e6f7a8b", message_id: 7, created_at: NOW - 3 * DAY, enabled: true },
+  { id: "p5", scope: "project", text: "Песочница по умолчанию встроенная (WebAssembly и Python)", source: "inferred", quote: "", chat: "", message_id: -1, created_at: NOW - DAY, enabled: false },
+  { id: "p6", scope: "project", text: "Коммиты в стиле conventional commits, тема строчными", source: "user_said", quote: "коммиты conventional, строчными", chat: "chat:5e6f7a8b", message_id: 9, created_at: NOW - DAY, enabled: true },
+  { id: "p7", scope: "project", text: `${LONG_MEMORY} ${LONG_MEMORY}`.slice(0, 500), source: "user_said", quote: LONG_MEMORY.slice(0, 220), chat: "chat:5e6f7a8b", message_id: 2, created_at: NOW - 3600, enabled: true }
+];
+
+const SKILL_BASE: SkillRow[] = [
+  { name: "pdf-tools", status: "on", source: "user", auto: true, description: "Extract text and tables from PDF files. Use when reading or converting PDFs.", path: "~/.harness/skills/pdf-tools/SKILL.md", error: "", listing_tokens: 31, body_tokens: 240 },
+  { name: "release-notes", status: "on", source: "project", auto: false, description: "Собрать заметки к релизу из коммитов с прошлого тега, сгруппировать по scope и убрать служебные.", path: ".harness/skills/release-notes/SKILL.md", error: "", listing_tokens: 42, body_tokens: 410 },
+  { name: "sql-review", status: "off", source: "user", auto: true, description: "Проверить миграции и запросы на блокировки, длинные транзакции и отсутствующие индексы.", path: "~/.harness/skills/sql-review/SKILL.md", error: "", listing_tokens: 38, body_tokens: 1_180 },
+  { name: "broken-skill", status: "invalid", source: "project", auto: true, description: "", path: ".harness/skills/broken-skill/SKILL.md", error: "нет frontmatter: файл должен начинаться с ---", listing_tokens: 0, body_tokens: 0 },
+  { name: "pdf-tools", status: "shadowed", source: "user", auto: true, description: "Старая версия pdf-tools из ~/.claude/skills", path: "~/.harness/skills/pdf-tools-old/SKILL.md", error: "", listing_tokens: 28, body_tokens: 200 }
+];
+export const SKILLS: SkillRow[] = SKILL_BASE;
+export const SKILLS_100: SkillRow[] = [
+  ...SKILL_BASE,
+  ...range(1, 95).map((i): SkillRow => ({
+    name: `skill-${String(i).padStart(3, "0")}-${["lint", "deploy", "docs", "bench", "triage"][i % 5]}`,
+    status: i % 11 === 0 ? "off" : "on",
+    source: i % 3 === 0 ? "project" : "user",
+    auto: i % 7 !== 0,
+    description: `Описание скилла номер ${i}: что он делает и когда применяется. ${i % 4 === 0 ? "Длинное описание, которое не помещается в две строки и должно обрезаться многоточием, потому что в ряду мало места и ряд не должен расти в высоту из-за одного скилла." : ""}`,
+    path: `~/.harness/skills/skill-${i}/SKILL.md`,
+    error: "",
+    listing_tokens: 20 + ((i * 7) % 40),
+    body_tokens: 150 + ((i * 131) % 2400)
+  }))
+];
+export const SKILL_TEXT = `---
+name: pdf-tools
+description: Extract text and tables from PDF files. Use when reading or converting PDFs.
+---
+# pdf tools
+
+Read references/formats.md before converting a document.
+
+1. Detect whether the PDF has a text layer.
+2. If not, say so and stop: OCR is out of scope.
+3. Tables go out as CSV, one file per table.
+`;
+
+const MCP_ERROR = (
+  "exit code 1\nnpm ERR! code E404\nnpm ERR! 404 Not Found - GET https://registry.npmjs.org/rea-agentz - Not found\nnpm ERR! 404 'rea-agentz@6.5.0' is not in this registry.\n" +
+  "npm ERR! 404 You should bug the author to publish it (or use the name yourself!)\nnpm ERR! 404 Note that you can also install from a tarball, folder, http url, or git url.\n" +
+  "npm ERR! A complete log of this run can be found in: /home/user/.npm/_logs/2026-10-31T11_33_02_118Z-debug-0.log\nstderr tail: spawn npx ENOENT while resolving the package, retry after checking the command and the network"
+).slice(0, 600);
+
+export const MCP: McpServerRow[] = [
+  { name: "rea", enabled: true, state: "ok", tools: 207, schema_tokens: 469_200, error: "", command: "npx -y rea-agents@6.5.0 mcp" },
+  { name: "rea-typo", enabled: true, state: "down", tools: null, schema_tokens: null, error: MCP_ERROR, command: "npx -y rea-agentz@6.5.0 mcp" },
+  { name: "files", enabled: true, state: "idle", tools: 12, schema_tokens: 3_400, error: "", command: `python -m mcp_files --root ${LONG_PATH}` },
+  { name: "old", enabled: false, state: "off", tools: 4, schema_tokens: 900, error: "", command: "x" }
+];
+
+export const CTX_SETTINGS: ContextSettings = { window: 128_000, autoCompact: true, compactModel: "", saveChats: true };

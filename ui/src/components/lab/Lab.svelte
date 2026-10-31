@@ -8,6 +8,7 @@
   import ChatDemo from "./demos/ChatDemo.svelte";
   import ComposerDemo from "./demos/ComposerDemo.svelte";
   import ContextDemo from "./demos/ContextDemo.svelte";
+  import SettingsDemo from "./demos/SettingsDemo.svelte";
 
   interface Group {
     id: string;
@@ -19,7 +20,8 @@
     { id: "kit", label: "Примитивы", view: KitDemo, states: ["normal", "loading", "error", "long"] },
     { id: "chat", label: "Блоки чата", view: ChatDemo, states: ["normal", "loading", "empty", "error", "long", "other"] },
     { id: "composer", label: "Поле ввода", view: ComposerDemo, states: ["normal", "empty", "long", "other"] },
-    { id: "context", label: "Контекст", view: ContextDemo, states: ["normal", "loading", "empty", "long", "other"] }
+    { id: "context", label: "Контекст", view: ContextDemo, states: ["normal", "loading", "empty", "long", "other"] },
+    { id: "settings", label: "Настройки", view: SettingsDemo, states: ["normal", "loading", "empty", "error", "long", "other"] }
   ];
 
   type Theme = "light" | "dark";
@@ -49,7 +51,12 @@
 
   // keep the address in sync without a hashchange, so a screenshot can open any state directly
   $effect(() => {
-    const q = new URLSearchParams({ theme, motion, g: gid, s: st });
+    // other keys (?p= of a demo) survive
+    const q = new URLSearchParams(location.hash.split("?")[1] ?? "");
+    q.set("theme", theme);
+    q.set("motion", motion);
+    q.set("g", gid);
+    q.set("s", st);
     history.replaceState(null, "", `#/lab?${q.toString()}`);
   });
 </script>

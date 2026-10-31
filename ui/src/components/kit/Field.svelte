@@ -23,6 +23,7 @@
     onkeydown?: (e: KeyboardEvent) => void;
     oninput?: (value: string) => void;
     onchange?: (value: string) => void;
+    onblur?: () => void;
   }
   let {
     label,
@@ -42,7 +43,8 @@
     el = $bindable(null),
     onkeydown,
     oninput,
-    onchange
+    onchange,
+    onblur
   }: Props = $props();
 
   let box: HTMLDivElement | undefined = $state();
@@ -79,6 +81,7 @@
         aria-invalid={!!error || undefined}
         aria-describedby={describedBy}
         onkeydown={onkeydown}
+        {onblur}
         oninput={() => oninput?.(value)}
       ></textarea>
     {:else if kind === "select"}
@@ -108,6 +111,7 @@
         autocomplete="off"
         spellcheck="false"
         onkeydown={onkeydown}
+        {onblur}
         oninput={() => oninput?.(value)}
       />
     {/if}

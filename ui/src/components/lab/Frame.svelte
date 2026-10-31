@@ -37,7 +37,7 @@
     <h3 class="ft">{title}</h3>
     {#if note}<p class="fn">{note}</p>{/if}
   </header>
-  <div class="stage {kind}">
+  <div class="stage kind-{kind}">
     {#if kind === "chat"}
       <div class="turn">
         <span class="avatar" aria-hidden="true">/</span>
@@ -70,8 +70,8 @@
     border-radius: var(--radius-md);
     background: var(--bg);
   }
-  .settings { max-width: 880px; padding: var(--space-6) var(--space-5); }
-  .composer { padding-top: var(--space-8); }
+  .kind-settings { max-width: 880px; padding: var(--space-6) var(--space-5); }
+  .kind-composer { padding-top: var(--space-8); }
   .turn { display: flex; gap: 16px; max-width: 760px; margin: 0 auto; }
   .avatar {
     flex: none;

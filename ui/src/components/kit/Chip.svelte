@@ -26,7 +26,7 @@
     size = "sm",
     title,
     onclick,
-    el = $bindable(null),
+    el = $bindable(),
     expanded,
     children
   }: Props = $props();
