@@ -122,10 +122,14 @@ def test_bundled_files_are_jailed_to_the_skill_folder(tmp_path: Path) -> None:
     (path.parent / "blob.bin").write_bytes(b"a\0b")
     (path.parent / "big.txt").write_text("x" * 50_001)
     (tmp_path / "secret.txt").write_text("top secret")
-    (path.parent / "link.txt").symlink_to(tmp_path / "secret.txt")
+    links = True
+    try:
+        (path.parent / "link.txt").symlink_to(tmp_path / "secret.txt")
+    except (OSError, NotImplementedError):
+        links = False
     m = _mgr(tmp_path)
     assert m.load("pdf", file="notes.txt") == "notes"
-    for bad in ("../../secret.txt", "/etc/passwd", "link.txt", "blob.bin", "big.txt", "missing.txt", "."):
+    for bad in ("../../secret.txt", "/etc/passwd", *(("link.txt",) if links else ()), "blob.bin", "big.txt", "missing.txt", "."):
         with pytest.raises(ValueError):
             m.load("pdf", file=bad)
 

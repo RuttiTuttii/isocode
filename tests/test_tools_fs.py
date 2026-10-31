@@ -56,7 +56,10 @@ def test_paths_outside_the_jail_are_rejected(reg: Registry, path: str) -> None:
 def test_symlink_out_of_the_jail_is_rejected(reg: Registry, tmp_path: Path) -> None:
     outside = tmp_path.parent / "secret.txt"
     outside.write_text("top secret")
-    (tmp_path / "link.txt").symlink_to(outside)
+    try:
+        (tmp_path / "link.txt").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot create symlinks")
     assert "outside the worktree" in _call(reg, "read_file", path="link.txt").error
     assert "top secret" not in _call(reg, "grep", pattern="secret").result
 

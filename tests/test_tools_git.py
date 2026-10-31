@@ -82,6 +82,7 @@ def test_commit_rejects_bad_input_and_clean_paths(reg: Registry, repo: Path, arg
     assert _sh(repo, "rev-parse", "HEAD") == before
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the hook is a posix shell script")
 def test_repo_hooks_do_not_run_on_commit(reg: Registry, repo: Path) -> None:
     hook = repo / ".git" / "hooks" / "pre-commit"
     hook.write_text(f"#!/bin/sh\ntouch {repo}/hook-ran\nexit 1\n")
