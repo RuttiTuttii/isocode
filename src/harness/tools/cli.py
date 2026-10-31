@@ -13,6 +13,7 @@ from harness.mcp.servers import McpManager, load_specs
 from harness.providers.gateway import build_gateway
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
 from harness.tools.fs import register_fs
+from harness.tools.git import register_git
 from harness.tools.interact import register_interact
 from harness.tools.loop import MAX_STEPS, ChatLoop, ChatLoopError
 from harness.tools.mcp_tools import register_mcp
@@ -110,6 +111,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
     ))
     register_fs(registry)
     register_shell(registry)
+    register_git(registry)
     register_interact(registry)
     # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
     specs, mcp_warnings = load_specs()
