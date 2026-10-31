@@ -1,6 +1,31 @@
 // fixtures for the lab gallery: realistic data plus the edge cases the brief asks for (a 40 character login,
 // a 120 character path, a 2000 line ansi snippet, 100 skills, a 600 character server error, a 500 line chat,
 // a 500 character memory entry, empty lists). generated lists are deterministic, no Math.random
+import type {
+  AdminUser,
+  AskData,
+  ChatHit,
+  ChatSummary,
+  CheckpointChipData,
+  CompactionNoticeData,
+  ContextReportData,
+  ContextSettings,
+  JobData,
+  McpServerRow,
+  MemoryChipData,
+  MemoryEntry,
+  MentionItem,
+  SkillChipData,
+  SkillRow,
+  SlashItem,
+  SnippetData,
+  TicketCounts,
+  TicketDetail,
+  TicketRow,
+  TodoData,
+  ToolCallData
+} from "../../lib/uiTypes";
+
 export type DemoState = "normal" | "loading" | "empty" | "error" | "long" | "other";
 
 export const STATES: { value: DemoState; label: string }[] = [
@@ -20,17 +45,6 @@ export const LONG_PATH =
   "src/harness/integrations/providers/openai_compatible/streaming/adapters/legacy/compat/response_chunk_normalizer_v2_0.py"; // 120
 
 // ---------------------------------------------------------------- chat blocks
-import type {
-  AskData,
-  CheckpointChipData,
-  CompactionNoticeData,
-  JobData,
-  MemoryChipData,
-  SkillChipData,
-  SnippetData,
-  TodoData,
-  ToolCallData
-} from "../../lib/uiTypes";
 
 const E = "\u001b[";
 const range = (from: number, n: number) => Array.from({ length: n }, (_, i) => from + i);
@@ -276,7 +290,6 @@ export const JOB_FAIL: JobData = { id: "j3", job: "job3", cmd: "cargo build --re
 export const JOB_KILLED: JobData = { id: "j4", job: "job4", cmd: `python -m http.server --directory ${LONG_PATH}`, state: "killed", seconds: 900, lines: [] };
 
 // ---------------------------------------------------------------- composer
-import type { MentionItem, SlashItem } from "../../lib/uiTypes";
 
 export const SLASH: SlashItem[] = [
   { kind: "skill", name: "pdf-tools", description: "Extract text and tables from PDF files", tokens: 240 },
@@ -305,7 +318,6 @@ export const MENTIONS: MentionItem[] = [
 ];
 
 // ---------------------------------------------------------------- context
-import type { ContextReportData } from "../../lib/uiTypes";
 
 export const CONTEXT: ContextReportData = {
   window: 128_000,
@@ -355,7 +367,6 @@ export const MODELS = [
 ];
 
 // ---------------------------------------------------------------- settings
-import type { ContextSettings, McpServerRow, MemoryEntry, SkillRow } from "../../lib/uiTypes";
 
 const DAY = 86_400;
 const LONG_MEMORY =
@@ -426,7 +437,6 @@ export const MCP: McpServerRow[] = [
 export const CTX_SETTINGS: ContextSettings = { window: 128_000, autoCompact: true, compactModel: "", saveChats: true };
 
 // ---------------------------------------------------------------- chats
-import type { ChatHit, ChatSummary } from "../../lib/uiTypes";
 
 export const CHATS: ChatSummary[] = [
   { id: "chat:1a2b3c4d", started: "2026-10-31 08:12:40", last: "2026-10-31 09:02:11", messages: 9, title: "Добавь обновление access-токена в auth и покрой тестами" },
@@ -458,7 +468,6 @@ export function transcript(n: number): string[] {
 }
 
 // ---------------------------------------------------------------- admin
-import type { AdminUser, TicketCounts, TicketDetail, TicketRow } from "../../lib/uiTypes";
 
 export const ME = "u1";
 const NAMES = ["anna", "boris", "vera", "gleb", "dina", "egor", "zoya", "ilya", "kira", "lev", "mila", "nikita", "olga", "pavel", "rita", "semyon"];
