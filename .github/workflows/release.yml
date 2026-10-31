@@ -22,7 +22,7 @@ jobs:
           - os: windows-latest
             bundles: nsis
             artifact: IsoCode-windows-x64
-          - os: macos-14
+          - os: macos-15
             bundles: app,dmg
             artifact: IsoCode-macos-arm64
           - os: macos-15-intel
