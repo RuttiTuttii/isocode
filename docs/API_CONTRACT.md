@@ -165,6 +165,8 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 - **additive:** `"sandbox": {"active": "docker|podman|wasi|null", "docker": "docker|null", "wasi": true}`.
   `runtime` stays the container runtime only; `wasi` is the built-in WebAssembly sandbox (python only),
   `active` is what `backend: auto` would use.
+- **additive:** `"mcp": [{"name": "rea", "enabled": true, "state": "ok|down|off", "tools": 207, "error": ""}]`, one row per server in `$HARNESS_HOME/mcp.json`, empty array without the file.
+  every enabled server is started once and its tools are listed. a down server does not change `ok` or the exit code. `error` carries the exit code and the end of stderr.
 
 ---
 
@@ -233,6 +235,7 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 - the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
 - `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
+- mcp: with a `$HARNESS_HOME/mcp.json` the model also gets `tool_search`, `mcp_call` and `mcp_servers` for external stdio servers, see `docs/MCP.md`. no file means no mcp tools, a broken file only prints `mcp warning: ...`.
 - memory: the system prompt carries the enabled entries of the global memory (`$HARNESS_HOME/memory/global.json`) and the project memory (`<root>/.harness/memory/project.json`), capped at 3000 characters. an entry made by `remember` with a `quote` is stored as `user_said` only when the quote is an exact piece of something typed in the chat, otherwise as `inferred`.
 - `--tools auto` (default) sends the tools as json schemas and reads structured calls for `openai` and `anthropic` providers, and uses fenced ```tool blocks for the rest. `native` and `text` force one. the ollama adapter refuses native calls on purpose, and a fallback chain that lands on it fails with a 400 instead of running without tools.
 - `--mode strict` (default) runs commands in the configured sandbox backend. without any isolation the command fails with exit 2 and a hint to use `--mode direct`. `direct` runs commands locally in the project folder, without isolation.
