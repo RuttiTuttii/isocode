@@ -303,3 +303,53 @@ export const MENTIONS: MentionItem[] = [
   { path: LONG_PATH, kind: "file", bytes: 182_400 },
   { path: "docs/CONTEXT.md", kind: "file", bytes: 9_830 }
 ];
+
+// ---------------------------------------------------------------- context
+import type { ContextReportData } from "../../lib/uiTypes";
+
+export const CONTEXT: ContextReportData = {
+  window: 128_000,
+  used_estimate: 43_600,
+  measured_last_request: 37_200,
+  free: 68_016,
+  reserve: 16_384,
+  compact_at: 111_616,
+  deferred_mcp_tokens: 469_200,
+  segments: [
+    { name: "system prompt", tokens: 2_900, detail: "правила isocode" },
+    { name: "tools", tokens: 6_400, detail: "24 инструмента" },
+    { name: "mcp tools", tokens: 1_100, detail: "tool_search, mcp_call, mcp_servers" },
+    { name: "skills", tokens: 310, detail: "4 скилла" },
+    { name: "memory", tokens: 420, detail: "6 записей" },
+    { name: "messages", tokens: 32_470, detail: "48 сообщений, резюме ~629" }
+  ],
+  usage: { chat: { input: 243_000, output: 12_480, calls: 8 }, compaction: { input: 41_200, output: 830, calls: 1 } }
+};
+export const CONTEXT_FRESH: ContextReportData = {
+  ...CONTEXT,
+  used_estimate: 9_200,
+  measured_last_request: 0,
+  free: 102_416,
+  deferred_mcp_tokens: 0,
+  segments: CONTEXT.segments.map((s) => (s.name === "messages" ? { ...s, tokens: 0, detail: "" } : s)),
+  usage: {}
+};
+export const CONTEXT_FULL: ContextReportData = {
+  ...CONTEXT,
+  window: 1_000_000,
+  used_estimate: 941_300,
+  free: 42_316,
+  segments: CONTEXT.segments.map((s) => (s.name === "messages" ? { ...s, tokens: 930_170, detail: "1 204 сообщения, два резюме, вывод сборки на 2 000 строк" } : s))
+};
+
+export const MODELS = [
+  "deepseek/deepseek-v4.1",
+  "deepseek/deepseek-v4.1-flash",
+  "google/gemini-3.8-flash",
+  "google/gemini-3.8-flash-lite",
+  "anthropic/claude-haiku-5",
+  "openai/gpt-oss-120b",
+  "qwen/qwen3.5-coder-32b-instruct-with-a-very-long-model-id",
+  "mistral/devstral-small",
+  "meta/llama-5-70b"
+];

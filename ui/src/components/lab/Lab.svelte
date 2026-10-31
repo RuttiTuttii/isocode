@@ -7,6 +7,7 @@
   import KitDemo from "./demos/KitDemo.svelte";
   import ChatDemo from "./demos/ChatDemo.svelte";
   import ComposerDemo from "./demos/ComposerDemo.svelte";
+  import ContextDemo from "./demos/ContextDemo.svelte";
 
   interface Group {
     id: string;
@@ -17,7 +18,8 @@
   const groups: Group[] = [
     { id: "kit", label: "Примитивы", view: KitDemo, states: ["normal", "loading", "error", "long"] },
     { id: "chat", label: "Блоки чата", view: ChatDemo, states: ["normal", "loading", "empty", "error", "long", "other"] },
-    { id: "composer", label: "Поле ввода", view: ComposerDemo, states: ["normal", "empty", "long", "other"] }
+    { id: "composer", label: "Поле ввода", view: ComposerDemo, states: ["normal", "empty", "long", "other"] },
+    { id: "context", label: "Контекст", view: ContextDemo, states: ["normal", "loading", "empty", "long", "other"] }
   ];
 
   type Theme = "light" | "dark";
