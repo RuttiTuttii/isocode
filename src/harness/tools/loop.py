@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -10,9 +11,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from harness.mcp.types import ToolResult
-from harness.providers.base import ChatMessage, ChatRequest
+from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError
 from harness.skills import SkillManager
 from harness.stream import clip_lines, redact
+from harness.tools import compact as cmp
+from harness.tools.context import DEFAULT_WINDOW, ContextReport, build_report, keep_recent_for, reserve_for
 from harness.tools.memory import memory_block
 from harness.tools.protocol import ToolCall, ToolFormatError, format_result, parse_tool_calls
 from harness.tools.registry import Registry
@@ -73,6 +76,20 @@ class ChatLoop:
     skills: SkillManager | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    # tokens the model can read at once; compaction starts before the window minus a reserve is reached
+    window: int = DEFAULT_WINDOW
+    auto_compact: bool = True
+    # (provider, model) that writes summaries, None until the person chose or the session fell back to the chat model
+    compact_target: tuple[str, str] | None = None
+    # asked once, before the first compaction: returns the choice or None for "same as the chat"
+    choose_compact_target: Callable[[], tuple[str, str] | None] | None = None
+    save_compact_target: Callable[[str, str], None] | None = None
+    # lets the meter count the mcp schemas that are known but not in the context
+    mcp: Any = None
+    # every billed call, chat and compaction alike: a compaction is paid for even though no transcript shows it
+    usage_log: list[dict[str, Any]] = field(default_factory=list)
+    measured: int = 0
+    compactions: int = 0
 
     def _notify(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.observer is None:
@@ -90,32 +107,144 @@ class ChatLoop:
             ctx.emit = self._notify
         ctx.user_texts = lambda: list(self.typed)
 
-    def _messages(self) -> list[ChatMessage]:
+    def _parts(self) -> dict[str, str]:
         prompt = self.system_prompt or (NATIVE_PROMPT if self.native else SYSTEM_PROMPT)
         # in native mode the schemas already describe the tools, listing them again would only cost tokens
-        listing = "" if self.native else self.registry.prompt()
-        skills = self.skills.block() if self.skills else ""
-        system = "\n".join(p for p in (prompt, listing, skills, memory_block(self.registry.ctx.memory)) if p)
+        return {
+            "prompt": prompt,
+            "listing": "" if self.native else self.registry.prompt(),
+            "skills": self.skills.block() if self.skills else "",
+            "memory": memory_block(self.registry.ctx.memory),
+        }
+
+    def _messages(self) -> list[ChatMessage]:
+        parts = self._parts()
+        system = "\n".join(p for p in (parts["prompt"], parts["listing"], parts["skills"], parts["memory"]) if p)
         return [ChatMessage(role="system", content=system), *self.history]
+
+    def context_report(self) -> ContextReport:
+        parts = self._parts()
+        if self.native:
+            tools = {s.name: json.dumps(s.model_dump(), ensure_ascii=False) for s in self.registry.specs()}
+        else:
+            lines = parts["listing"].splitlines()[1:]
+            tools = {m.group(1): line for line in lines if (m := re.match(r"^- (\w+)\(", line))}
+        deferred = sum(len(json.dumps(tool, ensure_ascii=False)) // 4 for tool in self.mcp.cached_tools()) if self.mcp else 0
+        totals: dict[str, dict[str, int]] = {}
+        for row in self.usage_log:
+            slot = totals.setdefault(row["kind"], {"input": 0, "output": 0, "calls": 0})
+            slot["input"] += row["input"]
+            slot["output"] += row["output"]
+            slot["calls"] += 1
+        stores = self.registry.ctx.memory.values()
+        return build_report(
+            window=self.window, system_prompt=parts["prompt"], tools=tools,
+            mcp_tool_names={"tool_search", "mcp_call", "mcp_servers"} & set(tools),
+            skills_block=parts["skills"], skills_count=sum(1 for s in (self.skills.skills if self.skills else []) if s.status == "on" and s.auto),
+            memory_block=parts["memory"], memory_count=sum(len(s.list()) for s in stores), messages=self.history,
+            measured=self.measured, deferred_mcp=deferred, usage=totals,
+        )
+
+    def _record_usage(self, resp: ChatResponse, kind: str) -> None:
+        self.prompt_tokens += resp.prompt_tokens
+        self.completion_tokens += resp.completion_tokens
+        self.usage_log.append({"kind": kind, "model": resp.model, "input": resp.prompt_tokens, "output": resp.completion_tokens})
+        if kind == "chat":
+            self.measured = resp.prompt_tokens
+        self._notify("usage", {"input": resp.prompt_tokens, "output": resp.completion_tokens, "model": resp.model,
+                               "kind": kind, "window": self.window, "used": self.measured})
+
+    @staticmethod
+    def _is_overflow(exc: ProviderError) -> bool:
+        return exc.status in (400, 413) and bool(re.search(r"context|too many tokens|maximum.*length|token limit|too long", str(exc), re.I))
+
+    def _chat(self) -> ChatResponse:
+        request = ChatRequest(
+            messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
+            tools=self.registry.specs() if self.native else [],
+        )
+        try:
+            return self.gateway.chat(self.provider, request)
+        except ProviderError as exc:
+            if not (self.auto_compact and self._is_overflow(exc)):
+                raise
+            overflow = exc
+        # the provider said the context is too long: one compaction, one retry, then the error stands
+        try:
+            # our estimate said it fits and the provider disagrees, so the estimate is off: keep only a quarter
+            self.compact(auto=True, keep_tokens=max(200, self.context_report().used // 4))
+        except ChatLoopError:
+            # nothing could be compacted, the provider's own error is the honest one
+            raise overflow from None
+        return self.gateway.chat(
+            self.provider,
+            ChatRequest(messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
+                        tools=self.registry.specs() if self.native else []),
+        )
+
+    def _target(self) -> tuple[str, str]:
+        if self.compact_target is None:
+            choice = self.choose_compact_target() if self.choose_compact_target else None
+            self.compact_target = choice or (self.provider, self.model)
+            if choice and self.save_compact_target:
+                self.save_compact_target(*choice)
+        return self.compact_target
+
+    def compact(self, instructions: str = "", auto: bool = False, keep_tokens: int | None = None) -> str:
+        # older messages become one summary, the recent tail stays as it was; the call is billed and logged
+        cut = cmp.choose_cut(self.history, keep_recent_for(self.window) if keep_tokens is None else keep_tokens)
+        if cut == 0:
+            raise ChatLoopError("nothing to compact: the recent messages already fit")
+        provider, model = self._target()
+        before = self.context_report().used
+        old, previous, rest = self.history[:cut], "", self.history[:cut]
+        if old and cmp.is_summary(old[0]):
+            previous, request = cmp.split_summary(old[0])
+            rest = ([ChatMessage(role="user", content=request, typed=True)] if request else []) + old[1:]
+        prev_read, prev_modified = cmp.previous_files(previous)
+        previous = re.sub(r"^files (read|modified): .*$", "", previous, flags=re.MULTILINE).strip()
+        read, modified = cmp.file_ops(rest)
+        request = ChatRequest(
+            messages=[ChatMessage(role="system", content=cmp.SUMMARY_SYSTEM),
+                      ChatMessage(role="user", content=cmp.summarizer_input(rest, previous, instructions))],
+            model=model, max_tokens=2048,
+        )
+        try:
+            resp = self.gateway.chat(provider, request, timeout_s=180.0)
+        except ProviderError as exc:
+            raise ChatLoopError(f"compaction failed: {exc}") from exc
+        self._record_usage(resp, "compaction")
+        if not resp.text.strip():
+            raise ChatLoopError("compaction failed: the summary model returned nothing")
+        merged_read = prev_read + [p for p in read if p not in prev_read]
+        merged_modified = prev_modified + [p for p in modified if p not in prev_modified]
+        self.history = cmp.apply_summary(self.history, cut, cmp.render_summary(resp.text, merged_read, merged_modified))
+        self.compactions += 1
+        after = self.context_report().used
+        self._notify("compaction", {"auto": auto, "before": before, "after": after, "model": f"{provider}/{model}",
+                                    "summarized": cut, "count": self.compactions})
+        return f"compacted: ~{before} -> ~{after} tokens, {cut} messages summarized by {provider}/{model}"
+
+    def _maybe_compact(self) -> None:
+        if not self.auto_compact or self.context_report().used < self.window - reserve_for(self.window):
+            return
+        try:
+            self.compact(auto=True)
+        except ChatLoopError as exc:
+            # a failed or pointless compaction must not stop the work: the provider's own overflow error is the backstop
+            self._notify("compaction_failed", {"error": str(exc)})
 
     def send(self, text: str, expanded: str | None = None) -> str:
         # one user turn: loops until the model answers without a tool call. `text` is what the person typed,
         # `expanded` is what the model gets (a skill, a command or attached files): quotes are checked against
         # the typed text only, otherwise the content of an attached file could pass as the person's words
         self.typed.append(text)
-        self.history.append(ChatMessage(role="user", content=expanded if expanded is not None else text))
+        self.history.append(ChatMessage(role="user", content=expanded if expanded is not None else text, typed=True))
         format_errors = 0
         for _ in range(self.max_steps):
-            resp = self.gateway.chat(
-                self.provider,
-                ChatRequest(
-                    messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
-                    tools=self.registry.specs() if self.native else [],
-                ),
-            )
-            self.prompt_tokens += resp.prompt_tokens
-            self.completion_tokens += resp.completion_tokens
-            self._notify("usage", {"input": resp.prompt_tokens, "output": resp.completion_tokens, "model": resp.model})
+            self._maybe_compact()
+            resp = self._chat()
+            self._record_usage(resp, "chat")
             if self.native:
                 self.history.append(ChatMessage(role="assistant", content=resp.text, tool_calls=resp.tool_calls))
                 if not resp.tool_calls:

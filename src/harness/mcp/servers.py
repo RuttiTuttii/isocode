@@ -162,6 +162,10 @@ class McpManager:
             raise ValueError(f"{server}.{tool} needs args: {', '.join(missing)}")
         return self.hub.call(server, tool, args)
 
+    def cached_tools(self) -> list[dict[str, Any]]:
+        # every tool schema that was already listed, the context meter counts what is NOT in the context
+        return [tool for tools in self._tools.values() for tool in tools]
+
     def close(self) -> None:
         for client in self._clients.values():
             client.close()

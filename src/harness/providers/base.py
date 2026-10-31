@@ -32,6 +32,8 @@ class ChatMessage(BaseModel):
     content: str
     tool_calls: list[ToolCallRequest] = Field(default_factory=list)
     tool_call_id: str = ""
+    # the person typed this one: compaction cuts only at such messages or at assistant messages, never inside a tool exchange
+    typed: bool = False
 
 
 class ChatRequest(BaseModel):
