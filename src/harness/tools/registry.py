@@ -1,0 +1,89 @@
+"""tool registry, schema check and dispatch, errors come back as results and never raise."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from harness.mcp.types import ToolResult
+from harness.tools.protocol import ToolCall
+from harness.tools.store import OutputStore
+
+
+@dataclass
+class ToolContext:
+    # what every tool may touch: the worktree jail, the output store and the files already read
+    root: Path
+    store: OutputStore
+    # path -> sha256 at read time, edits are refused for unread or changed files
+    reads: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Param:
+    type: type | tuple[type, ...]
+    doc: str
+    required: bool = True
+
+
+@dataclass
+class Tool:
+    name: str
+    doc: str
+    params: dict[str, Param]
+    fn: Callable[[ToolContext, dict[str, Any]], str]
+
+
+class Registry:
+    def __init__(self, ctx: ToolContext):
+        self.ctx = ctx
+        self._tools: dict[str, Tool] = {}
+
+    def add(self, tool: Tool) -> None:
+        if tool.name in self._tools:
+            raise ValueError(f"tool already registered: {tool.name}")
+        self._tools[tool.name] = tool
+
+    def names(self) -> list[str]:
+        return sorted(self._tools)
+
+    def prompt(self) -> str:
+        # short on purpose: name, one line, params, this text rides in every request
+        lines = ["tools (answer with a ```tool block holding {\"tool\": name, \"args\": {...}}):"]
+        for tool in self._tools.values():
+            params = ", ".join(f"{k}{'' if p.required else '?'}" for k, p in tool.params.items())
+            lines.append(f"- {tool.name}({params}): {tool.doc}")
+        return "\n".join(lines)
+
+    def call(self, call: ToolCall) -> ToolResult:
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return ToolResult(tool=call.name, ok=False, error=f"unknown tool: {call.name}")
+        error = self._check(tool, call.args)
+        if error:
+            return ToolResult(tool=call.name, ok=False, error=error)
+        try:
+            return ToolResult(tool=call.name, ok=True, result=tool.fn(self.ctx, call.args))
+        except Exception as exc:
+            # a failing tool is information for the model, not a reason to kill the chat
+            return ToolResult(tool=call.name, ok=False, error=f"{type(exc).__name__}: {exc}")
+
+    @staticmethod
+    def _check(tool: Tool, args: dict[str, Any]) -> str:
+        unknown = sorted(set(args) - set(tool.params))
+        if unknown:
+            return f"unknown args for {tool.name}: {', '.join(unknown)}"
+        for key, param in tool.params.items():
+            if key not in args:
+                if param.required:
+                    return f"missing arg for {tool.name}: {key}"
+                continue
+            value = args[key]
+            # bool is an int in python, a flag passed where a number is expected is a mistake
+            if isinstance(value, bool) and param.type is not bool:
+                return f"bad type for {tool.name}.{key}"
+            if not isinstance(value, param.type):
+                return f"bad type for {tool.name}.{key}"
+        return ""

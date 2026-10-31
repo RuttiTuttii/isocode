@@ -28,6 +28,11 @@ def line_hash(line: str) -> str:
     return hashlib.sha1(strip_ansi(line).encode()).hexdigest()[:3]
 
 
+def number_line(n: int, text: str) -> str:
+    # one model-facing row, shared by outputs and file reads so both quote the same way
+    return f"{n}:{line_hash(text)}  {redact(strip_ansi(text))}"
+
+
 @dataclass
 class Entry:
     # lines stay raw (ansi kept), numbering is added only when text goes to the model
@@ -87,7 +92,7 @@ class OutputStore:
         # model-facing text: "42:a3f  line", a hint only, tools take numbers and anchors, never this text
         entry = self.get(ref)
         rows = self._slice(entry, start, end if end is not None else len(entry.lines))
-        return "\n".join(f"{n}:{line_hash(text)}  {redact(strip_ansi(text))}" for n, text in rows)
+        return "\n".join(number_line(n, text) for n, text in rows)
 
     def tail(self, ref: str, n: int = STUB_FAIL_TAIL) -> str:
         # last n lines with their real numbers, so show_user can quote the same range
@@ -101,11 +106,7 @@ class OutputStore:
         except re.error as exc:
             raise ValueError(f"bad pattern {pattern!r}: {exc}") from exc
         entry = self.get(ref)
-        hits = [
-            f"{n}:{line_hash(text)}  {redact(strip_ansi(text))}"
-            for n, text in enumerate(entry.lines, 1)
-            if rx.search(strip_ansi(text))
-        ]
+        hits = [number_line(n, text) for n, text in enumerate(entry.lines, 1) if rx.search(strip_ansi(text))]
         return "\n".join(hits[:max_hits])
 
     def ui_lines(self, ref: str, start: int = 1, end: int | None = None) -> list[str]:
