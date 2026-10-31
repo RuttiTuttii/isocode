@@ -55,7 +55,11 @@ def _ask_terminal(questions: list[dict[str, Any]]) -> dict[str, str] | None:
 def _observer(args: argparse.Namespace):
     # snippets and the todo list reach the terminal, under --json they go to stderr so stdout stays one object
     def on_event(kind: str, payload: dict[str, Any]) -> None:
-        if kind == "snippet":
+        if kind == "tool_call_started":
+            tell(args, f"> {payload['tool']} {payload['args']}")
+        elif kind == "tool_call_finished" and not payload["ok"]:
+            tell(args, f"  failed: {payload['error']}")
+        elif kind == "snippet":
             nums = payload["numbers"]
             tell(args, f"--- {payload['title']} [{payload['kind']}] {payload['source']}:{nums[0]}-{nums[-1]}")
             for line in payload["lines"]:

@@ -73,3 +73,22 @@ def test_unknown_tool_and_crashing_tool_do_not_raise(tmp_path: Path) -> None:
 def test_prompt_lists_tools_and_marks_optional_args(tmp_path: Path) -> None:
     prompt = _registry(tmp_path).prompt()
     assert "echo(text, times?)" in prompt and "boom()" in prompt
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<｜DSML｜calls><｜DSML｜invoke name="show_user"></｜DSML｜invoke></｜DSML｜calls>',
+        '<tool_call>{"name": "x"}</tool_call>',
+        '<invoke name="run"><parameter name="cmd">ls</parameter></invoke>',
+        '{"function_call": {"name": "x"}}',
+    ],
+)
+def test_foreign_tool_syntax_is_a_format_error_not_a_final_answer(text: str) -> None:
+    with pytest.raises(ToolFormatError, match="another syntax"):
+        parse_tool_calls(text)
+
+
+def test_foreign_markers_next_to_a_valid_block_do_not_block_the_call() -> None:
+    text = 'I will not use <tool_call> tags.\n```tool\n{"tool": "a"}\n```'
+    assert parse_tool_calls(text) == [ToolCall("a", {})]

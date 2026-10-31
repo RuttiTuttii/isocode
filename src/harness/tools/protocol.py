@@ -11,6 +11,11 @@ from typing import Any
 _BLOCK = re.compile(r"```tool[ \t]*\r?\n(.*?)```", re.DOTALL)
 
 
+# a model that drifts to its own native syntax (deepseek DSML, xml invoke, openai-style function_call) would
+# otherwise look like a final answer: the turn would end with the raw markup printed as the reply
+_FOREIGN = re.compile(r"(?i)DSML|<\s*/?\s*(?:tool_call|function_call|invoke|antml:)|\"function_call\"|\binvoke name=")
+
+
 class ToolFormatError(ValueError):
     # the message goes back to the model verbatim, so it must say what to fix
     pass
@@ -25,7 +30,13 @@ class ToolCall:
 def parse_tool_calls(text: str, max_calls: int = 8) -> list[ToolCall]:
     # no tool block means the model is answering the user, an empty list is the normal end of a turn
     calls: list[ToolCall] = []
-    for raw in _BLOCK.findall(text):
+    blocks = _BLOCK.findall(text)
+    if not blocks and _FOREIGN.search(text):
+        raise ToolFormatError(
+            "that looks like a tool call in another syntax. use exactly a fenced block: "
+            '```tool\n{"tool": "<name>", "args": {...}}\n```'
+        )
+    for raw in blocks:
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
