@@ -127,6 +127,7 @@
     const from = typeof el._value === 'number' ? el._value : 0;
     el._value = to;
     cancelAnimationFrame(el._raf);
+    clearTimeout(el._settle);
     const d = ms('--dur-slower');
     if (from === to || d < 20 || document.hidden) {
       el.textContent = fmtNum(to);
@@ -140,6 +141,8 @@
       if (p < 1) el._raf = requestAnimationFrame(step);
     };
     el._raf = requestAnimationFrame(step);
+    // frames do not run in a background tab: the final value lands anyway
+    el._settle = setTimeout(() => { cancelAnimationFrame(el._raf); el.textContent = fmtNum(to); }, d + 120);
   }
 
   let announcer = null;
@@ -963,15 +966,17 @@
   function showScreen(node) {
     const old = screenEl;
     screenEl = node;
-    node.classList.add('screen', 'screen-in');
+    node.classList.add('screen');
+    // the entrance class goes away when it ends: a held transform would trap position: fixed children
+    const mount = () => { app.appendChild(node); replay(node, 'screen-in'); };
     if (old) {
       old.classList.add('screen-leaving');
       animateOut(old, 'screen-out', '--dur-fast').then(() => {
         old.remove();
-        if (screenEl === node) app.appendChild(node);
+        if (screenEl === node) mount();
       });
     } else {
-      app.appendChild(node);
+      mount();
     }
   }
 
@@ -1365,10 +1370,7 @@
     const next = shell.views[name].el;
     next.classList.remove('view-in-left', 'view-in-right');
     next.hidden = false;
-    if (dir) {
-      void next.offsetWidth;
-      next.classList.add(dir > 0 ? 'view-in-right' : 'view-in-left');
-    }
+    if (dir) replay(next, dir > 0 ? 'view-in-right' : 'view-in-left');
     if (shell.views[name].shown) shell.views[name].shown();
   }
 
@@ -2148,11 +2150,308 @@
     return v;
   }
 
-  // placeholder detail until the next part
-  function makeTicketDetail({ pane }) {
+  /* ==================== tickets: detail ==================== */
+
+  const REPLY_MAX = 2000;
+  const META_LABELS = { version: 'Версия', platform: 'Платформа' };
+
+  // meta arrives as a json string per the spec, an object is accepted too; anything else is ignored
+  function parseMeta(m) {
+    if (m && typeof m === 'object' && !Array.isArray(m)) return m;
+    try {
+      const o = JSON.parse(String(m || '{}'));
+      return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+    } catch (_) {
+      return {};
+    }
+  }
+  function normComment(c) {
+    return { id: Number(c.id) || 0, author: String(c.author || ''), is_admin: !!c.is_admin, body: String(c.body || ''), created_at: Number(c.created_at) || 0 };
+  }
+
+  function makeTicketDetail({ pane, onChange, close, focusRow }) {
     let current = null;
-    pane.appendChild(stateView({ art: 'ticket', title: 'Выбери обращение', text: 'Переписка и действия появятся здесь.' }));
-    return { open(id) { current = id; }, close() { current = null; }, isOpen: () => current != null };
+    let seq = 0;
+    let panel = null;
+    const drafts = new Map();
+
+    function emptyPanel() {
+      return h('div', { class: 'tk-panel tk-empty' }, stateView({ art: 'ticket', title: 'Выбери обращение', text: 'Слева список. Стрелки двигают выбор, Enter открывает.' }));
+    }
+    // the detail slides in from the right, a refresh of the same ticket only fades
+    function swap(node, cls) {
+      if (panel) panel.remove();
+      panel = node;
+      node.classList.add(cls || 'tk-panel-in');
+      pane.appendChild(node);
+    }
+    swap(emptyPanel(), 'tk-panel-fade');
+
+    function skeletonPanel() {
+      return h('div', { class: 'tk-panel', role: 'status', 'aria-label': 'Загрузка обращения' },
+        h('div', { class: 'tk-d-head' },
+          h('div', { class: 'tk-d-top' }, h('span', { class: 'skel m-shimmer w25' }), h('span', { class: 'skel pill m-shimmer' })),
+          h('span', { class: 'skel m-shimmer w80 skel-title' }),
+          h('span', { class: 'skel m-shimmer w40' })),
+        h('div', { class: 'tk-d-section' }, h('span', { class: 'skel m-shimmer w80' }), h('span', { class: 'skel m-shimmer w60' }), h('span', { class: 'skel m-shimmer w80' })));
+    }
+
+    async function open(id) {
+      current = id;
+      const s = ++seq;
+      swap(skeletonPanel());
+      let data;
+      try {
+        data = await api('GET', `/v1/admin/tickets/${encodeURIComponent(String(id))}`);
+      } catch (err) {
+        if (s !== seq || err.handled) return;
+        swap(h('div', { class: 'tk-panel' }, err.code === 'not_found'
+          ? stateView({ art: 'search', title: `Обращения #${id} нет`, text: 'Его могли удалить, или ссылка с ошибкой.', action: btn('К списку', { icon: 'chevronLeft', onClick: close }) })
+          : loadErrorState(err, () => open(id))), 'tk-panel-fade');
+        return;
+      }
+      if (s !== seq) return;
+      const raw = data && (data.ticket || data);
+      const comments = (Array.isArray(data && data.comments) ? data.comments : Array.isArray(raw && raw.comments) ? raw.comments : []).map(normComment);
+      swap(renderTicket(normTicket(raw || {}), comments), 'tk-panel-fade');
+    }
+
+    function authorName(c, t) {
+      if (!c.is_admin) return t.login || 'аноним';
+      const users = shell && shell.views.users.users;
+      const u = users && users.find((x) => x.id === c.author);
+      return u ? u.login : 'администратор';
+    }
+
+    function renderTicket(t, comments) {
+      const titleId = 'tk-title-' + t.id;
+      const p = h('article', { class: 'tk-panel', 'aria-labelledby': titleId });
+
+      // head: number, kind, status, title, who and when
+      const statusChipSlot = h('span');
+      const setStatusChip = () => clear(statusChipSlot).appendChild(chip(STATUS[t.status].label, STATUS[t.status].tone || 'dashed'));
+      setStatusChip();
+      const updatedEl = h('span', { class: 'num' });
+      const setUpdated = () => { updatedEl.textContent = 'обновлено ' + relTime(t.updated_at); updatedEl.title = fmtDateTime(t.updated_at); };
+      setUpdated();
+      const head = h('header', { class: 'tk-d-head' },
+        h('div', { class: 'tk-d-top' },
+          h('span', { class: 'tk-id mono', text: '#' + t.id }), kindChip(t.kind), statusChipSlot,
+          iconBtn('x', 'Закрыть обращение', close, 'tk-close')),
+        h('h2', { id: titleId, class: 'tk-d-title', text: t.title || 'Без заголовка' }),
+        h('div', { class: 'tk-d-meta' },
+          h('span', { class: 'tk-person' }, h('span', { class: 'tile sm', 'aria-hidden': 'true', text: ((t.login || '?')[0]).toUpperCase() }),
+            t.login ? h('span', { class: 'mono', text: t.login, title: t.login }) : h('span', { class: 'muted', text: 'аноним' })),
+          h('span', { class: 'num', title: fmtDateTime(t.created_at), text: 'создано ' + relTime(t.created_at) }),
+          updatedEl));
+
+      // status as a segmented control
+      const statusMsg = messageSlot();
+      const statusFx = h('span', { class: 'row-fx', 'aria-hidden': 'true' });
+      const seg = segmented({
+        label: 'Статус обращения', cls: 'md status-seg', value: t.status,
+        options: [{ value: 'open', label: 'Открыто' }, { value: 'in_progress', label: 'В работе' }, { value: 'closed', label: 'Закрыто' }],
+        onPick: (val) => setStatus(val)
+      });
+      const statusRow = h('div', { class: 'tk-d-section tk-status' },
+        h('div', { class: 'tk-status-row' }, h('span', { class: 't-label', text: 'Статус' }), seg.el, statusFx), statusMsg.el);
+
+      async function setStatus(val, fromBtn) {
+        const prev = t.status;
+        seg.setDisabled(true);
+        clear(statusFx).appendChild(spinner());
+        statusMsg.hide();
+        if (fromBtn) setLoading(fromBtn, true);
+        try {
+          await api('POST', `/v1/admin/tickets/${t.id}/status`, { status: val });
+        } catch (err) {
+          seg.setDisabled(false);
+          clear(statusFx);
+          if (fromBtn) setLoading(fromBtn, false);
+          if (err.handled) return;
+          statusMsg.show(notice('danger', errorText(err, { notFound: 'Обращение не найдено' })));
+          replay(seg.el, 'm-shake');
+          return;
+        }
+        if (fromBtn) setLoading(fromBtn, false);
+        seg.setDisabled(false);
+        t.status = val;
+        t.updated_at = Math.floor(Date.now() / 1000);
+        seg.set(val);
+        setStatusChip();
+        setUpdated();
+        clear(statusFx).appendChild(inkCheck('ok-check'));
+        setTimeout(() => clear(statusFx), 1800);
+        syncReply();
+        onChange(Object.assign({}, t), prev);
+        announce(`Статус #${t.id}: ${STATUS[val].label.toLowerCase()}`);
+      }
+
+      // password reset request: identity check first, then the same reset flow as in the users table
+      let resetCard = null;
+      if (t.kind === 'password_reset') {
+        const resetMsg = messageSlot();
+        const facts = h('dl', { class: 'facts' },
+          h('dt', { text: 'Логин' }), h('dd', { class: 'mono', text: t.login || 'не указан', title: t.login }),
+          h('dt', { text: 'Связь' }), h('dd', { text: t.contact || 'не указана' }));
+        const resetBtn = t.login ? btn(null, { variant: 'accent', icon: 'key', cls: 'reset-btn' }) : null;
+        if (resetBtn) {
+          const label = resetBtn.querySelector('.btn-label');
+          label.appendChild(h('span', { class: 'btn-text reset-text' }, 'Сбросить пароль для ', h('span', { class: 'mono', text: t.login })));
+          resetBtn.setAttribute('aria-label', 'Сбросить пароль для ' + t.login);
+          resetBtn.addEventListener('click', async () => {
+            resetMsg.hide();
+            const users = shell && shell.views.users;
+            if (!users) return;
+            setLoading(resetBtn, true);
+            const ready = await users.ensure();
+            setLoading(resetBtn, false);
+            if (!ready) { resetMsg.show(notice('danger', 'Список пользователей не загрузился. Повтори позже')); return; }
+            const row = users.rowFor(t.login);
+            if (!row) { resetMsg.show(notice('warn', `Пользователя ${t.login} нет. Ответь человеку через контакт и закрой обращение.`)); replay(resetCard, 'm-shake'); return; }
+            if (users.isMe(row.u)) { resetMsg.show(notice('warn', 'Это твоя учётная запись: смени пароль сам')); return; }
+            const done = await users.resetPassword(row, resetBtn, {
+              busy: (on) => setLoading(resetBtn, on),
+              fail: (text) => { resetMsg.show(notice('danger', text)); replay(resetCard, 'm-shake'); }
+            });
+            if (done && t.status !== 'closed') {
+              resetMsg.show(notice('ok', 'Пароль сброшен. Передашь его, закрой обращение.', btn('Закрыть обращение', { size: 'sm', onClick: (e) => setStatus('closed', e.currentTarget) })));
+            }
+          });
+        }
+        resetCard = h('div', { class: 'reset-card' },
+          h('div', { class: 'reset-head' }, h('span', { class: 'reset-ic' }, icon('shield')),
+            h('div', { class: 'reset-copy' },
+              h('strong', { text: t.user_id ? 'Запрос из учётной записи' : 'Анонимный запрос' }),
+              h('span', { text: t.login ? 'Проверь личность вне системы, потом сбрось пароль' : 'Логин не указан. Уточни его через контакт' }))),
+          facts, resetBtn, resetMsg.el);
+      }
+
+      // what the person sent: contact, app version, platform, then the text itself
+      const meta = parseMeta(t.meta);
+      const info = h('dl', { class: 'facts' });
+      if (t.contact && t.kind !== 'password_reset') add(info, [h('dt', { text: 'Связь' }), h('dd', { text: t.contact })]);
+      Object.keys(meta).slice(0, 8).forEach((k) => {
+        const val = meta[k];
+        const text = typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' ? String(val) : JSON.stringify(val);
+        add(info, [h('dt', { text: META_LABELS[k] || k }), h('dd', { class: 'mono', text: text.slice(0, 200) })]);
+      });
+      const bodyBlock = h('div', { class: 'tk-d-section' },
+        info.childNodes.length ? info : null,
+        h('div', { class: 'tk-text', text: t.body || 'Текста нет' }));
+
+      // the conversation
+      const count = h('span', { class: 'num' });
+      const thread = h('ol', { class: 'thread', 'aria-label': 'Переписка' });
+      const threadEmpty = h('p', { class: 'thread-empty muted', text: 'Ответов пока нет' });
+      const bubble = (c, fresh) => h('li', { class: 'bubble ' + (c.is_admin ? 'from-admin' : 'from-user') + (fresh ? ' m-rise flash-new' : '') },
+        h('div', { class: 'bubble-head' }, h('span', { class: 'bubble-who', text: authorName(c, t) }), h('time', { class: 'num', title: fmtDateTime(c.created_at), text: fmtTime(c.created_at) })),
+        h('div', { class: 'bubble-body', text: c.body }));
+      comments.forEach((c, i) => { const b = bubble(c); b.classList.add('m-rise'); b.style.setProperty('--i', String(Math.min(i, 8))); thread.appendChild(b); });
+      const syncCount = () => {
+        countTo(count, thread.children.length);
+        threadEmpty.hidden = thread.children.length > 0;
+      };
+      syncCount();
+      const threadBlock = h('section', { class: 'tk-d-section', 'aria-label': 'Переписка' },
+        h('h3', { class: 't-label thread-label' }, 'Переписка · ', count), thread, threadEmpty);
+
+      // reply box, or a plaque when the ticket is closed
+      const replySlot = h('div', { class: 'reply-slot' });
+      const ta = h('textarea', { class: 'input reply-ta', rows: 3, maxlength: REPLY_MAX, placeholder: 'Ответ человеку. Его увидит автор обращения', 'aria-label': 'Ответ', id: 'reply-' + t.id });
+      ta.value = drafts.get(t.id) || '';
+      const counter = h('span', { class: 'reply-count num', 'aria-live': 'polite' });
+      const send = btn('Отправить', { type: 'submit', variant: 'primary', size: 'sm', icon: 'send' });
+      const replyMsg = messageSlot();
+      const form = h('form', { class: 'reply', novalidate: true, 'aria-label': 'Ответ на обращение' },
+        replyMsg.el, ta,
+        h('div', { class: 'reply-foot' }, counter, h('span', { class: 'reply-hint', text: 'Ctrl+Enter' }), send));
+      const syncCounter = () => {
+        const n = ta.value.length;
+        counter.textContent = `${fmtNum(n)} / ${fmtNum(REPLY_MAX)}`;
+        counter.classList.toggle('warn', n > REPLY_MAX * 0.9);
+        send.disabled = !ta.value.trim();
+      };
+      syncCounter();
+      ta.addEventListener('input', () => { drafts.set(t.id, ta.value); syncCounter(); });
+      ta.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!send.disabled) form.requestSubmit(); }
+      });
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const text = ta.value;
+        if (!text.trim() || send.classList.contains('is-loading')) return;
+        setLoading(send, true);
+        replyMsg.hide();
+        let res;
+        try {
+          res = await api('POST', `/v1/admin/tickets/${t.id}/comments`, { body: text });
+        } catch (err) {
+          setLoading(send, false);
+          if (err.handled) return;
+          if (err.code === 'conflict') {
+            // the gateway says it is closed: show it as closed, the draft stays for later
+            const prev = t.status;
+            t.status = 'closed';
+            seg.set('closed');
+            setStatusChip();
+            syncReply();
+            onChange(Object.assign({}, t), prev);
+            replay(replySlot, 'm-shake');
+            return;
+          }
+          replyMsg.show(notice('danger', errorText(err, { notFound: 'Обращение не найдено' })));
+          replay(form, 'm-shake');
+          return;
+        }
+        setLoading(send, false);
+        const now = Math.floor(Date.now() / 1000);
+        const c = res && res.comment ? normComment(res.comment) : { id: 0, author: '', is_admin: true, body: text, created_at: now };
+        thread.appendChild(bubble(c, true));
+        syncCount();
+        ta.value = '';
+        drafts.delete(t.id);
+        syncCounter();
+        t.updated_at = now;
+        setUpdated();
+        onChange(Object.assign({}, t), null);
+        announce('Ответ отправлен');
+        ta.focus();
+      });
+      const plaque = h('div', { class: 'closed-plaque' }, icon('lock'),
+        h('span', { text: 'Обращение закрыто, ответить нельзя' }),
+        btn('Открыть снова', { size: 'sm', onClick: (e) => setStatus('open', e.currentTarget) }));
+      function syncReply() {
+        const node = t.status === 'closed' ? plaque : form;
+        if (replySlot.firstChild === node) return;
+        clear(replySlot).appendChild(node);
+        node.classList.remove('m-fade');
+        void node.offsetWidth;
+        node.classList.add('m-fade');
+      }
+      syncReply();
+
+      add(p, [head, statusRow, resetCard, bodyBlock, threadBlock, h('div', { class: 'tk-d-section tk-reply' }, replySlot)]);
+      [...p.children].forEach((c, i) => c.style.setProperty('--i', String(Math.min(i, 8))));
+
+      // Esc closes the detail unless a draft is being typed
+      p.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !layerStack.length && e.target !== ta) { e.preventDefault(); close(); }
+      });
+      return p;
+    }
+
+    return {
+      open,
+      isOpen: () => current != null,
+      close(prevId) {
+        if (current == null) return;
+        current = null;
+        seq++;
+        swap(emptyPanel(), 'tk-panel-fade');
+        if (prevId != null) focusRow(prevId);
+      }
+    };
   }
 
   document.addEventListener('DOMContentLoaded', main);
