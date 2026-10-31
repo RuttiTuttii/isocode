@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.mcp.types import ToolResult
+from harness.sandbox.types import SandboxRunner
 from harness.tools.protocol import ToolCall
 from harness.tools.store import OutputStore
 
@@ -19,6 +20,8 @@ class ToolContext:
     store: OutputStore
     # path -> sha256 at read time, edits are refused for unread or changed files
     reads: dict[str, str] = field(default_factory=dict)
+    # where commands run: sandbox in strict mode, the local backend in direct mode, none means no `run`
+    runner: SandboxRunner | None = None
 
 
 @dataclass
