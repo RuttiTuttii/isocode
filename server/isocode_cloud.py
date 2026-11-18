@@ -753,6 +753,56 @@ class Gateway:
         return requested if requested in allowed else None
 
 
+CHAT_ROLES = ("system", "user", "assistant", "tool")
+MAX_TOOLS = 64
+MAX_TOOLS_BYTES = 200_000
+
+
+def _message_size(m: dict) -> int:
+    # characters a message costs: its text plus the tool calls it carries
+    return len(m.get("content") or "") + (len(json.dumps(m["tool_calls"])) if m.get("tool_calls") else 0)
+
+
+def _clean_messages(messages: object) -> list[dict] | None:
+    """Keep only what the core sends: text, assistant tool calls, tool results by id. None means a bad body."""
+    if not isinstance(messages, list) or not messages:
+        return None
+    out: list[dict] = []
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") not in CHAT_ROLES:
+            return None
+        role, content = m["role"], m.get("content")
+        if role == "assistant" and m.get("tool_calls"):
+            calls = m["tool_calls"]
+            if not isinstance(calls, list) or not all(isinstance(c, dict) for c in calls):
+                return None
+            if content is not None and not isinstance(content, str):
+                return None
+            out.append({"role": role, "content": content, "tool_calls": calls})
+        elif role == "tool":
+            if not isinstance(content, str) or not isinstance(m.get("tool_call_id"), str):
+                return None
+            out.append({"role": role, "tool_call_id": m["tool_call_id"], "content": content})
+        else:
+            if not isinstance(content, str):
+                return None
+            out.append({"role": role, "content": content})
+    return out
+
+
+def _clean_tools(tools: object) -> list[dict] | None:
+    """Function schemas for native tool calls. Absent or empty is fine and means a plain chat, None is a bad body."""
+    if tools in (None, []):
+        return []
+    if not isinstance(tools, list) or len(tools) > MAX_TOOLS or len(json.dumps(tools)) > MAX_TOOLS_BYTES:
+        return None
+    for t in tools:
+        fn = t.get("function") if isinstance(t, dict) else None
+        if not (isinstance(t, dict) and t.get("type") == "function" and isinstance(fn, dict) and isinstance(fn.get("name"), str)):
+            return None
+    return tools
+
+
 def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1544,13 +1594,13 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             body = self._body()
             if body is None:
                 return
-            messages = body.get("messages")
-            if not isinstance(messages, list) or not messages or not all(
-                isinstance(m, dict) and isinstance(m.get("role"), str) and isinstance(m.get("content"), str)
-                for m in messages
-            ):
-                return self._error(400, "bad_request", "messages must be a non-empty list of {role, content}")
-            if sum(len(m["content"]) for m in messages) > 400_000:
+            messages = _clean_messages(body.get("messages"))
+            if messages is None:
+                return self._error(400, "bad_request", "messages must be a non-empty list of {role, content}, tool calls and results allowed")
+            tools = _clean_tools(body.get("tools"))
+            if tools is None:
+                return self._error(400, "bad_request", "tools must be a list of at most 64 function schemas under 200 kB")
+            if sum(_message_size(m) for m in messages) + len(json.dumps(tools)) > 400_000:
                 return self._error(413, "too_large", "prompt is too long")
             model = gw.resolve_model(str(body.get("model", "")))
             if model is None:
@@ -1569,11 +1619,17 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 requested = 1024
             payload = {
                 "model": model,
-                "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
+                "messages": messages,
                 "max_tokens": max(1, min(requested, s.max_tokens_cap, left)),
                 "temperature": body.get("temperature", 0.2),
                 "stream": False,
             }
+            if tools:
+                # native tool calls: schemas go up as they are, the model's calls come back in the answer
+                payload["tools"] = tools
+                choice = body.get("tool_choice")
+                if choice in ("auto", "none", "required") or isinstance(choice, dict):
+                    payload["tool_choice"] = choice
             if not gw.slots.acquire(timeout=30):
                 return self._error(503, "busy", "gateway is busy, retry in a few seconds")
             started = time.monotonic()
@@ -1596,12 +1652,15 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 return self._error(502, "upstream_error", f"model provider answered http {resp.status_code}")
             try:
                 data = resp.json()
-                data["choices"][0]["message"]["content"]
+                answer = data["choices"][0]["message"]
+                # a tool-call answer has content null, that is fine as long as the calls are there
+                if not isinstance(answer, dict) or not (isinstance(answer.get("content"), str) or answer.get("tool_calls")):
+                    raise ValueError("no content and no tool calls")
             except (ValueError, KeyError, IndexError, TypeError):
                 return self._error(502, "upstream_bad_shape", "model provider returned an unexpected answer")
             usage = data.get("usage") or {}
-            prompt = int(usage.get("prompt_tokens") or sum(len(m["content"]) for m in messages) // 4)
-            completion = int(usage.get("completion_tokens") or len(data["choices"][0]["message"]["content"]) // 4)
+            prompt = int(usage.get("prompt_tokens") or (sum(_message_size(m) for m in messages) + len(json.dumps(tools))) // 4)
+            completion = int(usage.get("completion_tokens") or _message_size(answer) // 4)
             gw.store.charge(row["id"], model, prompt, completion, resp.status_code, ms, self._client_ip())
             log("chat", token=row["label"], model=model, prompt=prompt, completion=completion, ms=ms)
             self._send(200, data, {"X-Isocode-Remaining": str(max(left - prompt - completion, 0))})
