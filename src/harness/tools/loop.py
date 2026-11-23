@@ -11,13 +11,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from harness.config import resolve_multiplier
 from harness.mcp.types import ToolResult
 from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError
 from harness.skills import SkillManager
 from harness.stream import clip_lines, redact
 from harness.tools import compact as cmp
 from harness.tools.chats import ChatStore
-from harness.tools.context import DEFAULT_WINDOW, ContextReport, build_report, keep_recent_for, reserve_for
+from harness.tools.context import (
+    DEFAULT_WINDOW, ContextReport, build_report, coerce_weighted_tokens, keep_recent_for, reserve_for,
+)
 from harness.tools.memory import memory_block
 from harness.tools.protocol import _BLOCK, ToolCall, ToolFormatError, format_result, parse_tool_calls
 from harness.tools.registry import Registry
@@ -83,6 +86,11 @@ class ChatLoop:
     skills: SkillManager | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    weighted_tokens: int = 0
+    # cost coefficient for the active model and optional per-model map from provider config
+    model_multiplier: float = 1.0
+    model_multipliers: dict[str, float] = field(default_factory=dict)
+    reasoning_effort: str = ""
     # tokens the model can read at once; compaction starts before the window minus a reserve is reached
     window: int = DEFAULT_WINDOW
     auto_compact: bool = True
@@ -146,9 +154,10 @@ class ChatLoop:
         deferred = sum(len(json.dumps(tool, ensure_ascii=False)) // 4 for tool in self.mcp.cached_tools()) if self.mcp else 0
         totals: dict[str, dict[str, int]] = {}
         for row in self.usage_log:
-            slot = totals.setdefault(row["kind"], {"input": 0, "output": 0, "calls": 0})
+            slot = totals.setdefault(row["kind"], {"input": 0, "output": 0, "weighted": 0, "calls": 0})
             slot["input"] += row["input"]
             slot["output"] += row["output"]
+            slot["weighted"] += int(row.get("weighted") or (row["input"] + row["output"]))
             slot["calls"] += 1
         stores = self.registry.ctx.memory.values()
         return build_report(
@@ -157,7 +166,12 @@ class ChatLoop:
             skills_block=parts["skills"], skills_count=sum(1 for s in (self.skills.skills if self.skills else []) if s.status == "on" and s.auto),
             memory_block=parts["memory"], memory_count=sum(len(s.list()) for s in stores), messages=self.history,
             measured=self.measured, deferred_mcp=deferred, usage=totals,
+            cost_multiplier=self.multiplier_for(self.model),
         )
+
+    def multiplier_for(self, model: str = "") -> float:
+        # per-model override wins over the loop's baseline multiplier
+        return resolve_multiplier(self.model_multipliers, model or self.model, self.model_multiplier)
 
     def _log(self, role: str, content: str, tool_name: str | None = None) -> None:
         # the saved copy is a convenience: a full disk or a locked database must never stop the work
@@ -171,13 +185,21 @@ class ChatLoop:
                 self._notify("history_failed", {"error": f"{type(exc).__name__}: {exc}"})
 
     def _record_usage(self, resp: ChatResponse, kind: str) -> None:
+        weight = self.multiplier_for(resp.model or self.model)
+        weighted = coerce_weighted_tokens(resp.prompt_tokens, resp.completion_tokens, weight)
         self.prompt_tokens += resp.prompt_tokens
         self.completion_tokens += resp.completion_tokens
-        self.usage_log.append({"kind": kind, "model": resp.model, "input": resp.prompt_tokens, "output": resp.completion_tokens})
+        self.weighted_tokens += weighted
+        self.usage_log.append({
+            "kind": kind, "model": resp.model, "input": resp.prompt_tokens,
+            "output": resp.completion_tokens, "weighted": weighted, "multiplier": weight,
+        })
         if kind == "chat":
             self.measured = resp.prompt_tokens
-        self._notify("usage", {"input": resp.prompt_tokens, "output": resp.completion_tokens, "model": resp.model,
-                               "kind": kind, "window": self.window, "used": self.measured})
+        self._notify("usage", {
+            "input": resp.prompt_tokens, "output": resp.completion_tokens, "weighted": weighted,
+            "multiplier": weight, "model": resp.model, "kind": kind, "window": self.window, "used": self.measured,
+        })
 
     @staticmethod
     def _is_overflow(exc: ProviderError) -> bool:
@@ -187,6 +209,7 @@ class ChatLoop:
         request = ChatRequest(
             messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
             tools=self.registry.specs() if self.native else [],
+            reasoning_effort=self.reasoning_effort,
         )
         try:
             return self.gateway.chat(self.provider, request)
@@ -204,7 +227,8 @@ class ChatLoop:
         return self.gateway.chat(
             self.provider,
             ChatRequest(messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
-                        tools=self.registry.specs() if self.native else []),
+                        tools=self.registry.specs() if self.native else [],
+                        reasoning_effort=self.reasoning_effort),
         )
 
     def _target(self) -> tuple[str, str]:

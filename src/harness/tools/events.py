@@ -167,7 +167,7 @@ def run_events(
     def turn(text: str) -> None:
         cancel.clear()
         started = time.monotonic()
-        tin, tout = loop.prompt_tokens, loop.completion_tokens
+        tin, tout, tweighted = loop.prompt_tokens, loop.completion_tokens, loop.weighted_tokens
         status, error = "ok", ""
         writer.emit("turn_started", text=text)
         try:
@@ -185,7 +185,9 @@ def run_events(
         except Exception as exc:  # a bug must reach the person as an error, not kill the chat process
             status, error = "error", f"{type(exc).__name__}: {exc}"
         writer.emit("turn_finished", status=status, error=error, seconds=round(time.monotonic() - started, 1),
-                    tokens_in=loop.prompt_tokens - tin, tokens_out=loop.completion_tokens - tout, model=loop.model)
+                    tokens_in=loop.prompt_tokens - tin, tokens_out=loop.completion_tokens - tout,
+                    tokens_weighted=loop.weighted_tokens - tweighted,
+                    cost_multiplier=loop.multiplier_for(loop.model), model=loop.model)
         context()
 
     writer.emit("chat_started", chat=session.session_id, mode=session.mode, tools="native" if loop.native else "text",
@@ -202,6 +204,9 @@ def run_events(
             if name == "quit":
                 break
             if name == "send":
+                effort = cmd.get("effort")
+                if isinstance(effort, str):
+                    loop.reasoning_effort = effort.strip()
                 text = str(cmd.get("text", "")).strip()
                 if text:
                     turn(text)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +32,15 @@ def message_tokens(message: ChatMessage) -> int:
     return estimate_tokens(message.content) + calls + 4
 
 
+def coerce_weighted_tokens(prompt: int, completion: int, multiplier: float = 1.0) -> int:
+    # same formula as the gateway: rounded up, at least 1 when any token was spent
+    raw = max(0, prompt) + max(0, completion)
+    if raw <= 0:
+        return 0
+    weight = multiplier if math.isfinite(multiplier) and multiplier > 0 else 1.0
+    return max(math.ceil(raw * weight), 1)
+
+
 @dataclass
 class Segment:
     name: str
@@ -48,6 +58,7 @@ class ContextReport:
     # mcp tool schemas that exist but are not in the context until the model asks for them
     deferred_mcp: int = 0
     usage: dict[str, dict[str, int]] = field(default_factory=dict)
+    cost_multiplier: float = 1.0
 
     @property
     def used(self) -> int:
@@ -68,6 +79,7 @@ class ContextReport:
             "deferred_mcp_tokens": self.deferred_mcp, "estimate": True,
             "segments": [{"name": s.name, "tokens": s.tokens, "detail": s.detail} for s in self.segments],
             "usage": self.usage,
+            "cost_multiplier": self.cost_multiplier,
         }
 
     def render(self) -> str:
@@ -84,14 +96,16 @@ class ContextReport:
         if self.deferred_mcp:
             rows.append(f"  {'mcp deferred':<22}{k(self.deferred_mcp):>8}  schemas not in context until needed")
         for kind, row in sorted(self.usage.items()):
-            rows.append(f"  billed {kind:<15}{k(row['input']):>8} in {k(row['output'])} out, {row['calls']} calls")
+            weighted = row.get("weighted", row["input"] + row["output"])
+            extra = f", weighted {k(weighted)} (x{self.cost_multiplier:g})" if self.cost_multiplier != 1.0 or weighted != row["input"] + row["output"] else ""
+            rows.append(f"  billed {kind:<15}{k(row['input']):>8} in {k(row['output'])} out, {row['calls']} calls{extra}")
         return "\n".join([head, *rows])
 
 
 def build_report(
     *, window: int, system_prompt: str, tools: dict[str, str], mcp_tool_names: set[str], skills_block: str,
     skills_count: int, memory_block: str, memory_count: int, messages: list[ChatMessage], measured: int,
-    deferred_mcp: int, usage: dict[str, dict[str, int]],
+    deferred_mcp: int, usage: dict[str, dict[str, int]], cost_multiplier: float = 1.0,
 ) -> ContextReport:
     builtin = {n: t for n, t in tools.items() if n not in mcp_tool_names}
     mcp = {n: t for n, t in tools.items() if n in mcp_tool_names}
@@ -109,5 +123,5 @@ def build_report(
         segments.append(Segment("memory", estimate_tokens(memory_block), f"{memory_count} entries"))
     detail = f"{len(messages)} messages" + (f", summary ~{summary_tokens}" if summary_tokens else "")
     segments.append(Segment("messages", chat_tokens, detail))
-    return ContextReport(window, segments, reserve_for(window), measured, deferred_mcp, usage)
+    return ContextReport(window, segments, reserve_for(window), measured, deferred_mcp, usage, cost_multiplier)
 

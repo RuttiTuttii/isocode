@@ -10,7 +10,7 @@
   import { runPrMerge } from "../lib/api";
   import type { AgentTurn, Block, ChoiceBlock, DelegationBlock, Inspectable, TaskBlock, Turn, TurnMeta, VerdictBlock } from "../lib/chat";
   import { markStates, type MarkState } from "../lib/marks";
-  import { resolveOffline } from "../lib/models";
+  import { efforts, formatMultiplier, resolveOffline } from "../lib/models";
   import { modelStore } from "../lib/models.svelte";
   import AgentMark from "./ui/AgentMark.svelte";
   import MarkTile from "./ui/MarkTile.svelte";
@@ -52,10 +52,12 @@
   // real counters tick on every chunk, the shown ones catch up in batches so the wheels roll in calm steps
   let tokIn = 0;
   let tokOut = 0;
+  let tokWeighted = 0;
   let shownIn = $state(0);
   let shownOut = $state(0);
+  let shownWeighted = $state(0);
   let contextUsed = $state(24_000);
-  let turnStart = { at: 0, tin: 0, tout: 0 };
+  let turnStart = { at: 0, tin: 0, tout: 0, tweighted: 0 };
   let pickResolve: ((id: string) => void) | null = null;
   let mergeResolve: (() => void) | null = null;
 
@@ -152,14 +154,17 @@
     else markTimer = setTimeout(apply, wait);
   }
 
-  function addTokens(input: number, output: number) {
+  function addTokens(input: number, output: number, weighted?: number, multiplier?: number) {
     tokIn += input;
     tokOut += output;
+    const raw = input + output;
+    const weight = multiplier ?? modelStore.currentMultiplier ?? 1;
+    tokWeighted += weighted ?? (raw > 0 ? Math.max(Math.ceil(raw * weight), 1) : 0);
     contextUsed += input + output;
   }
 
   function beginTurn() {
-    turnStart = { at: performance.now(), tin: tokIn, tout: tokOut };
+    turnStart = { at: performance.now(), tin: tokIn, tout: tokOut, tweighted: tokWeighted };
   }
 
   function endTurn(turn: AgentTurn) {
@@ -168,6 +173,7 @@
       seconds: Math.max(1, Math.round((performance.now() - turnStart.at) / 1000)),
       tokensIn: tokIn - turnStart.tin,
       tokensOut: tokOut - turnStart.tout,
+      tokensWeighted: tokWeighted - turnStart.tweighted,
       model: offlineNow ? "офлайн-режим" : (modelStore.effective?.model ?? ""),
     };
   }
@@ -215,9 +221,12 @@
       },
       list: () => currentAgent().blocks,
       mark: (state) => showMark(state),
-      usage: (input, output, used) => {
+      usage: (input, output, used, weighted, multiplier) => {
         tokIn += input;
         tokOut += output;
+        const raw = input + output;
+        const weight = multiplier ?? modelStore.currentMultiplier ?? 1;
+        tokWeighted += weighted ?? (raw > 0 ? Math.max(Math.ceil(raw * weight), 1) : 0);
         contextUsed = used ?? contextUsed + input + output;
       },
       finish: (meta?: Partial<TurnMeta>) => {
@@ -228,6 +237,7 @@
           if (meta.seconds !== undefined) turn.meta.seconds = Math.max(1, Math.round(meta.seconds));
           if (meta.tokensIn !== undefined) turn.meta.tokensIn = meta.tokensIn;
           if (meta.tokensOut !== undefined) turn.meta.tokensOut = meta.tokensOut;
+          if (meta.tokensWeighted !== undefined) turn.meta.tokensWeighted = meta.tokensWeighted;
           if (meta.model) turn.meta.model = meta.model === "offline" ? "офлайн-режим" : meta.model;
         }
       },
@@ -267,6 +277,7 @@
     atBottom = true;
     tokIn = 0;
     tokOut = 0;
+    tokWeighted = 0;
     contextUsed = 24_000;
     if (demo) {
       running = true;
@@ -398,6 +409,7 @@
     const { mode, window, autoCompact, history } = chatPrefs.value;
     const core = await startChatCore({
       root: projects.current?.path ?? config.root ?? ".", mode, provider: choice.provider, model: choice.model,
+      multiplier: modelStore.currentMultiplier, effort: efforts[effort]?.id,
       flags: { window, autoCompact, history },
       onEvent: (event) => chatReducer?.apply(event),
       onFailure: (message) => {
@@ -423,7 +435,7 @@
     addTokens(Math.ceil(text.length / 3), 0);
     chatReducer ??= createChatReducer(chatHost());
     const core = await openChat();
-    core.send(text);
+    core.send(text, efforts[effort]?.id);
   }
 
   function answerAsk(id: string, answers: Record<string, string> | null) {
@@ -490,6 +502,7 @@
     const tick = setInterval(() => {
       shownIn = tokIn;
       shownOut = tokOut;
+      shownWeighted = tokWeighted;
     }, 450);
     const observer = new ResizeObserver(() => {
       if (atBottom && scroller) scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
@@ -719,6 +732,9 @@
         <div class="usage" title="Токены в этой сессии">
           <span class="u"><svg viewBox="0 0 12 12"><path d="M6 10V2M2.5 5.5L6 2l3.5 3.5" /></svg><Odometer value={shownIn} label="входящих токенов" /></span>
           <span class="u"><svg viewBox="0 0 12 12"><path d="M6 2v8M2.5 6.5L6 10l3.5-3.5" /></svg><Odometer value={shownOut} label="исходящих токенов" /></span>
+          {#if shownWeighted > 0 && shownWeighted !== shownIn + shownOut}
+            <span class="u" title="Списано с учётом коэффициента модели {formatMultiplier(report?.cost_multiplier ?? modelStore.currentMultiplier ?? undefined)}">≈<Odometer value={shownWeighted} label="токенов с коэффициентом" /></span>
+          {/if}
         </div>
         <div class="pillwrap" class:show={showPill}>
           <div class="pillinner"><StatusPill state={pillState} detail={pillDetail} /></div>
@@ -744,7 +760,10 @@
                   <footer class="meta m-fade">
                     <span>{turn.meta.seconds} с</span><i></i>
                     <span class="t-num">↑ {turn.meta.tokensIn.toLocaleString("ru-RU")}</span>
-                    <span class="t-num">↓ {turn.meta.tokensOut.toLocaleString("ru-RU")}</span>{#if turn.meta.model}<i></i>
+                    <span class="t-num">↓ {turn.meta.tokensOut.toLocaleString("ru-RU")}</span>
+                    {#if turn.meta.tokensWeighted !== undefined && turn.meta.tokensWeighted !== turn.meta.tokensIn + turn.meta.tokensOut}
+                      <span class="t-num" title="Списано с учётом коэффициента модели">≈ {turn.meta.tokensWeighted.toLocaleString("ru-RU")}</span>
+                    {/if}{#if turn.meta.model}<i></i>
                     <span>{turn.meta.model}</span>{/if}
                   </footer>
                 {/if}

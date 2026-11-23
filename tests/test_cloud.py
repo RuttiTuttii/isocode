@@ -255,3 +255,97 @@ def test_core_adapter_gets_native_tool_calls_through_the_gateway(env):
         ChatRequest(messages=[ChatMessage(role="user", content="ls")], tools=[spec])
     )
     assert [(c.name, c.args) for c in reply.tool_calls] == [("run", {"command": "ls"})]
+
+
+def test_catalog_multipliers_and_weighted_billing(tmp_path):
+    catalog = {
+        "data": [
+            {"id": "cheap-1017", "context_window": 1000000, "max_output_tokens": 65536, "multiplier": 0.2, "supports_reasoning": True},
+            {"id": "heavy", "context_length": 200000, "multiplier": 2.0, "supports_reasoning": False},
+        ],
+        "models": [
+            {"slug": "cheap-1017", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"}]},
+        ],
+    }
+
+    class CatalogUpstream:
+        def __init__(self) -> None:
+            self.seen: list[dict] = []
+            self.models_status = 200
+            self.refuse_effort = False
+            outer = self
+
+            class H(BaseHTTPRequestHandler):
+                def log_message(self, *_a: object) -> None:
+                    pass
+
+                def do_GET(self) -> None:
+                    raw = json.dumps(catalog).encode()
+                    self.send_response(outer.models_status)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def do_POST(self) -> None:
+                    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    outer.seen.append(body)
+                    if outer.refuse_effort and "reasoning_effort" in body:
+                        raw = b'{"error":{"message":"unsupported reasoning_effort"}}'
+                        self.send_response(400)
+                    else:
+                        raw = json.dumps({
+                            "model": body["model"],
+                            "choices": [{"message": {"content": "ok"}}],
+                            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                        }).encode()
+                        self.send_response(200)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+            self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+            threading.Thread(target=self.server.serve_forever, daemon=True).start()
+            self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    upstream = CatalogUpstream()
+    try:
+        settings = cloud.Settings(
+            db_path=str(tmp_path / "cat.db"), port=0, upstream_url=upstream.url,
+            models=("cheap", "heavy"), max_tokens_cap=1000, model_multipliers="heavy=3.0",
+        )
+        store = cloud.Store(settings.db_path)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), cloud.make_handler(cloud.Gateway(settings, store)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            listed = httpx.get(f"{url}/v1/models").json()["data"]
+            by_id = {m["id"]: m for m in listed}
+            # cheap matched cheap-1017 prefix; heavy used ISOCODE_MODEL_MULTIPLIERS override
+            assert by_id["cheap"]["cost_multiplier"] == 0.2
+            assert by_id["cheap"]["context_length"] == 1000000
+            assert by_id["cheap"]["reasoning_efforts"] == ["low", "max"]
+            assert by_id["heavy"]["cost_multiplier"] == 3.0
+
+            token = store.issue("t", 100)
+            # 15 raw tokens * 0.2 = 3 billed tokens -> remaining 97; max_tokens scaled by int(100 / 0.2) -> capped at 1000
+            resp = chat(url, token, model="cheap", max_tokens=5000, reasoning_effort="max")
+            assert resp.status_code == 200
+            assert resp.headers["X-Isocode-Remaining"] == "97"
+            assert upstream.seen[-1]["reasoning_effort"] == "max"
+            assert upstream.seen[-1]["max_tokens"] == 500
+
+            # cached catalog keeps serving even when upstream /v1/models temporarily fails
+            upstream.models_status = 500
+            assert httpx.get(f"{url}/v1/models").json()["data"][0]["cost_multiplier"] == 0.2
+
+            # 400 on reasoning_effort retries automatically without the field
+            upstream.refuse_effort = True
+            retry_resp = chat(url, token, model="heavy", reasoning_effort="high")
+            assert retry_resp.status_code == 200
+            assert "reasoning_effort" not in upstream.seen[-1]
+            # 15 raw tokens * 3.0 = 45 -> remaining 97 - 45 = 52
+            assert retry_resp.headers["X-Isocode-Remaining"] == "52"
+        finally:
+            server.shutdown()
+    finally:
+        upstream.server.shutdown()

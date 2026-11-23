@@ -99,7 +99,7 @@ Model lists of the providers, the spec is in `docs/MODELS.md`. Every command tak
 
 - `harness models list [--provider NAME] [--timeout S] --json`
   - one request per provider, all in parallel, each limited to `--timeout` seconds (default 8, above 0 and at most 120). A hung provider does not delay the others. Without `--provider` every active provider is listed; `--provider` takes one provider, active or not.
-  - **ok:** `{"ok": true, "providers": [{"name", "protocol", "active", "primary", "reachable", "source", "reason", "error", "models": [{"id", "window", "local", "default"}]}]}`
+  - **ok:** `{"ok": true, "providers": [{"name", "protocol", "active", "primary", "reachable", "source", "reason", "error", "models": [{"id", "window", "local", "default"}]}]}` (catalog fields `cost_multiplier`, `max_output_tokens`, `supports_reasoning`, `reasoning_efforts` are added when provided by the server or config)
   - `source`: `live` (the server sent a list), `hint` (the server answered without a list, the built-in hints are shown and the interface must say so), `none` (no list, `models` is empty).
   - `reason` is set only with `source: none`: `unreachable` (no connection), `timeout`, `unauthorized` (http 401 or 403), `bad_response` (http 5xx, not json, or no model list in the answer). `reachable` is true whenever the server answered.
   - `window` is `context_length`, `context_window` or `max_context_length` from the model object when it is an integer, otherwise `null`.
@@ -231,7 +231,7 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 ## chat
 
-`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--web auto|on|off] [--context-window N] [--auto-compact on|off] [--history on|off] [--backend B] [--max-steps 20]`
+`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--web auto|on|off] [--context-window N] [--multiplier F] [--reasoning-effort E] [--auto-compact on|off] [--history on|off] [--backend B] [--max-steps 20]`
 
 - the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
 - `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
@@ -247,7 +247,7 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 - `web_fetch(url)`: public http(s) pages as text. the dns answer is judged, not the name: loopback, private, link-local, CGNAT and reserved ranges (including `::ffff:` forms) are refused, every redirect hop is checked again, at most 5 redirects, 1 MB, 15 s, text content types only. the result is marked as untrusted data and long pages go to an `out#N` ref. `--web auto` enables it in `direct` mode and in `strict` only when the configured sandbox network is not `none`, because the request leaves from the host and would step around a closed sandbox network. known gap: a dns answer can change between the check and the connection (rebinding).
 - `--mode strict` (default) runs commands in the configured sandbox backend. without any isolation the command fails with exit 2 and a hint to use `--mode direct`. `direct` runs commands locally in the project folder, without isolation.
 - with a message: one turn. without it: an interactive prompt, `/exit` or end of input leaves. under `--json` use a message, stdout carries one object.
-- **ok:** `{"ok": true, "replies": ["..."], "prompt_tokens": 14, "completion_tokens": 6}`
+- **ok:** `{"ok": true, "replies": ["..."], "prompt_tokens": 14, "completion_tokens": 6, "weighted_tokens": 4, "cost_multiplier": 0.2}`
 - **failure:** `{"ok": false, "error": "..."}`, exit 1 for the step limit or a model that keeps breaking the tool format, exit 2 for a missing config or sandbox.
 - not yet: no timeline events (`record_event`), no `--resume`. what the model sees of a chat lives only for the run, the saved copy is for search and reading.
 

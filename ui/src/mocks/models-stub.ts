@@ -15,7 +15,7 @@
 type Wire = { ok: boolean; [k: string]: unknown };
 type Protocol = "openai" | "anthropic" | "ollama";
 type Behavior = "live" | "hint" | "dead" | "unauthorized";
-interface Entry { id: string; window: number | null; local?: boolean }
+interface Entry { id: string; window: number | null; local?: boolean; cost_multiplier?: number }
 interface Flags { chat: string; providers: string }
 interface Prov {
   name: string; base_url: string; protocol_type: Protocol; is_active: boolean; default_model: string;
@@ -31,7 +31,11 @@ const sleep = (ms: number, signal?: AbortSignal) =>
     signal?.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
   });
 
-const ISOCODE: Entry[] = [{ id: "isocode-auto", window: null }, { id: "qwen3.8-flash", window: 131072 }, { id: "qwen3.8-coder", window: 262144 }];
+const ISOCODE: Entry[] = [
+  { id: "isocode-auto", window: null, cost_multiplier: 0.19 },
+  { id: "qwen3.8-flash", window: 131072, cost_multiplier: 0.7 },
+  { id: "qwen3.8-coder", window: 262144, cost_multiplier: 1 },
+];
 const ANTHROPIC: Entry[] = [{ id: "claude-opus-4-1", window: 200000 }, { id: "claude-sonnet-4-5", window: 200000 }, { id: "claude-haiku-4-5", window: 200000 }];
 const OPENROUTER: Entry[] = [{ id: "deepseek-v3.2", window: 128000 }, { id: "glm-4.6", window: 200000 }, { id: "kimi-k2", window: 131072 }, { id: "gpt-oss-120b", window: 131072 }];
 const OLLAMA: Entry[] = [{ id: "qwen3-coder:30b", window: 32768, local: true }, { id: "llama3.3:70b", window: 131072, local: true }, { id: "gemma3:12b", window: 131072, local: true }];
@@ -88,7 +92,13 @@ function listEntry(p: Prov, primary: string): Record<string, unknown> {
   }
   return {
     ...base, reachable: true, source: p.behavior, error: "", reason: "",
-    models: p.catalog.map((m) => ({ id: m.id, window: m.window, local: m.local === true || isLocal(p), default: m.id === p.default_model })),
+    models: p.catalog.map((m) => ({
+      id: m.id,
+      window: m.window,
+      local: m.local === true || isLocal(p),
+      default: m.id === p.default_model,
+      ...(m.cost_multiplier !== undefined ? { cost_multiplier: m.cost_multiplier } : {}),
+    })),
   };
 }
 

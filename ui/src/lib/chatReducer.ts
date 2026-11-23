@@ -4,7 +4,7 @@
 
 import type { ChatHost, StreamEvent } from "./events";
 import type {
-  Block, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, SnippetBlock, TextBlock, ToolCallBlock,
+  Block, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, SnippetBlock, TextBlock, ToolCallBlock, TurnMeta,
 } from "./chat";
 import type { ContextReportData, MentionItem, RunMode, SlashItem } from "./uiTypes";
 
@@ -283,14 +283,29 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         return;
       case "usage": {
         const used = event["kind"] !== "compaction" && typeof event["used"] === "number" && event["used"] > 0 ? event["used"] : undefined;
-        host.usage(asNumber(event["input"]), asNumber(event["output"]), used);
+        host.usage(
+          asNumber(event["input"]),
+          asNumber(event["output"]),
+          used,
+          typeof event["weighted"] === "number" ? event["weighted"] : undefined,
+          typeof event["multiplier"] === "number" ? event["multiplier"] : undefined,
+        );
         return;
       }
       case "turn_finished": {
         const status = asString(event["status"], "ok");
         if (status === "error" && asString(event["error"])) note("error", asString(event["error"]));
         if (status === "stopped") note("info", "Остановлено");
-        host.finish({ seconds: asNumber(event["seconds"]), tokensIn: asNumber(event["tokens_in"]), tokensOut: asNumber(event["tokens_out"]), model: asString(event["model"]) });
+        const finishMeta: Partial<TurnMeta> = {
+          seconds: asNumber(event["seconds"]),
+          tokensIn: asNumber(event["tokens_in"]),
+          tokensOut: asNumber(event["tokens_out"]),
+          model: asString(event["model"]),
+        };
+        if (typeof event["tokens_weighted"] === "number" && Number.isFinite(event["tokens_weighted"])) {
+          finishMeta.tokensWeighted = event["tokens_weighted"];
+        }
+        host.finish(finishMeta);
         host.mark(status === "error" ? "error" : "idle");
         calls.clear();
         return;

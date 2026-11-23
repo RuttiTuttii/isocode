@@ -351,3 +351,17 @@ def test_events_mode_keeps_stdout_clean_and_reports_startup_failures_as_an_envel
     assert main(["chat", "--events", "--root", str(tmp_path), "--mode", "direct"]) == 2
     (envelope,) = out.events
     assert envelope["ok"] is False and "harness init" in envelope["error"]
+
+
+def test_events_mode_emits_weighted_tokens_and_forwards_effort(tmp_path: Path, monkeypatch) -> None:
+    gw = _Gateway(ChatResponse(text="ok", model="m", prompt_tokens=10, completion_tokens=5))
+    fake_in, out, thread, result, _ = _start(
+        tmp_path, monkeypatch, gw, "--tools", "native", "--multiplier", "0.2", "--reasoning-effort", "high",
+    )
+    out.wait("chat_started")
+    mark = out.pos()
+    fake_in.push(cmd="send", text="hi", effort="max")
+    done = out.wait("turn_finished", mark)
+    assert done["tokens_weighted"] == 3 and done["cost_multiplier"] == 0.2
+    assert gw.requests[-1].reasoning_effort == "max"
+    _finish(fake_in, thread, result)

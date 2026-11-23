@@ -17,6 +17,7 @@ import functools
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -128,6 +129,8 @@ class Settings:
     max_update_mb: int = 300
     user_quota: int = 2_000_000         # lifetime budget of a registered user's gateway token
     user_daily: int = 500_000           # its daily cap; admins have no limit
+    model_multipliers: str = ""         # "model=0.1,other=0.5": overrides what the upstream catalog says about cost
+    catalog_ttl: int = 600              # seconds the upstream model catalog is trusted
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -140,6 +143,8 @@ class Settings:
             upstream_key=env("ISOCODE_UPSTREAM_KEY", ""),
             models=tuple(m.strip() for m in env("ISOCODE_MODELS", "").split(",") if m.strip()),
             max_tokens_cap=int(env("ISOCODE_MAX_TOKENS", cls.max_tokens_cap)),
+            model_multipliers=env("ISOCODE_MODEL_MULTIPLIERS", ""),
+            catalog_ttl=int(env("ISOCODE_CATALOG_TTL", cls.catalog_ttl)),
             concurrency=int(env("ISOCODE_CONCURRENCY", cls.concurrency)),
             open_signup=env("ISOCODE_OPEN_SIGNUP", "0") == "1",
             signup_quota=int(env("ISOCODE_SIGNUP_QUOTA", cls.signup_quota)),
@@ -379,8 +384,12 @@ class Store:
         left = Store.lifetime_left(row)
         return left if day is None else min(left, day)
 
-    def charge(self, token_id: str, model: str, prompt: int, completion: int, status: int, ms: int, ip: str = "") -> None:
-        total = prompt + completion
+    def charge(
+        self, token_id: str, model: str, prompt: int, completion: int, status: int, ms: int, ip: str = "", weight: float = 1.0,
+    ) -> None:
+        # the budget pays for tokens times the model's multiplier (rounded up, at least 1 for a real answer);
+        # usage_log keeps the raw counts
+        total = max(math.ceil((prompt + completion) * weight), 1) if prompt + completion else 0
         with self._conn() as c:
             c.execute("BEGIN IMMEDIATE")
             row = c.execute("SELECT day, day_used FROM tokens WHERE id=?", (token_id,)).fetchone()
@@ -733,12 +742,114 @@ def log(event: str, **fields: object) -> None:
     print(json.dumps({"ts": int(time.time()), "event": event, **fields}, ensure_ascii=False), file=sys.stderr, flush=True)
 
 
+def _positive_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def parse_multipliers(text: str) -> dict[str, float]:
+    # "a=0.1,b=0.5" -> {"a": 0.1, "b": 0.5}; malformed pieces are skipped, a bad number never reaches the budget
+    out: dict[str, float] = {}
+    for piece in text.split(","):
+        name, _, raw = piece.partition("=")
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        if name.strip() and math.isfinite(value) and 0 < value <= 100:
+            out[name.strip()] = value
+    return out
+
+
+class ModelCatalog:
+    """what the upstream says about its models: context window, cost multiplier, reasoning levels.
+
+    asked lazily and cached for `catalog_ttl` seconds; when the upstream does not answer, the last good copy keeps
+    serving and the next try waits a minute. no catalog at all means multiplier 1 and no window, the old behaviour."""
+
+    RETRY_S = 60
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._lock = threading.Lock()
+        self._items: dict[str, dict] = {}
+        self._fresh_until = 0.0
+
+    def _fetch(self) -> dict[str, dict] | None:
+        s = self.settings
+        if not s.upstream_url:
+            return None
+        headers = {"Authorization": f"Bearer {s.upstream_key}"} if s.upstream_key else {}
+        try:
+            resp = httpx.get(f"{s.upstream_url}/v1/models", headers=headers, timeout=5)
+            data = resp.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        if resp.status_code >= 400 or not isinstance(data, dict):
+            return None
+        levels: dict[str, list[str]] = {}
+        for item in data.get("models") if isinstance(data.get("models"), list) else []:
+            # some catalogs list the supported reasoning levels per slug next to the openai-style list
+            if isinstance(item, dict) and isinstance(item.get("slug"), str) and isinstance(item.get("supported_reasoning_levels"), list):
+                levels[item["slug"]] = [
+                    x["effort"] for x in item["supported_reasoning_levels"]
+                    if isinstance(x, dict) and isinstance(x.get("effort"), str)
+                ]
+        out: dict[str, dict] = {}
+        for item in data.get("data") if isinstance(data.get("data"), list) else []:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            mult = item.get("multiplier")
+            if mult is None:
+                mult = item.get("cost_multiplier")
+            out[item["id"]] = {
+                "context_length": next(
+                    (v for v in map(_positive_int, (item.get("context_window"), item.get("context_length"), item.get("max_input_tokens"))) if v),
+                    None,
+                ),
+                "max_output_tokens": _positive_int(item.get("max_output_tokens")),
+                "multiplier": float(mult) if isinstance(mult, (int, float)) and not isinstance(mult, bool) and math.isfinite(mult) and mult > 0 else None,
+                "supports_reasoning": item.get("supports_reasoning") is True,
+                "reasoning_efforts": levels.get(item["id"], []),
+            }
+        return out
+
+    def _items_now(self) -> dict[str, dict]:
+        now = time.monotonic()
+        with self._lock:
+            if now < self._fresh_until:
+                return self._items
+            fetched = self._fetch()
+            if fetched is not None:
+                self._items = fetched
+                self._fresh_until = now + self.settings.catalog_ttl
+            else:
+                self._fresh_until = now + self.RETRY_S
+            return self._items
+
+    def info(self, model: str) -> dict:
+        # exact id first, then a catalog id that starts with "<model>-" (the gateway says deepseek-v4.1-flash, the catalog
+        # says deepseek-v4.1-flash-1017); the owner's override wins over the catalog's multiplier
+        items = self._items_now()
+        meta = items.get(model)
+        if meta is None:
+            near = sorted(k for k in items if k.startswith(model + "-"))
+            meta = items.get(near[0]) if near else None
+        meta = dict(meta or {})
+        override = parse_multipliers(self.settings.model_multipliers).get(model)
+        meta["multiplier"] = override or meta.get("multiplier") or 1.0
+        return meta
+
+    def multiplier(self, model: str) -> float:
+        return self.info(model)["multiplier"]
+
+
 class Gateway:
     def __init__(self, settings: Settings, store: Store):
         self.settings = settings
         self.store = store
         store.settings = settings   # role quotas must come from the settings this gateway serves with
         self.slots = threading.BoundedSemaphore(settings.concurrency)
+        self.catalog = ModelCatalog(settings)
         base = settings.updates_dir or os.path.join(os.path.dirname(os.path.abspath(settings.db_path)), "updates")
         self.updates = base
         self.assets = os.path.join(os.path.dirname(base), "assets")   # static downloads for the app, e.g. portable git
@@ -891,7 +1002,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 self._send(200, {"ok": True, "upstream_configured": bool(gw.settings.upstream_url)})
             elif self.path == "/v1/models":
                 names = gw.settings.models or ("default",)
-                self._send(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in names]})
+                self._send(200, {"object": "list", "data": [self._model_view(m) for m in names]})
             elif self.path.startswith("/v1/assets/files/"):
                 self._serve_update_file(self.path[len("/v1/assets/files/"):], gw.assets)
             elif self.path.startswith("/v1/assets/"):
@@ -1231,6 +1342,19 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 return None
             s = gw.settings
             return gw.store.pool_left(self._client_ip(), s.guest_ip_daily, s.global_daily)
+
+        def _model_view(self, model: str) -> dict:
+            # id plus what the app needs to show a real window, reasoning levels and the cost of a token
+            meta = gw.catalog.info(model)
+            view: dict = {"id": model, "object": "model", "cost_multiplier": meta["multiplier"]}
+            if meta.get("context_length"):
+                view["context_length"] = meta["context_length"]
+            if meta.get("max_output_tokens"):
+                view["max_output_tokens"] = meta["max_output_tokens"]
+            view["supports_reasoning"] = bool(meta.get("supports_reasoning"))
+            if meta.get("reasoning_efforts"):
+                view["reasoning_efforts"] = meta["reasoning_efforts"]
+            return view
 
         def _quota_view(self, row: sqlite3.Row) -> dict:
             pool = self._pool_left(row)
@@ -1605,6 +1729,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             model = gw.resolve_model(str(body.get("model", "")))
             if model is None:
                 return self._error(400, "unknown_model", f"allowed models: {list(s.models)}")
+            weight = gw.catalog.multiplier(model)
             view = self._quota_view(row)
             left = view["remaining"]
             if left <= 0:
@@ -1620,7 +1745,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             payload = {
                 "model": model,
                 "messages": messages,
-                "max_tokens": max(1, min(requested, s.max_tokens_cap, left)),
+                "max_tokens": max(1, min(requested, s.max_tokens_cap, int(left / weight))),
                 "temperature": body.get("temperature", 0.2),
                 "stream": False,
             }
@@ -1630,16 +1755,20 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 choice = body.get("tool_choice")
                 if choice in ("auto", "none", "required") or isinstance(choice, dict):
                     payload["tool_choice"] = choice
+            effort = body.get("reasoning_effort")
+            if effort in ("none", "minimal", "low", "medium", "high", "max", "xhigh"):
+                # reasoning level from the app; anything else is dropped, the upstream keeps its default
+                payload["reasoning_effort"] = effort
             if not gw.slots.acquire(timeout=30):
                 return self._error(503, "busy", "gateway is busy, retry in a few seconds")
             started = time.monotonic()
             try:
-                resp = httpx.post(
-                    f"{s.upstream_url}/v1/chat/completions",
-                    json=payload,
-                    headers={"Authorization": f"Bearer {s.upstream_key}"} if s.upstream_key else {},
-                    timeout=120,
-                )
+                upstream_headers = {"Authorization": f"Bearer {s.upstream_key}"} if s.upstream_key else {}
+                resp = httpx.post(f"{s.upstream_url}/v1/chat/completions", json=payload, headers=upstream_headers, timeout=120)
+                if resp.status_code == 400 and "reasoning_effort" in payload:
+                    # a model without reasoning levels refuses the field: ask again without it, the level is a wish
+                    log("upstream_effort_refused", token=row["label"], model=model, effort=payload.pop("reasoning_effort"))
+                    resp = httpx.post(f"{s.upstream_url}/v1/chat/completions", json=payload, headers=upstream_headers, timeout=120)
             except httpx.HTTPError as exc:
                 log("upstream_unreachable", token=row["label"], error=str(exc)[:200])
                 return self._error(502, "upstream_unreachable", "model provider did not answer")
@@ -1661,9 +1790,9 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             usage = data.get("usage") or {}
             prompt = int(usage.get("prompt_tokens") or (sum(_message_size(m) for m in messages) + len(json.dumps(tools))) // 4)
             completion = int(usage.get("completion_tokens") or _message_size(answer) // 4)
-            gw.store.charge(row["id"], model, prompt, completion, resp.status_code, ms, self._client_ip())
-            log("chat", token=row["label"], model=model, prompt=prompt, completion=completion, ms=ms)
-            self._send(200, data, {"X-Isocode-Remaining": str(max(left - prompt - completion, 0))})
+            gw.store.charge(row["id"], model, prompt, completion, resp.status_code, ms, self._client_ip(), weight)
+            log("chat", token=row["label"], model=model, prompt=prompt, completion=completion, weight=weight, ms=ms)
+            self._send(200, data, {"X-Isocode-Remaining": str(max(left - math.ceil((prompt + completion) * weight), 0))})
 
     return Handler
 

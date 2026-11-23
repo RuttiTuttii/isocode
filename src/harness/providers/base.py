@@ -44,6 +44,8 @@ class ChatRequest(BaseModel):
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     # empty means plain chat, adapters that cannot do native tools must refuse instead of ignoring them
     tools: list[ToolSpec] = Field(default_factory=list)
+    # optional reasoning effort hint ("none", "low", "medium", "high", "max", "xhigh"); empty leaves provider default
+    reasoning_effort: str = ""
 
 
 class ChatResponse(BaseModel):

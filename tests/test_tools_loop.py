@@ -233,3 +233,22 @@ def test_memory_in_the_prompt_is_announced_at_the_start_of_the_turn(tmp_path: Pa
     used = [p for k, p in events if k == "memory_used"]
     assert used == [{"entries": [{"id": "p1", "scope": "project", "source": "user_said", "text": "tests run with pytest", "quote": "pytest"}]}]
     assert reg.ctx.chat == ""
+
+
+def test_weighted_tokens_and_reasoning_effort_work_locally(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
+    script = _Script("hello")
+    loop = _loop(
+        tmp_path, script, model_multiplier=0.2, model_multipliers={"m": 0.19},
+        reasoning_effort="high", observer=lambda k, p: events.append((k, p)),
+    )
+    assert loop.send("hi") == "hello"
+    # (10 + 5) * 0.19 = 2.85 -> ceil = 3
+    assert loop.weighted_tokens == 3
+    assert script.requests[0].reasoning_effort == "high"
+    usage_events = [p for k, p in events if k == "usage"]
+    assert usage_events[0]["weighted"] == 3 and usage_events[0]["multiplier"] == 0.19
+    report = loop.context_report().as_dict()
+    assert report["cost_multiplier"] == 0.19
+    assert report["usage"]["chat"]["weighted"] == 3
+    assert "weighted 3 (x0.19)" in loop.context_report().render()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import math
 import re
 from pathlib import Path
 from typing import Literal
@@ -96,12 +97,26 @@ class ProviderConfig(BaseModel):
     fallback: str = ""
     # tokens the model can read at once, 0 means unknown and the chat falls back to 128000; --context-window overrides it
     context_window: int = Field(default=0, ge=0)
+    # optional local cost coefficients per model ("deepseek-v4.1-flash": 0.19) for local token accounting
+    model_multipliers: dict[str, float] = Field(default_factory=dict)
 
     @field_validator("base_url")
     @classmethod
     def _strip_slash(cls, value: str) -> str:
         # trailing slashes cause double // in urls, just drop them
         return value.rstrip("/")
+
+    @field_validator("model_multipliers")
+    @classmethod
+    def _check_multipliers(cls, value: dict[str, float]) -> dict[str, float]:
+        # keep only finite positive weights within reasonable bounds
+        cleaned: dict[str, float] = {}
+        for name, weight in value.items():
+            key = name.strip()
+            if not key or isinstance(weight, bool) or not math.isfinite(weight) or not (0 < weight <= 100):
+                raise ValueError(f"bad model multiplier for {name!r}: {weight!r}")
+            cleaned[key] = float(weight)
+        return cleaned
 
 
 class ProjectConfig(BaseModel):
@@ -168,6 +183,16 @@ def resolve_model(config: HarnessConfig, provider_name: str, requested: str = "d
         if provider.name == provider_name and provider.default_model:
             return provider.default_model
     return requested or "default"
+
+
+def resolve_multiplier(multipliers: dict[str, float], model: str, fallback: float = 1.0) -> float:
+    # exact model id first, then "<model>-" prefix match, otherwise fallback
+    if model in multipliers:
+        return multipliers[model]
+    for prefix in sorted(multipliers):
+        if model.startswith(prefix + "-"):
+            return multipliers[prefix]
+    return fallback
 
 
 def load_config(path: str | Path) -> HarnessConfig:

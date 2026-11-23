@@ -99,6 +99,8 @@ class OpenAIAdapter:
         }
         if request.tools:
             payload["tools"] = wire_tools(request.tools)
+        if request.reasoning_effort:
+            payload["reasoning_effort"] = request.reasoning_effort
         started = time.monotonic()
         try:
             resp = httpx.post(
@@ -107,6 +109,15 @@ class OpenAIAdapter:
                 headers=self._headers(),
                 timeout=timeout_s,
             )
+            if resp.status_code == 400 and "reasoning_effort" in payload:
+                # models without reasoning levels reject the field; retry once without it
+                payload.pop("reasoning_effort")
+                resp = httpx.post(
+                    f"{self.base_url}/v1/chat/completions",
+                    json=payload,
+                    headers=self._headers(),
+                    timeout=timeout_s,
+                )
         except httpx.HTTPError as exc:
             raise ProviderError(self.name, f"network failure: {exc}") from exc
         elapsed_ms = int((time.monotonic() - started) * 1000)

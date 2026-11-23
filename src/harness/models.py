@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import re
 import threading
 import time
@@ -23,7 +24,7 @@ import httpx
 import yaml
 from pydantic import ValidationError
 
-from harness.config import HarnessConfig, ProviderConfig, load_config
+from harness.config import HarnessConfig, ProviderConfig, load_config, resolve_multiplier
 from harness.providers.base import ChatMessage, ChatRequest, ProviderError
 from harness.providers.gateway import Gateway
 from harness.providers.scraper import family_hints
@@ -143,11 +144,48 @@ def coerce_count(value: object) -> int:
     return 0
 
 
+def coerce_positive_int(value: object) -> int | None:
+    # положительное целое без bool
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def coerce_multiplier(item: dict) -> float | None:
+    # коэффициент стоимости токенов из cost_multiplier или multiplier
+    raw = item.get("cost_multiplier")
+    if raw is None:
+        raw = item.get("multiplier")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = float(raw)
+        if math.isfinite(value) and 0 < value <= 100:
+            return value
+    return None
+
+
+def coerce_efforts(item: dict) -> list[str]:
+    # допустимые уровни рассуждения модели, без дублей и управляющих символов
+    raw = item.get("reasoning_efforts")
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for entry in raw[:12]:
+        if isinstance(entry, str):
+            text = clean_text(entry, 24)
+            if text and text not in out:
+                out.append(text)
+    return out
+
+
 @dataclass
 class ModelEntry:
-    # одна модель: id уже очищен, window из ответа сервера или None
+    # одна модель: id уже очищен, window и метаданные каталога из ответа сервера или None
     id: str
     window: int | None = None
+    cost_multiplier: float | None = None
+    max_output_tokens: int | None = None
+    supports_reasoning: bool = False
+    reasoning_efforts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -231,7 +269,14 @@ def _entries(items: list, keys: tuple[str, ...]) -> list[ModelEntry]:
         model_id = coerce_model_id(_first_str(item, keys))
         if model_id is None or model_id in found:
             continue
-        found[model_id] = ModelEntry(id=model_id, window=coerce_window(item))
+        found[model_id] = ModelEntry(
+            id=model_id,
+            window=coerce_window(item),
+            cost_multiplier=coerce_multiplier(item),
+            max_output_tokens=coerce_positive_int(item.get("max_output_tokens")),
+            supports_reasoning=item.get("supports_reasoning") is True,
+            reasoning_efforts=coerce_efforts(item),
+        )
         if len(found) >= MODEL_COUNT_MAX:
             break
     return sorted(found.values(), key=lambda entry: entry.id)
@@ -293,6 +338,26 @@ def _run_parallel(providers: list[ProviderConfig], timeout_s: float) -> list[Dis
     return [slot if slot is not None else _none("timeout", f"{timeout_s:g} s") for slot in slots]
 
 
+def _model_row(provider: ProviderConfig, m: ModelEntry, local: bool) -> dict:
+    # базовый контракт модели всегда один; поля каталога добавляем только когда они есть у провайдера или в конфиге
+    row: dict = {
+        "id": m.id,
+        "window": m.window,
+        "local": local,
+        "default": m.id == provider.default_model,
+    }
+    multiplier = resolve_multiplier(provider.model_multipliers, m.id, 0.0) or m.cost_multiplier
+    if multiplier is not None:
+        row["cost_multiplier"] = multiplier
+    if m.max_output_tokens is not None:
+        row["max_output_tokens"] = m.max_output_tokens
+    if m.supports_reasoning:
+        row["supports_reasoning"] = True
+    if m.reasoning_efforts:
+        row["reasoning_efforts"] = m.reasoning_efforts
+    return row
+
+
 def list_rows(
     config: HarnessConfig, providers: list[ProviderConfig], timeout_s: float
 ) -> list[dict]:
@@ -311,15 +376,7 @@ def list_rows(
             "source": result.source,
             "error": scrub(result.error, [provider.api_key]),
             "reason": result.reason,
-            "models": [
-                {
-                    "id": m.id,
-                    "window": m.window,
-                    "local": local,
-                    "default": m.id == provider.default_model,
-                }
-                for m in result.models
-            ],
+            "models": [_model_row(provider, m, local) for m in result.models],
         })
     return rows
 
