@@ -67,9 +67,11 @@ def write_default_config(path: str | Path) -> Path:
     # minimal working config rendered from code defaults, no repo files needed
     import yaml
 
+    from harness import gitprovision
     from harness.config import HarnessConfig
 
     data = HarnessConfig().model_dump()
+    data["cloud"] = {"url": gitprovision.DEFAULT_SERVICE_URL}
     data["providers"] = [
         {
             "name": "local-ollama",

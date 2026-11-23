@@ -86,3 +86,12 @@ def test_real_env_beats_secrets_file_and_model_default(tmp_path, monkeypatch):
     assert resolve_model(config, "p", "default") == "dm"
     assert resolve_model(config, "p", "explicit") == "explicit"
     assert resolve_model(config, "other", "default") == "default"
+
+
+def test_write_default_config_sets_default_cloud_url(tmp_path):
+    from harness import gitprovision
+    from harness.cli import write_default_config
+    from harness.config import load_config
+
+    path = write_default_config(tmp_path / "config.yaml")
+    assert load_config(path).cloud.url == gitprovision.DEFAULT_SERVICE_URL
