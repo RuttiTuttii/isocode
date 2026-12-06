@@ -12,7 +12,7 @@ export const efforts = [
 
 // ---- shapes -------------------------------------------------------------------------------------------------
 
-export type Protocol = "openai" | "anthropic" | "ollama";
+export type Protocol = "openai" | "anthropic" | "ollama" | "openai-responses" | "chatgpt";
 // live: the server gave the list; hint: the server answered but the list is the app's built-in one; none: no answer
 export type Source = "live" | "hint" | "none";
 
@@ -83,7 +83,7 @@ function cleanId(value: unknown): string | null {
   return value;
 }
 
-const asProtocol = (v: unknown): Protocol => (v === "anthropic" || v === "ollama" ? v : "openai");
+const asProtocol = (v: unknown): Protocol => (v === "anthropic" || v === "ollama" || v === "openai-responses" || v === "chatgpt" ? v : "openai");
 
 export function parseFailure(wire: unknown): CoreFailure {
   const p = isObj(wire) ? wire : {};
@@ -196,7 +196,9 @@ export function validUrl(url: string): boolean {
   }
 }
 
-export const PROTOCOL_LABEL: Record<Protocol, string> = { openai: "OpenAI-протокол", anthropic: "Anthropic", ollama: "Ollama" };
+export const PROTOCOL_LABEL: Record<Protocol, string> = {
+  openai: "OpenAI-протокол", anthropic: "Anthropic", ollama: "Ollama", "openai-responses": "OpenAI Responses", chatgpt: "Вход через ChatGPT",
+};
 
 // the name a new provider is saved under: `provider add` replaces an entry of the same name, so a taken one gets -2, -3
 export function uniqueProviderName(base: string, taken: string[]): string {

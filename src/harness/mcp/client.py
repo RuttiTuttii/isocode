@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import threading
@@ -14,7 +15,9 @@ from typing import Any
 
 from harness.mcp.types import ToolResult
 
-PROTOCOL_VERSION = "2024-11-05"
+# offered in initialize; whatever date-shaped version the server answers is accepted and kept
+PROTOCOL_VERSION = "2025-06-18"
+_VERSION = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # limits and close timings follow opencode's stdio transport
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 STDERR_TAIL = 1000
@@ -29,7 +32,56 @@ class McpError(RuntimeError):
     pass
 
 
-class StdioMcpClient:
+def initialize_params() -> dict[str, Any]:
+    return {"protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "isocode", "version": "0.2"}}
+
+
+def negotiate_version(name: str, info: Any) -> str:
+    # the server answers with the version it will speak, it may be older than the offered one
+    version = info.get("protocolVersion") if isinstance(info, dict) else None
+    if version is None:
+        # a lax server that leaves it out is taken to speak what was offered
+        return PROTOCOL_VERSION
+    if not isinstance(version, str) or not _VERSION.match(version):
+        raise McpError(f"mcp server {name}: initialize answered with an unusable protocolVersion")
+    return version
+
+
+class McpClient:
+    # what the stdio and http clients share: paged tools/list and tools/call on top of request()
+    name: str
+    server_info: dict[str, Any]
+
+    def ensure_started(self) -> None:
+        raise NotImplementedError
+
+    def request(self, method: str, params: dict[str, Any] | None = None, timeout_s: float | None = None) -> Any:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        raise NotImplementedError
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        self.ensure_started()
+        tools: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(50):
+            result = self.request("tools/list", {"cursor": cursor} if cursor else {})
+            tools.extend(t for t in result.get("tools", []) if isinstance(t, dict) and isinstance(t.get("name"), str))
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return tools
+        raise McpError(f"mcp server {self.name}: tools/list paging did not end")
+
+    def call_tool(self, tool: str, args: dict[str, Any], timeout_s: float | None = None) -> dict[str, Any]:
+        self.ensure_started()
+        result = self.request("tools/call", {"name": tool, "arguments": args}, timeout_s)
+        if not isinstance(result, dict):
+            raise McpError(f"mcp server {self.name}: tools/call returned {type(result).__name__}")
+        return result
+
+
+class StdioMcpClient(McpClient):
     def __init__(
         self,
         name: str,
@@ -52,6 +104,7 @@ class StdioMcpClient:
         self._stderr: deque[str] = deque(maxlen=STDERR_TAIL)
         self._error = ""
         self.server_info: dict[str, Any] = {}
+        self.protocol_version = ""
 
     # lifecycle
 
@@ -70,10 +123,8 @@ class StdioMcpClient:
         threading.Thread(target=self._read_stdout, daemon=True).start()
         threading.Thread(target=self._read_stderr, daemon=True).start()
         try:
-            info = self.request("initialize", {
-                "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-                "clientInfo": {"name": "isocode", "version": "0.2"},
-            })
+            info = self.request("initialize", initialize_params())
+            self.protocol_version = negotiate_version(self.name, info)
             self.server_info = info.get("serverInfo", {}) if isinstance(info, dict) else {}
             self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         except McpError:
@@ -227,25 +278,6 @@ class StdioMcpClient:
             self._proc = None
             self.start()
 
-    def list_tools(self) -> list[dict[str, Any]]:
-        self.ensure_started()
-        tools: list[dict[str, Any]] = []
-        cursor: str | None = None
-        for _ in range(50):
-            result = self.request("tools/list", {"cursor": cursor} if cursor else {})
-            tools.extend(t for t in result.get("tools", []) if isinstance(t, dict) and isinstance(t.get("name"), str))
-            cursor = result.get("nextCursor")
-            if not cursor:
-                return tools
-        raise McpError(f"mcp server {self.name}: tools/list paging did not end")
-
-    def call_tool(self, tool: str, args: dict[str, Any], timeout_s: float | None = None) -> dict[str, Any]:
-        self.ensure_started()
-        result = self.request("tools/call", {"name": tool, "arguments": args}, timeout_s)
-        if not isinstance(result, dict):
-            raise McpError(f"mcp server {self.name}: tools/call returned {type(result).__name__}")
-        return result
-
 
 def result_text(result: dict[str, Any]) -> tuple[bool, str]:
     # mcp content blocks to plain text, images and other binary parts are named but never inlined
@@ -267,8 +299,8 @@ def result_text(result: dict[str, Any]) -> tuple[bool, str]:
 
 
 class McpProvider:
-    # adapter so a stdio server plugs into the existing Hub with its breaker and fallbacks
-    def __init__(self, client: StdioMcpClient):
+    # adapter so a stdio or http server plugs into the existing Hub with its breaker and fallbacks
+    def __init__(self, client: McpClient):
         self.client = client
         self.name = client.name
 

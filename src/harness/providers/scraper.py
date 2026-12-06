@@ -9,6 +9,8 @@ _FALLBACK_FAMILIES: dict[str, list[str]] = {
     "openai": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
     "anthropic": ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"],
     "ollama": ["llama3.1:8b", "qwen2.5:7b", "mistral:7b"],
+    "openai-responses": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+    "chatgpt": ["gpt-5", "gpt-5-mini"],
 }
 
 # tiny probe message so ping-by-chat does not burn many tokens

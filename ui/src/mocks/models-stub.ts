@@ -13,7 +13,7 @@
 //   pulling    a download stops at 45%         pullfail  a download fails at 62%      testfail  the test of an unsaved provider is refused
 
 type Wire = { ok: boolean; [k: string]: unknown };
-type Protocol = "openai" | "anthropic" | "ollama";
+type Protocol = "openai" | "anthropic" | "ollama" | "openai-responses" | "chatgpt";
 type Behavior = "live" | "hint" | "dead" | "unauthorized";
 interface Entry { id: string; window: number | null; local?: boolean }
 interface Flags { chat: string; providers: string }

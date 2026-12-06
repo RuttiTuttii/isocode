@@ -119,7 +119,7 @@ Model lists of the providers, the spec is in `docs/MODELS.md`. Every command tak
 
 - `harness provider test` checks a provider and saves nothing: no config or secrets write, the key from stdin only.
   - by name: `--name N [--model M] [--probe]`, the saved key and settings are used.
-  - without saving: `--base-url U --protocol openai|anthropic|ollama [--key-stdin] [--model M] [--probe]`.
+  - without saving: `--base-url U --protocol openai|anthropic|ollama|openai-responses|chatgpt [--key-stdin] [--model M] [--probe]`.
   - `--name` and `--base-url` are exclusive, `--name` does not combine with `--protocol` or `--key-stdin`.
   - **ok:** `{"ok": true, "reachable": true, "latency_ms": 123, "source": "live", "models_count": 3, "models": ["a", "b", "c"], "probe": {"ok": true, "ms": 900, "error": ""}}`. `models` holds at most 50 ids, `models_count` counts all of them (up to 500). `source` can be `hint` as in `models list`.
   - `probe` appears only with `--probe`: one request with one user message `ping` and `max_tokens` 8. The model is `--model`, else the saved `default_model`, else the first listed model. A failed probe does not fail the command: `probe.ok` is false and `probe.error` says why. The ollama adapter does not send `max_tokens`, so its probe is not capped.
@@ -150,6 +150,23 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 - `worker fix` needs a model: with no active provider it fails with exit 1, `--offline` is refused.
 - `--provider NAME` is used as given. It is not checked against the config or the active flag before the run starts, so the interface must pass a name from the `models list` output.
 - `--model` defaults to the `default_model` of the chosen provider when it is `default` or empty.
+
+---
+
+## chatgpt login / logout / status / models
+
+Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. Tokens never appear in stdout, stderr, json or an error text.
+
+- `harness chatgpt login [--no-browser] [--port N] [--timeout S] [--model M] [--primary] [--root R] [--config C] --json`
+  - opens the browser (also prints the url to stderr), waits for the loopback callback on `127.0.0.1:N` (default 1455, another free port if it is taken), exchanges the code and saves the tokens to `$HARNESS_HOME/chatgpt_auth.json` (0600). `--no-browser` only prints the url. `--timeout` is how long it waits, default 600.
+  - then it creates or updates the provider `chatgpt` (`protocol_type: chatgpt`, `base_url: https://api.openai.com/v1`, no key) in the config. other providers keep their `is_active`; a new entry goes last, `--primary` moves it to the front. `--model` sets `default_model`, otherwise the first model the account lists (empty if the list is unavailable).
+  - **ok:** `{"ok": true, "provider": "chatgpt", "email", "plan_usage", "first_sign_in", "model", "config", "created"}`. `plan_usage` false means the plan scope was not granted.
+  - **errors:** `auth_error` (denied, timeout, state or id token mismatch, failed code exchange; exit 1), `config_error` (signed in, provider not saved; exit 1).
+- `harness chatgpt logout --json` revokes the refresh token and clears the saved tokens, the config stays. **ok:** `{"ok": true, "signed_in": false, "revoked": bool}`; `revoked` false means the server did not confirm, the local tokens are cleared anyway. exit 0 also when nobody was signed in.
+- `harness chatgpt status --json` -> `{"ok": true, "signed_in", "email", "plan_usage", "expires_at", "expires_in_s"}`. `expires_*` describe the access token (it is refreshed on use), null when not signed in. exit 0 in both states.
+- `harness chatgpt models --json` -> `{"ok": true, "models": [{"slug", "name"}]}`, only models the account lists. **errors:** `not_signed_in` (exit 2), `auth_error`, `unreachable` (exit 1).
+- env `HARNESS_CHATGPT_AUTH_BASE` replaces `https://auth.openai.com` (tests only).
+- the provider protocols `openai-responses` (static key, `/responses`) and `chatgpt` are accepted by `provider add` and `provider test`; `provider list` reports `has_key: true` for `chatgpt` while signed in.
 
 ---
 
@@ -239,7 +256,7 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 - past chats, see `docs/CHATS.md`: with `--history on` (default) the chat is saved in the project database, the first line printed is `[chat:xxxxxxxx]` (stderr under `--json`, the id is also the `chat` field of the json answer). once another saved chat exists the model gets `chat_search(query, limit?)` and `chat_open(chat, lines?)`. there is no resume.
 - context and compaction, see `docs/CONTEXT.md`: `/context` prints the window by segment, `/compact [focus]` and automatic compaction replace older messages by a summary, `/compact-model` chooses the model that writes it (asked once before the first compaction in a terminal, saved in `$HARNESS_HOME/compact.json`). `--context-window` overrides the provider's `context_window` (config field, 0 = unknown, then 128000). under `--json` the payload gains `context`: `{window, used_estimate, measured_last_request, free, reserve, compact_at, deferred_mcp_tokens, estimate: true, segments: [{name, tokens, detail}], usage: {chat|compaction: {input, output, calls}}}`. every number is an estimate (characters / 4) except `measured_last_request` and `usage`, which come from the provider.
 - skills and inputs, see `docs/SKILLS.md`: `skill_load(name, file?)` is registered when at least one skill is `on`, and the one-line listing of every `on` skill rides in the system prompt (3000 characters at most). `/skill:name request`, `/command args` and `@path` in the message are expanded before the model sees it; the person's typed text is what `remember` quotes are checked against. an unusable command (unknown skill, switched off, unknown `/word`) exits 2 in one-shot mode and prints the reason in the interactive prompt without sending anything to the model.
-- mcp: with a `$HARNESS_HOME/mcp.json` the model also gets `tool_search`, `mcp_call` and `mcp_servers` for external stdio servers, see `docs/MCP.md`. no file means no mcp tools, a broken file only prints `mcp warning: ...`.
+- mcp: with a `$HARNESS_HOME/mcp.json` the model also gets `tool_search`, `mcp_call` and `mcp_servers` for external stdio and http servers, see `docs/MCP.md`. no file means no mcp tools, a broken file only prints `mcp warning: ...`.
 - memory: the system prompt carries the enabled entries of the global memory (`$HARNESS_HOME/memory/global.json`) and the project memory (`<root>/.harness/memory/project.json`), capped at 3000 characters. an entry made by `remember` with a `quote` is stored as `user_said` only when the quote is an exact piece of something typed in the chat, otherwise as `inferred`.
 - `--tools auto` (default) sends the tools as json schemas and reads structured calls for `openai` and `anthropic` providers, and uses fenced ```tool blocks for the rest. `native` and `text` force one. the ollama adapter refuses native calls on purpose, and a fallback chain that lands on it fails with a 400 instead of running without tools.
 - git tools: `git_status`, `git_diff`, `git_log`, `git_commit(message, paths)`, `checkpoint`, `restore`. they run on the host with hooks, `core.fsmonitor`, external diff and pathspec magic switched off. `git_commit` takes explicit files or folders only (never the whole tree, no `-a`) and skips protected files such as `.env`, `config.yaml` and databases. `checkpoint` snapshots the working tree including untracked files into `refs/isocode/checkpoints/cpN` without touching the index or the tree; `restore` writes a checkpoint back, removes files created after it, never touches ignored or protected files, and saves the state it replaced first so a restore can be undone.
@@ -265,25 +282,54 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 ---
 
-## skill list / check / show / on / off
+## skill list / check / show / on / off / roots
 
-`harness skill list|check [--json]`, `harness skill show|on|off NAME [--json]` (all take `--root R`).
+`harness skill list|check [--json]`, `harness skill show|on|off NAME [--json]`, `harness skill roots [on|off ID] [--json]` (all take `--root R`). skills are read from the harness, Claude Code, agents and Codex folders and from enabled plugins, see `docs/SKILLS.md`.
 
-- **list ok:** `{"ok": true, "skills": [{"name": "pdf-tools", "status": "on|off|invalid|shadowed", "source": "user|project", "auto": true, "description": "...", "path": "...", "error": "", "listing_tokens": 31, "body_tokens": 240}]}`. token numbers are estimates (characters / 4).
+- **list ok:** `{"ok": true, "skills": [{"name": "pdf-tools", "status": "on|off|invalid|shadowed", "source": "user|project|plugin", "auto": true, "description": "...", "path": "...", "error": "", "listing_tokens": 31, "body_tokens": 240, "root": "claude", "plugin": "", "user_invocable": true, "allowed_tools": null, "model": null, "argument_hint": null}]}`. token numbers are estimates (characters / 4). `root` is the root id (`harness|claude|agents|codex|project-harness|project-claude|project-agents|plugins`), `plugin` the plugin name for plugin skills, whose `name` is `plugin:skill`. `allowed_tools`, `model` and `argument_hint` carry the Claude Code frontmatter values unchanged and are not applied.
+- **roots ok:** `{"ok": true, "roots": [{"id": "claude", "path": "...", "source": "user|project|plugin", "enabled": true, "exists": true, "skills": 12}]}`. `skills` counts SKILL.md files in the folder, also when it is switched off. `roots on|off ID` switches a root and prints the same list; unknown id: `{"ok": false, "error": "unknown skill root ..."}`, exit 2. a switched off root is not searched. state is kept in `$HARNESS_HOME/skills-state.json` under `roots`.
 - **check:** same payload plus `"invalid": N`, exit 1 when N > 0.
 - **show:** `{"ok": true, "skill": {...}, "text": "..."}`, `text` is what the model gets from `skill_load` (the description for a switched off skill).
 - **on / off:** state is kept in `$HARNESS_HOME/skills-state.json`. unknown name: `{"ok": false, "error": "unknown skill ..."}`, exit 2.
 
 ---
 
+## plugin marketplace / list / install / uninstall / enable / disable / show / import
+
+`harness plugin marketplace add SOURCE|list|update [NAME]|remove NAME [--json]`, `harness plugin list [--available] [--json]`, `harness plugin install PLUGIN@MARKETPLACE [--enable] [--json]`, `harness plugin uninstall|enable|disable|show PLUGIN@MARKETPLACE [--json]`, `harness plugin import claude [--with-plugins] [--enable] [--dry-run] [--json]`. formats, layout of `$HARNESS_HOME/plugins` and the security rules are in `docs/PLUGINS.md`. installing runs no code and leaves the plugin disabled unless `--enable`.
+
+- **marketplace add:** SOURCE is `owner/repo`, a git url (`url#ref` pins a branch or tag) or a local folder (registered in place). ok: `{"ok": true, "marketplace": {"name", "source", "kind": "github|git|directory", "path", "updated", "commit", "plugins": 5, "error": ""}}`. the same name from another source: error, exit 2.
+- **marketplace list:** `{"ok": true, "marketplaces": [<row as above>]}`.
+- **marketplace update:** `{"ok": true, "marketplaces": [{"name", "status": "updated|unchanged|local|error", "error", "commit"}]}`, exit 1 when a row is `error`, exit 2 for an unknown NAME.
+- **marketplace remove:** `{"ok": true, "name": "...", "installed_plugins": ["x@name"]}`, plugins already installed from it stay.
+- **list:** `{"ok": true, "plugins": [{"plugin": "x@m", "name", "marketplace", "version", "commit", "enabled", "path", "installed": true, "missing": false, "description", "author", "skills": ["x:s"], "commands": ["x:c"], "mcp_servers": ["srv"], "unsupported": {"hooks": false, "agents": 0}, "warnings": []}]}`. with `--available` the rows are the marketplace entries: `{"plugin", "name", "marketplace", "description", "version", "source": "path|github|git|git-subdir|<other>", "supported": true, "reason": "", "installed": false}`.
+- **install / enable / disable:** `{"ok": true, "plugin": {<list row>}}`. install replaces an installed copy and keeps its enabled flag unless `--enable`. an entry with an unsupported source (npm and others), a path that escapes the plugin folder, an unknown plugin or marketplace: `{"ok": false, "error": "..."}`, exit 2, nothing is left in the cache.
+- **show:** the list row for an installed plugin, with `"mcp_commands": {"srv": "command args"}`; for a plugin that is only in a marketplace `{"plugin", "name", "marketplace", "installed": false, "enabled": false, "description", "version", "source", "supported", "reason"}`. hooks and agents are reported in `unsupported` and printed as "not supported yet".
+- **uninstall:** `{"ok": true, "plugin": "x@m"}`, deletes the cache copy.
+- **import claude:** `{"ok": true, "dry_run": false, "marketplaces": [{"marketplace", "source", "status": "added|exists|would_add|skipped|error", "reason"}], "plugins": [{"plugin", "status": "installed|exists|would_install|skipped|error", "reason"}]}`, exit 1 when a row is `error`. reads `$HARNESS_CLAUDE_HOME` (default `~/.claude`), never writes there; `plugins` is empty without `--with-plugins`; only plugins enabled in Claude Code are installed.
+
+---
+
 ## mcp list / add / remove / on / off
 
-`harness mcp list [--json]`, `harness mcp add NAME --command=CMD [--arg=A ...] [--env=KEY=VALUE ...] [--timeout=N] [--json]`, `harness mcp remove|on|off NAME [--json]`. they edit `$HARNESS_HOME/mcp.json` and never start a server. other servers and unknown keys in the file stay as they are, the file is replaced atomically.
+`harness mcp list [--root R] [--json]`, `harness mcp add NAME (--command=CMD [--arg=A ...] [--env=KEY=VALUE ...] | --url=URL [--header=KEY=VALUE ...]) [--type=stdio|http|sse] [--timeout=N] [--json]`, `harness mcp remove|on|off NAME [--json]`. they edit `$HARNESS_HOME/mcp.json` and never start a server. other servers and unknown keys in the file stay as they are, the file is replaced atomically.
 
-- **ok:** `{"ok": true, "servers": [{"name", "enabled", "command", "args", "env": [{"key", "value"}], "timeout", "transport": "stdio|http"}]}`, the list after the change.
+- **ok:** `{"ok": true, "servers": [{"name", "enabled", "command", "args", "env": [{"key", "value"}], "timeout", "transport": "stdio|http|sse", "url", "headers": [{"key", "value"}]}]}`, the list after the change. a literal secret in a header value is shown as `***`. `list` adds `"project": {"root", "path", "state": "trusted|untrusted|changed", "servers": [names]}` when `--root` (default `.`) holds a `.mcp.json`.
+- exactly one of `--command` and `--url` (exit 2 otherwise). `--header` and `--url` mean `--type http`. a header value that looks like a secret must reference a shell variable, `--header=Authorization="Bearer ${TOKEN}"`.
 - a value that starts with a dash needs the `=` form (`--arg=-y`).
 - **errors** (exit 2): bad name (letters, digits, `_`, `-`, 1 to 40), empty command, timeout outside 1..600, an `--env` value that looks like a secret (write `${VAR}` instead), a name that exists, an unknown name, a `mcp.json` that is not valid json (it is never overwritten).
-- `harness mcp check` rows also carry `schema_tokens` (what the schemas of that server would cost if all were loaded, characters / 4) and `command`.
+- `harness mcp check` rows also carry `source` (`user|project|plugin:NAME`), `transport`, `url`, `schema_tokens` (what the schemas of that server would cost if all were loaded, characters / 4) and `command`.
+
+---
+
+## mcp import / trust / untrust
+
+`harness mcp import claude|codex [--project PATH] [--dry-run] [--replace] [--json]`, `harness mcp trust ROOT [--json]`, `harness mcp untrust ROOT [--json]`.
+
+- **import ok:** `{"ok": true, "source": "claude", "dry_run": false, "imported": [names], "replaced": [names], "skipped": [{"name", "reason"}], "secrets": [{"server", "field", "var"}], "warnings": []}`. sources: `~/.claude.json` (`HARNESS_CLAUDE_JSON`, plus `PATH/.mcp.json` and `projects[PATH]` with `--project`) and `~/.codex/config.toml` (`HARNESS_CODEX_CONFIG`). a secret-looking value is written as `${NAME}` and listed in `secrets` by variable name, values are never printed or copied. `--project` is for `claude` only. a missing source file or invalid json/toml: exit 2.
+- **trust ok:** `{"ok": true, "project": {"root", "state": "trusted"}}`, stored with the sha256 of `ROOT/.mcp.json` in `$HARNESS_HOME/mcp-trust.json` (0600). no `.mcp.json` there: exit 2.
+- **untrust ok:** `{"ok": true, "project": {"root", "state": "untrusted"}}`, exit 2 when the folder was not trusted.
+- `check`, `chat` and `doctor` use the project servers only in state `trusted`; `changed` or `untrusted` gives a warning and skips them.
 
 ---
 
@@ -303,7 +349,7 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 `harness mcp check [--json]`
 
-- reads only `$HARNESS_HOME/mcp.json`, no config and no db needed. starts every enabled server once, lists its tools, closes it.
+- reads `$HARNESS_HOME/mcp.json` and the trusted `.mcp.json` of `--root` (default `.`), no config and no db needed. starts every enabled server once, lists its tools, closes it.
 - **ok:** `{"ok": true, "servers": [{"name": "rea", "enabled": true, "state": "ok|down|off", "tools": 207, "error": ""}], "warnings": []}`
 - exit 1 when any server is `down` (the json is still printed), 0 otherwise, including no file at all.
 
