@@ -26,6 +26,8 @@ from pydantic import ValidationError
 from harness.config import HarnessConfig, ProviderConfig, load_config
 from harness.providers.base import ChatMessage, ChatRequest, ProviderError
 from harness.providers.gateway import Gateway
+from harness.providers.openai import api_url
+from harness.providers.openai import model_id as strip_models_prefix
 from harness.providers.scraper import family_hints
 
 # границы из docs/MODELS.md
@@ -228,7 +230,8 @@ def _entries(items: list, keys: tuple[str, ...]) -> list[ModelEntry]:
     for item in items:
         if not isinstance(item, dict):
             continue
-        model_id = coerce_model_id(_first_str(item, keys))
+        raw = _first_str(item, keys)
+        model_id = coerce_model_id(strip_models_prefix(raw) if isinstance(raw, str) else raw)
         if model_id is None or model_id in found:
             continue
         found[model_id] = ModelEntry(id=model_id, window=coerce_window(item))
@@ -245,12 +248,13 @@ def discover(protocol: str, base_url: str, api_key: str, timeout_s: float) -> Di
     headers = _auth_headers(protocol, api_key)
     deadline = time.monotonic() + timeout_s
     base = base_url.rstrip("/")
-    # ollama сначала спрашиваем свой список, openai-совместимый маршрут нужен, когда нативного нет
-    routes = [("/api/tags", ("name", "model")), ("/v1/models", ("id",))]
+    # ollama сначала спрашиваем свой список, openai-совместимый маршрут нужен, когда нативного нет;
+    # база с версией в пути (gemini: /v1beta/openai) не получает второй /v1
+    routes = [(base + "/api/tags", ("name", "model")), (api_url(base, "/models"), ("id",))]
     if protocol != "ollama":
         routes = routes[1:]
-    for path, keys in routes:
-        answer = _get(base + path, headers, deadline)
+    for url, keys in routes:
+        answer = _get(url, headers, deadline)
         if answer.reason:
             return _none(answer.reason)
         if answer.status in (401, 403):
