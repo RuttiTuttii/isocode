@@ -10,11 +10,11 @@ import {
 } from "./coreWire";
 import type { MemoryScope, McpServerRow, TicketStatus } from "./uiTypes";
 
-async function exec(argv: string[]): Promise<Wire> {
+export async function exec(argv: string[], waitMs = 260): Promise<Wire> {
   if (!inTauri()) {
     const { mockCore } = await import("../mocks/core-stub");
     // a real call takes a moment, the screens must show their waiting state in the preview too
-    await new Promise((resolve) => setTimeout(resolve, 260));
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
     return mockCore(argv);
   }
   try {

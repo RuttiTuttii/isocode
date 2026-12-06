@@ -160,6 +160,7 @@
               {:else if s.id === "memory"}<path d="M6 4h12v16l-6-4-6 4z" />
               {:else if s.id === "skills"}<path d="M12 4l2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8z" />
               {:else if s.id === "mcp"}<path d="M9 4v5M15 4v5M7 9h10v4a5 5 0 0 1-10 0zM12 18v3" />
+              {:else if s.id === "plugins"}<path d="M5 8h5V6a2 2 0 1 1 4 0v2h5v5h-2a2 2 0 1 0 0 4h2v3H5z" />
               {:else if s.id === "context"}<circle cx="12" cy="12" r="8" /><path d="M12 4a8 8 0 0 1 8 8h-8z" fill="currentColor" stroke="none" />
               {:else if s.id === "chats"}<path d="M4 6h16v10H9l-5 4z" />
               {:else}<circle cx="12" cy="12" r="8" /><path d="M12 11v5M12 8v.01" />{/if}

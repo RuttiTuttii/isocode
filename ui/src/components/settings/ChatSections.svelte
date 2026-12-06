@@ -17,6 +17,7 @@
   import McpPanel from "./panels/McpPanel.svelte";
   import MemoryPanel from "./panels/MemoryPanel.svelte";
   import SkillsPanel from "./panels/SkillsPanel.svelte";
+  import Plugins from "./Plugins.svelte";
 
   interface Props {
     // a failed save is reported to the contents list of the settings screen
@@ -136,6 +137,9 @@
   const mcpOnToggle = async (name: string, on: boolean) => void (await mcpSaved(await mcpToggle(name, on)));
   const mcpOnRemove = async (name: string) => void (await mcpSaved(await mcpRemove(name)));
 
+  // ---- plugins: enabling or disabling one changes the skills and the mcp servers, so both lists are read again
+  const pluginsChanged = () => void Promise.all([loadSkills(), loadMcp()]);
+
   // ---- chats
   let chats = $state<ChatSummary[]>([]);
   let hits = $state<ChatHit[]>([]);
@@ -193,6 +197,7 @@
 <div id="memory" class="part"><MemoryPanel {entries} loading={memLoading} error={memError} saveError={memSaveError} bind:scope={memScope} onadd={memAdd} onedit={memEdit} ontoggle={memToggle} onremove={memRemove} onopensource={openSource} /></div>
 <div id="skills" class="part"><SkillsPanel {skills} loading={skLoading} error={skError} detail={skDetail} checking={skChecking} ontoggle={skToggle} onopen={skOpen} onclose={() => (skDetail = null)} oncheck={() => loadSkills(true)} /></div>
 <div id="mcp" class="part"><McpPanel {servers} loading={mcpLoading} error={mcpError} checking={mcpChecking} saveError={mcpSaveError} ontoggle={mcpOnToggle} oncheck={(name) => loadMcp(true, name)} onremove={mcpOnRemove} onadd={mcpOnAdd} {catalog} {catalogLoading} {catalogError} {catalogAdding} oncatalogadd={mcpOnCatalogAdd} onimport={mcpOnImport} /></div>
+<div id="plugins" class="part"><Plugins {onerror} onchanged={pluginsChanged} /></div>
 <div id="context" class="part"><ContextPanel value={contextValue} models={modelNames} onchange={contextChange} /></div>
 <div id="chats" class="part"><ChatsPanel {chats} {hits} bind:query {lines} {opened} loading={chLoading} error={chError} saving={chatPrefs.value.history} onsearch={search} onopen={open} onremove={removeChat} /></div>
 

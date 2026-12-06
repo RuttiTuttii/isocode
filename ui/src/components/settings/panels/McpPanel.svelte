@@ -139,7 +139,7 @@
             <header class="top">
               <span class="dot ms-{s.state}" class:m-live={s.state === "ok"} title={STATE[s.state]}></span>
               <div class="id">
-                <h3 class="name">{s.name}</h3>
+                <h3 class="name">{s.name}{#if s.source === "plugin"} <Chip size="sm">плагин</Chip>{/if}</h3>
                 <p class="cmd" title={s.command}>{s.command}</p>
               </div>
               <span class="tags"><Chip mono>{s.transport}</Chip><Chip tone={s.source === "user" ? "neutral" : "info"} title="Откуда сервер">{sourceLabel(s.source)}</Chip></span>
@@ -164,6 +164,9 @@
                 <span class="sw"><Toggle label="Сервер {s.name}" checked={s.enabled} onchange={(v) => ontoggle(s.name, v)} /><span>{s.enabled ? "включён" : "выключен"}</span></span>
                 <span class="sp"></span>
                 <IconButton bind:el={trash[s.name]} icon="trash" label="Удалить сервер" tone="danger" aria-expanded={confirmFor === s.name} onclick={() => (confirmFor = confirmFor === s.name ? null : s.name)} />
+              {:else if s.source === "plugin"}
+                <span class="sp"></span>
+                <span class="ext">Включается вместе с плагином, раздел «Плагины»</span>
               {:else}
                 <span class="sp"></span>
                 <span class="ext">Правится в источнике, здесь только проверка</span>

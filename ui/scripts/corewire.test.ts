@@ -5,7 +5,7 @@ import { chatArgs, flagArgs } from "../src/lib/chatProtocol.ts";
 import { DEFAULT_SETTINGS, loadSettings, parseSettings, saveSettings } from "../src/lib/chatSettings.ts";
 import {
   args, mergeMcp, parseChatHits, parseChatList, parseChatShow, parseCompactModel, parseMcpCatalog, parseMcpCheck, parseMcpConfig, parseMcpImport, parseMemoryEntry, parseMemoryList,
-  parseSkillList, parseTempPassword, parseTicket, parseTickets, parseUsers, type Wire,
+  parseMarketplaceOne, parseMarketplaces, parseMarketplaceUpdate, parsePluginImport, parsePluginList, parsePluginOne, parseSkillList, shortError, parseTempPassword, parseTicket, parseTickets, parseUsers, type Wire,
 } from "../src/lib/coreWire.ts";
 import { mockCore } from "../src/mocks/core-stub.ts";
 
@@ -126,7 +126,7 @@ test("stub mcp: config and check differ, add validates, remove and toggle work",
   const merged = mergeMcp(cfg, check);
   // the plugin server is not in the user's file: the check is the only place that lists it
   assert.deepEqual(merged.map((r) => r.state), ["ok", "down", "off", "ok", "ok"]);
-  assert.deepEqual(merged.map((r) => r.source), ["user", "user", "user", "user", "plugin:graph-tools"]);
+  assert.deepEqual(merged.map((r) => r.source), ["user", "user", "user", "user", "plugin"]);
   assert.deepEqual([merged[3]!.transport, merged[3]!.command], ["http", "https://mcp.deepwiki.com/mcp"]);
   assert.match(merged[1]!.error, /ModuleNotFoundError/);
   assert.equal(merged[0]!.tools, 207);
@@ -247,4 +247,125 @@ test("stub admin tickets: counts follow the filters' source, details, comments, 
 
 test("stub: an unknown command fails clearly", () => {
   assert.equal(mockCore(["warp", "drive"]).ok, false);
+});
+
+// ---- plugins and marketplaces: the shapes are the ones `harness plugin ... --json` printed against a local git marketplace and
+// against anthropics/claude-plugins-official (docs/API_CONTRACT.md)
+
+test("marketplace rows keep what the core says and survive missing fields", () => {
+  const { marketplaces } = ok(parseMarketplaces({ ok: true, marketplaces: [
+    { name: "claude-plugins-official", source: "anthropics/claude-plugins-official", kind: "github", path: "/h/p", updated: "2026-12-06T19:10:45Z", commit: "6690391", plugins: 316, error: "", description: "Directory" },
+    { name: "x", kind: "ftp" },
+    "junk",
+  ] }));
+  assert.equal(marketplaces[0]!.plugins, 316);
+  assert.equal(marketplaces[0]!.kind, "github");
+  // an unknown kind is read as a git source, nothing else is guessed
+  assert.deepEqual([marketplaces[1]!.kind, marketplaces[1]!.plugins, marketplaces[1]!.error], ["git", 0, ""]);
+  assert.equal(marketplaces.length, 3);
+  assert.equal(ok(parseMarketplaceOne({ ok: true, marketplace: { name: "a", kind: "directory" } })).marketplace.kind, "directory");
+});
+
+test("marketplace update rows: unknown status is an error, never a quiet success", () => {
+  const { rows } = ok(parseMarketplaceUpdate({ ok: true, marketplaces: [{ name: "a", status: "unchanged", commit: "1" }, { name: "b", status: "boom", error: "git failed" }] }));
+  assert.deepEqual(rows.map((r) => r.status), ["unchanged", "error"]);
+  assert.equal(rows[1]!.error, "git failed");
+});
+
+test("plugin rows: installed, available and show answers share one shape", () => {
+  const installed = ok(parsePluginList({ ok: true, plugins: [{
+    plugin: "demo@local-mk", name: "demo", marketplace: "local-mk", version: "1.2.0", commit: "6f2165c", enabled: false, installed: true, missing: false, description: "Demo plugin",
+    author: "me", warnings: [], skills: ["demo:hello"], commands: ["demo:go"], mcp_servers: ["tools"], unsupported: { hooks: true, agents: 1 },
+  }] })).plugins[0]!;
+  assert.deepEqual([installed.enabled, installed.installed, installed.hooks, installed.agents, installed.mcp_servers], [false, true, true, 1, ["tools"]]);
+  assert.deepEqual(installed.mcp_commands, {});
+
+  const [offered, npm] = ok(parsePluginList({ ok: true, plugins: [
+    { plugin: "a@m", name: "a", marketplace: "m", description: "d", version: "", source: "git-subdir", supported: true, reason: "", installed: false },
+    { plugin: "npmy@m", name: "npmy", marketplace: "m", source: "npm", supported: false, reason: "unsupported source type 'npm'", installed: false },
+  ] })).plugins;
+  assert.deepEqual([offered!.supported, offered!.source, offered!.skills], [true, "git-subdir", []]);
+  assert.deepEqual([npm!.supported, npm!.reason], [false, "unsupported source type 'npm'"]);
+
+  // show fills the command line of each mcp server; a non-string value is dropped to an empty string
+  const shown = ok(parsePluginOne({ ok: true, plugin: { plugin: "demo@local-mk", installed: true, mcp_servers: ["tools"], mcp_commands: { tools: "python x.py", bad: 5 } } })).plugin;
+  assert.deepEqual(shown.mcp_commands, { tools: "python x.py", bad: "" });
+  // a row that does not say "supported" is not blocked, only an explicit false is
+  assert.equal(parsePluginOne({ ok: true, plugin: {} }).ok && ok(parsePluginOne({ ok: true, plugin: {} })).plugin.supported, true);
+});
+
+test("plugin import: marketplaces and plugins become one list, unknown statuses are skipped", () => {
+  const { result } = ok(parsePluginImport({ ok: true, dry_run: true, marketplaces: [{ marketplace: "m", source: "o/r", status: "would_add", reason: "" }], plugins: [{ plugin: "p@m", status: "weird", reason: "x" }] }));
+  assert.equal(result.dry_run, true);
+  assert.deepEqual(result.rows.map((r) => [r.kind, r.name, r.status]), [["marketplace", "m", "would_add"], ["plugin", "p@m", "skipped"]]);
+  // the refusal when Claude Code has nothing to import keeps its text
+  const refused = parsePluginImport({ ok: false, error: "no Claude Code marketplaces found in /x/known_marketplaces.json" } as Wire);
+  assert.deepEqual(refused, { ok: false, error: "no Claude Code marketplaces found in /x/known_marketplaces.json", reason: "core_error" });
+});
+
+test("plugin argument lists: free text goes after the dashes, flags before", () => {
+  assert.deepEqual(args.pluginMarketAdd("--evil"), ["plugin", "marketplace", "add", "--json", "--", "--evil"]);
+  assert.deepEqual(args.pluginMarketUpdate(null), ["plugin", "marketplace", "update", "--json"]);
+  assert.deepEqual(args.pluginMarketUpdate("m"), ["plugin", "marketplace", "update", "--json", "--", "m"]);
+  assert.deepEqual(args.pluginInstall("a@m", false), ["plugin", "install", "--json", "--", "a@m"]);
+  assert.deepEqual(args.pluginInstall("a@m", true), ["plugin", "install", "--enable", "--json", "--", "a@m"]);
+  assert.deepEqual(args.pluginSwitch("a@m", false), ["plugin", "disable", "--json", "--", "a@m"]);
+  assert.deepEqual(args.pluginList(true), ["plugin", "list", "--available", "--json"]);
+  assert.deepEqual(args.pluginImport(true, true), ["plugin", "import", "claude", "--with-plugins", "--dry-run", "--json"]);
+  assert.deepEqual(args.pluginImport(false, false), ["plugin", "import", "claude", "--json"]);
+});
+
+test("shortError keeps the first lines of the core's text and cuts the rest", () => {
+  assert.equal(shortError("one\ntwo\n\nthree\nfour"), "one / two / three");
+  assert.equal(shortError("x".repeat(400), 50).length, 50);
+  assert.equal(shortError("  fatal: not found  "), "fatal: not found");
+});
+
+test("the plugin stub answers the way the core does: install leaves a plugin off, enable flips it, bad sources are refused", () => {
+  const call = (...a: string[]) => mockCore(a) as Wire & Record<string, any>; // eslint-disable-line
+  const avail = ok(parsePluginList(call("plugin", "list", "--available", "--json"))).plugins;
+  assert.ok(avail.length >= 8);
+  assert.ok(avail.some((p) => !p.supported && p.reason));
+  const before = ok(parsePluginList(call("plugin", "list", "--json"))).plugins.length;
+
+  const installed = ok(parsePluginOne(call("plugin", "install", "--json", "--", "github@claude-plugins-official"))).plugin;
+  assert.deepEqual([installed.enabled, installed.mcp_servers], [false, ["github"]]);
+  assert.equal(ok(parsePluginList(call("plugin", "list", "--json"))).plugins.length, before + 1);
+  assert.equal(ok(parsePluginOne(call("plugin", "show", "--json", "--", "github@claude-plugins-official"))).plugin.mcp_commands["github"]?.startsWith("docker"), true);
+  assert.equal(ok(parsePluginOne(call("plugin", "enable", "--json", "--", "github@claude-plugins-official"))).plugin.enabled, true);
+  assert.equal(ok(parsePluginOne(call("plugin", "disable", "--json", "--", "github@claude-plugins-official"))).plugin.enabled, false);
+  assert.equal(call("plugin", "uninstall", "--json", "--", "github@claude-plugins-official").ok, true);
+  assert.equal(call("plugin", "install", "--json", "--", "xcode@claude-plugins-official").ok, false);
+  assert.equal(call("plugin", "install", "--json", "--", "nope@claude-plugins-official").ok, false);
+
+  assert.equal(call("plugin", "marketplace", "add", "--json", "--", "nope/nope").ok, false);
+  const added = ok(parseMarketplaceOne(call("plugin", "marketplace", "add", "--json", "--", "acme/tools"))).marketplace;
+  assert.deepEqual([added.name, added.kind], ["tools", "github"]);
+  assert.equal(ok(parseMarketplaces(call("plugin", "marketplace", "list", "--json"))).marketplaces.some((m) => m.name === "tools"), true);
+  assert.equal(call("plugin", "marketplace", "remove", "--json", "--", "tools").ok, true);
+
+  // the import shows a dry run first and changes nothing, then does it and says "exists" the second time
+  const dry = ok(parsePluginImport(call("plugin", "import", "claude", "--with-plugins", "--dry-run", "--json"))).result;
+  assert.equal(dry.rows.some((r) => r.status === "would_add"), true);
+  const real = ok(parsePluginImport(call("plugin", "import", "claude", "--with-plugins", "--json"))).result;
+  assert.equal(real.rows.some((r) => r.status === "installed"), true);
+  const again = ok(parsePluginImport(call("plugin", "import", "claude", "--json"))).result;
+  assert.equal(again.rows.every((r) => r.status === "exists"), true);
+});
+
+test("mcp servers of enabled plugins come from the check only and are marked, a config row is never doubled", () => {
+  const config = parseMcpConfig({ ok: true, servers: [{ name: "rea", command: "npx", args: [] }] });
+  const check = parseMcpCheck({ ok: true, servers: [
+    { name: "rea", enabled: true, state: "ok", command: "npx", source: "user" },
+    { name: "demo-tools", enabled: true, state: "down", command: "python x.py", source: "plugin", error: "exit 2" },
+  ] });
+  const rows = mergeMcp(ok(config).servers, ok(check).servers);
+  assert.deepEqual(rows.map((r) => [r.name, r.source]), [["rea", "user"], ["demo-tools", "plugin"]]);
+  // without a check the plugin server is not known yet
+  assert.equal(mergeMcp(ok(config).servers, []).length, 1);
+});
+
+test("a skill that comes from a plugin keeps its source", () => {
+  const { skills } = ok(parseSkillList({ ok: true, skills: [{ name: "demo:hello", status: "on", source: "plugin", plugin: "demo" }, { name: "x", source: "weird" }] }));
+  assert.deepEqual(skills.map((s) => s.source), ["plugin", "user"]);
 });
