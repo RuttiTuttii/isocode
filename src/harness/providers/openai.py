@@ -3,11 +3,31 @@
 from __future__ import annotations
 
 import json
+import re
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
 from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError, ToolCallRequest, ToolSpec
+
+
+# a base url that already names its api version (/v1, /v1beta/openai, /api/openai) keeps it,
+# a bare host gets /v1 like before
+_VERSIONED = re.compile(r"/(v\d+[a-z0-9]*|openai)(/openai)?$", re.IGNORECASE)
+
+
+def api_url(base_url: str, path: str) -> str:
+    # path is the route after the version, e.g. "/chat/completions" or "/models"
+    base = base_url.rstrip("/")
+    if _VERSIONED.search(urlsplit(base).path):
+        return base + path
+    return base + "/v1" + path
+
+
+def model_id(raw: str) -> str:
+    # gemini's openai route lists ids as "models/gemini-...", the chat route takes the bare name
+    return raw[len("models/"):] if raw.startswith("models/") else raw
 
 
 def wire_messages(messages: list[ChatMessage]) -> list[dict]:
@@ -17,10 +37,13 @@ def wire_messages(messages: list[ChatMessage]) -> list[dict]:
         if m.role == "tool":
             out.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
         elif m.tool_calls:
-            calls = [
-                {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.args, ensure_ascii=False)}}
-                for c in m.tool_calls
-            ]
+            calls = []
+            for c in m.tool_calls:
+                call = {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.args, ensure_ascii=False)}}
+                # gemini 3 rejects a replayed call without the thought signature it sent with it
+                if c.extra.get("extra_content"):
+                    call["extra_content"] = c.extra["extra_content"]
+                calls.append(call)
             out.append({"role": "assistant", "content": m.content or None, "tool_calls": calls})
         else:
             out.append({"role": m.role, "content": m.content})
@@ -46,7 +69,8 @@ def parse_tool_calls(message: dict) -> list[ToolCallRequest]:
                 error = "arguments must be a json object"
         except ValueError as exc:
             error = f"arguments are not valid json: {exc}"
-        calls.append(ToolCallRequest(id=str(raw.get("id") or f"call_{i}"), name=str(fn.get("name", "")), args=args, error=error))
+        extra = {"extra_content": raw["extra_content"]} if isinstance(raw.get("extra_content"), dict) else {}
+        calls.append(ToolCallRequest(id=str(raw.get("id") or f"call_{i}"), name=str(fn.get("name", "")), args=args, error=error, extra=extra))
     return calls
 
 
@@ -70,7 +94,7 @@ class OpenAIAdapter:
     def ping(self, timeout_s: float = 5.0) -> bool:
         # /v1/models is the cheapest "are you alive" probe we have
         try:
-            resp = httpx.get(f"{self.base_url}/v1/models", headers=self._headers(), timeout=timeout_s)
+            resp = httpx.get(api_url(self.base_url, "/models"), headers=self._headers(), timeout=timeout_s)
             return resp.status_code < 500
         except httpx.HTTPError:
             # network hiccup means "not alive", not an exception for the caller
@@ -79,12 +103,12 @@ class OpenAIAdapter:
     def list_models(self, timeout_s: float = 10.0) -> list[str]:
         # best effort list, empty means scraper will try fallbacks
         try:
-            resp = httpx.get(f"{self.base_url}/v1/models", headers=self._headers(), timeout=timeout_s)
+            resp = httpx.get(api_url(self.base_url, "/models"), headers=self._headers(), timeout=timeout_s)
             if resp.status_code != 200:
                 return []
             data = resp.json()
             items = data.get("data", [])
-            return [item["id"] for item in items if "id" in item]
+            return [model_id(item["id"]) for item in items if "id" in item]
         except (httpx.HTTPError, ValueError, KeyError):
             # broken json or offline host, just admit we got nothing
             return []
@@ -102,7 +126,7 @@ class OpenAIAdapter:
         started = time.monotonic()
         try:
             resp = httpx.post(
-                f"{self.base_url}/v1/chat/completions",
+                api_url(self.base_url, "/chat/completions"),
                 json=payload,
                 headers=self._headers(),
                 timeout=timeout_s,

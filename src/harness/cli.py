@@ -2123,7 +2123,7 @@ def build_parser() -> argparse.ArgumentParser:
     padd.add_argument("--root", default=".", help="project root")
     padd.add_argument("--config", default=None, help="config path override")
     padd.add_argument("--name", required=True, help="provider id")
-    padd.add_argument("--base-url", required=True, help="endpoint root, e.g. https://host (no /v1)")
+    padd.add_argument("--base-url", required=True, help="endpoint root, e.g. https://host; a root that already names its version (https://host/v1beta/openai) is kept as is")
     padd.add_argument("--protocol", default="openai", choices=["openai", "anthropic", "ollama", "openai-responses", "chatgpt"])
     padd.add_argument("--model", default="", help="default model id")
     padd.add_argument("--key-env", default="", help="env var name that holds the key (default NAME_API_KEY)")
