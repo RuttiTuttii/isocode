@@ -322,6 +322,16 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 
 ---
 
+## mcp catalog / add --from-catalog
+
+`harness mcp catalog [--json]`, `harness mcp add --from-catalog ID [--name NAME] [--json]`. описание каталога: `docs/MCP.md`. ничего не запускается.
+
+- **catalog ok:** `{"ok": true, "catalog": [{"id", "title", "description", "transport": "stdio|http", "entry": {...as written to mcp.json}, "requires": ["npx"], "available": true, "missing": [], "secrets": [{"var", "hint", "set": false}], "homepage", "note", "added": false, "added_as": ""}]}`. `available` это результат `shutil.which` для каждого пункта `requires`, `set` говорит только, задана ли переменная в окружении ядра, значение не печатается. `added_as` это имя записи в mcp.json, совпавшей по пакету или url.
+- **add --from-catalog ok:** `{"ok": true, "added": {"id", "name"}, "warnings": [], "servers": [...as in mcp list]}`. предупреждения: нет инструмента из `requires`, не задана переменная секрета. запись пишется в любом случае.
+- **errors** (exit 2): неизвестный id (в тексте список известных), имя уже есть, плохое имя, `--from-catalog` вместе с `--command`, `--url`, `--header`, `--arg`, `--env` или `--type`, два разных имени (`NAME` и `--name`). `harness mcp add` без имени и без `--from-catalog`: exit 2.
+
+---
+
 ## mcp import / trust / untrust
 
 `harness mcp import claude|codex [--project PATH] [--dry-run] [--replace] [--json]`, `harness mcp trust ROOT [--json]`, `harness mcp untrust ROOT [--json]`.
