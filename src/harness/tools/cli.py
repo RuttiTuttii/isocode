@@ -11,7 +11,7 @@ from typing import Any
 
 from harness.config import HarnessConfig, default_config_path, load_config, resolve_model
 from harness.jsonout import emit_ok, fail, is_json, tell
-from harness.mcp.servers import McpManager, add_server, list_raw, load_specs, remove_server, set_server_enabled
+from harness.mcp.servers import McpManager, add_server, list_raw, load_all_specs, remove_server, set_server_enabled
 from harness.providers.gateway import build_gateway
 from harness.skills import SkillManager
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
@@ -224,7 +224,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             register_web(registry)
         register_interact(registry)
         # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
-        specs, mcp_warnings = load_specs(project_root=root)
+        specs, mcp_warnings = load_all_specs(project_root=root)
         for warning in mcp_warnings:
             tell(args, f"mcp warning: {warning}")
         manager = McpManager(specs)

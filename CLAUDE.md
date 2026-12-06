@@ -97,6 +97,20 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * не сделано: `--resume` (продолжить чат), поиск по чатам других проектов, векторный поиск, события в таймлайн, UI (экраны чатов, памяти, скиллов, сегменты контекста, плашка compact, сворачиваемые сниппеты)
 * дальше: UI (срез 5), срез 3 (mcp stdio, rea внешним сервером), срез 4 (скиллы), срез 5 (ui)
 
+### 2026-12-06
+
+* PR #6 (tool calls через гостевой шлюз) и PR #7 (base url с версией, `thought_signature` Gemini) слиты в `main`
+* ключ cheapvibecode кончился, гостевая квота на msk на нём же, поэтому гостевой режим сейчас отвечает ошибкой апстрима, хотя `healthz` говорит `upstream_configured: true` (проверяется только наличие ключа). шлюз не трогали
+* живые прогоны теперь на бесплатном ключе Google AI Studio (проект isocode). лимиты free tier: `gemini-3.5-flash-lite` и `gemini-3.1-flash-lite` 15 rpm и 500 запросов в день, `gemini-4-hydrogen` и `gemini-3.8-flash` 5 rpm и 20 в день. для прогонов брать `gemini-3.5-flash-lite`. провайдер: `--protocol openai --base-url https://generativelanguage.googleapis.com/v1beta/openai`
+* ветка `feat/agent-ecosystem`, собрана из трёх веток субагентов (sonnet) и фикса #7:
+  * вход через ChatGPT (`harness chatgpt login|logout|status|models`, протоколы `chatgpt` и `openai-responses`), порт из microsoft/FreeHand (MIT), описание [docs/CHATGPT.md](docs/CHATGPT.md). это официальный self-serve флоу OpenAI для опенсорс-приложений, isocode регистрируется своим приложением. **вживую не проверялся**: у владельца нет подписки ChatGPT
+  * mcp: streamable http, формат записи Claude Code (`type`, `url`, `headers`, `${VAR:-default}`), `mcp import claude|codex`, `mcp trust|untrust` для проектного `.mcp.json`, серверы включённых плагинов. старый транспорт sse не поддержан. [docs/MCP.md](docs/MCP.md)
+  * скиллы ищутся в `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills` и проектных `.claude/skills`, `.agents/skills`, корни выключаются `harness skill roots off ID`. проектные корни включены по умолчанию, как в Claude Code
+  * плагины и маркетплейсы в формате Claude Code и Codex: `harness plugin marketplace add|list|update|remove`, `plugin install|uninstall|enable|disable|show|list`, `plugin import claude`. из плагина берутся скиллы, команды и mcp-серверы, хуки и агенты нет. [docs/PLUGINS.md](docs/PLUGINS.md)
+* живые прогоны на `gemini-3.5-flash-lite` (по одному): `write_file` и `read_file` в direct, `tool_search` и `mcp_call` к DeepWiki по http, `/skill:game-design-constraints` из `~/.claude/skills`. `mcp import claude|codex --dry-run` на настоящих конфигах владельца: 5 и 2 сервера
+* тесты: 978 passed, 7 skipped (без `test_vm_e2e.py`). ui: check 0 ошибок, `test:events` 205, сборка проходит
+* не проверено: вход через ChatGPT и `/responses` на настоящем OpenAI, маркетплейсы с настоящего GitHub (тесты на локальных git-репозиториях), ui для плагинов и входа через ChatGPT (экранов нет, есть только cli и контракт)
+
 ## как работаю с субагентами
 
 * бэкенд делают haiku 5.5 на xhigh, код и тесты пишут разные агенты: тестовый не читает реализацию, кодовый не читает тесты

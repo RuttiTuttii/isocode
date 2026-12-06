@@ -319,9 +319,30 @@ class McpManager:
             client.close()
 
 
+def plugin_entries(warnings: list[str]) -> dict[str, dict[str, Any]]:
+    # servers of enabled plugins; a broken plugin state only warns, the user's own servers still load
+    from harness.plugins import plugin_mcp_servers
+
+    try:
+        return plugin_mcp_servers()
+    except (OSError, ValueError, KeyError) as exc:
+        warnings.append(f"plugin mcp servers skipped: {exc}")
+        return {}
+
+
+def load_all_specs(
+    path: Path | None = None, project_root: Path | str | None = None
+) -> tuple[dict[str, ServerSpec], list[str]]:
+    # user file, trusted project file and enabled plugins, the set chat and doctor work with
+    early: list[str] = []
+    extra = plugin_entries(early)
+    specs, warnings = load_specs(path, project_root, extra=extra or None, extra_source="plugin")
+    return specs, early + warnings
+
+
 def probe_servers(path: Path | None = None, project_root: Path | str | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     # what doctor shows: every enabled server is started once, its tools listed, then it is closed again
-    specs, warnings = load_specs(path, project_root)
+    specs, warnings = load_all_specs(path, project_root)
     manager = McpManager(specs)
     try:
         return manager.status(probe=True), warnings

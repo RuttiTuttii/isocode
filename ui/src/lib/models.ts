@@ -196,7 +196,9 @@ export function validUrl(url: string): boolean {
   }
 }
 
-export const PROTOCOL_LABEL: Record<Protocol, string> = { openai: "OpenAI-протокол", anthropic: "Anthropic", ollama: "Ollama" };
+export const PROTOCOL_LABEL: Record<Protocol, string> = {
+  openai: "OpenAI-протокол", anthropic: "Anthropic", ollama: "Ollama", "openai-responses": "OpenAI Responses", chatgpt: "Вход через ChatGPT",
+};
 
 // the name a new provider is saved under: `provider add` replaces an entry of the same name, so a taken one gets -2, -3
 export function uniqueProviderName(base: string, taken: string[]): string {

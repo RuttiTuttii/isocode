@@ -332,6 +332,23 @@ def test_plugin_mcp_servers_expand_the_plugin_root_and_get_valid_names(tmp_path:
     assert servers["My-Plugin-inline-one"]["args"] == [f"{root}/a.js"]
 
 
+
+def test_enabled_plugin_servers_reach_chat_and_doctor_specs_disabled_ones_do_not(shop: Path, home: Path, tmp_path: Path, capsys) -> None:
+    # load_all_specs is what chat and doctor use: user file plus trusted project plus enabled plugins
+    from harness.mcp.servers import load_all_specs
+
+    files = {"p/.claude-plugin/plugin.json": json.dumps({"name": "srv"}),
+             "p/.mcp.json": json.dumps({"mcpServers": {"tool": {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/x.js"]}}})}
+    repo = _marketplace(tmp_path / "ms", [{"name": "srv", "source": "./p", "version": "1.0.0"}], name="ms", files=files)
+    _run(["plugin", "marketplace", "add", _url(repo)], capsys)
+    _run(["plugin", "install", "srv@ms"], capsys)
+    specs, _ = load_all_specs(project_root=tmp_path)
+    assert "srv-tool" not in specs
+    _run(["plugin", "enable", "srv@ms"], capsys)
+    specs, warnings = load_all_specs(project_root=tmp_path)
+    assert specs["srv-tool"].source == "plugin" and specs["srv-tool"].command[0] == "node", warnings
+
+
 # import from Claude Code
 
 def _claude_home(tmp_path: Path, monkeypatch, shop: Path, plugins_state: dict[str, bool]) -> Path:
