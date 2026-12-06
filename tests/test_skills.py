@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import json
+
 import pytest
 
-from harness.skills import SkillManager, discover, estimate_tokens, skills_block
+from harness.cli import main
+from harness.skills import SkillManager, SkillRoot, discover, estimate_tokens, skills_block, standard_roots
 
 
 def _skill(root: Path, folder: str, body: str = "do the thing", **meta) -> Path:
@@ -32,7 +35,7 @@ def test_discovers_valid_skills_with_token_estimates(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("meta", "needle"), [
     ({"name": "Bad_Name"}, "bad name"), ({"name": "a" * 65}, "bad name"), ({"name": "double--hyphen"}, "bad name"),
-    ({"description": ""}, "description is required"), ({"description": "d" * 1025}, "over 1024"),
+    ({"description": ""}, "description is required"),
 ])
 def test_invalid_frontmatter_marks_the_skill_invalid_with_a_reason(tmp_path: Path, meta: dict, needle: str) -> None:
     _skill(tmp_path / "user", "broken", **meta)
@@ -136,3 +139,109 @@ def test_bundled_files_are_jailed_to_the_skill_folder(tmp_path: Path) -> None:
 
 def test_discover_without_folders_is_empty(tmp_path: Path) -> None:
     assert discover([(tmp_path / "none", "user")], set()) == []
+
+# roots, precedence and frontmatter compatibility with Claude Code and Codex
+
+
+def _homes(tmp_path: Path, monkeypatch) -> tuple[Path, Path, Path, Path]:
+    harness, claude, agents, codex = (tmp_path / n for n in ("harness", "claude", "agents", "codex"))
+    monkeypatch.setenv("HARNESS_HOME", str(harness))
+    monkeypatch.setenv("HARNESS_CLAUDE_HOME", str(claude))
+    monkeypatch.setenv("HARNESS_AGENTS_HOME", str(agents))
+    monkeypatch.setenv("CODEX_HOME", str(codex))
+    return harness, claude, agents, codex
+
+
+def _standard(tmp_path: Path, plugin_roots=None) -> SkillManager:
+    return SkillManager(tmp_path / "harness" / "skills", tmp_path / "proj" / ".harness" / "skills", tmp_path / "harness" / "skills-state.json",
+                        standard_roots(tmp_path / "harness", tmp_path / "proj", plugin_roots))
+
+
+def test_skills_are_found_in_the_claude_agents_and_codex_folders(tmp_path: Path, monkeypatch) -> None:
+    harness, claude, agents, codex = _homes(tmp_path, monkeypatch)
+    for root, name in ((harness, "from-harness"), (claude, "from-claude"), (agents, "from-agents"), (codex, "from-codex")):
+        _skill(root / "skills", name)
+    for folder, name in ((".harness", "p-harness"), (".claude", "p-claude"), (".agents", "p-agents")):
+        _skill(tmp_path / "proj" / folder / "skills", name)
+    found = {s.name: (s.root, s.source) for s in _standard(tmp_path).skills}
+    assert found == {"from-harness": ("harness", "user"), "from-claude": ("claude", "user"), "from-agents": ("agents", "user"),
+                     "from-codex": ("codex", "user"), "p-harness": ("project-harness", "project"),
+                     "p-claude": ("project-claude", "project"), "p-agents": ("project-agents", "project")}
+
+
+def test_precedence_is_project_then_user_then_plugin_with_harness_first_in_a_level(tmp_path: Path, monkeypatch) -> None:
+    harness, claude, agents, codex = _homes(tmp_path, monkeypatch)
+    plugin_skills = tmp_path / "plug" / "skills"
+    _skill(plugin_skills, "same", body="plugin")
+    _skill(codex / "skills", "same", body="codex")
+    _skill(agents / "skills", "same", body="agents")
+    _skill(claude / "skills", "same", body="claude")
+    plugin_root = [SkillRoot(plugin_skills, "plugin", "plugins")]
+    assert "codex" not in _standard(tmp_path, plugin_root).load("same") and "claude" in _standard(tmp_path, plugin_root).load("same")
+    _skill(harness / "skills", "same", body="harness")
+    assert "harness" in _standard(tmp_path, plugin_root).load("same")
+    _skill(tmp_path / "proj" / ".agents" / "skills", "same", body="project")
+    m = _standard(tmp_path, plugin_root)
+    assert "project" in m.load("same")
+    assert sorted(s.root for s in m.skills if s.status == "shadowed") == ["agents", "claude", "codex", "harness", "plugins"]
+
+
+def test_roots_can_be_switched_off_and_the_state_survives_skill_toggles(tmp_path: Path, monkeypatch) -> None:
+    _, claude, _, _ = _homes(tmp_path, monkeypatch)
+    _skill(claude / "skills", "one")
+    _skill(claude / "skills", "two")
+    m = _standard(tmp_path)
+    rows = {r["id"]: r for r in m.root_rows()}
+    assert rows["claude"]["skills"] == 2 and rows["claude"]["enabled"] and rows["agents"]["exists"] is False
+    m.set_enabled("one", False)
+    m.set_root_enabled("claude", False)
+    fresh = _standard(tmp_path)
+    assert fresh.skills == [] and {r["id"]: r["enabled"] for r in fresh.root_rows()}["claude"] is False
+    assert fresh.root_rows()[1]["skills"] == 2
+    state = json.loads((tmp_path / "harness" / "skills-state.json").read_text())
+    assert state == {"disabled": ["one"], "roots": {"claude": False}}
+    fresh.set_root_enabled("claude", True)
+    assert {s.name: s.status for s in fresh.skills} == {"one": "off", "two": "on"}
+    with pytest.raises(KeyError, match="unknown skill root nope"):
+        fresh.set_root_enabled("nope", False)
+
+
+def test_claude_code_frontmatter_is_accepted(tmp_path: Path) -> None:
+    root = tmp_path / "user"
+    (root / "My_Folder").mkdir(parents=True)
+    (root / "My_Folder" / "SKILL.md").write_text("---\ndescription: no name given\n---\nbody")
+    long = "d" * 1500
+    _skill(root, "long", description=long)
+    _skill(root, "tooly", **{"allowed-tools": "Bash(git:*)", "model": "opus", "argument-hint": "'[file]'", "user-invocable": "false",
+                             "disable-model-invocation": "true"})
+    (root / "colon").mkdir()
+    (root / "colon" / "SKILL.md").write_text("---\nname: colon\ndescription: Use when: the user asks for X\n---\nbody")
+    m = SkillManager(root, None, tmp_path / "state.json")
+    by = {s.name: s for s in m.skills}
+    assert by["my-folder"].status == "on" and by["my-folder"].description == "no name given"
+    assert by["long"].status == "on" and by["long"].description == long
+    assert len(by["long"].listing()) < 450 and by["long"].listing().endswith("...") and len(m.block()) < 1200
+    assert by["tooly"].auto is False and by["tooly"].user_invocable is False
+    assert by["tooly"].extra == {"allowed-tools": "Bash(git:*)", "model": "opus", "argument-hint": "[file]"}
+    with pytest.raises(ValueError, match="model only"):
+        m.load("tooly", by_person=True)
+    assert by["colon"].status == "on" and by["colon"].description == "Use when: the user asks for X"
+
+
+def test_skill_cli_json_has_root_and_plugin_and_roots_commands(tmp_path: Path, monkeypatch, capsys) -> None:
+    _, claude, _, _ = _homes(tmp_path, monkeypatch)
+    _skill(claude / "skills", "alpha", **{"allowed-tools": "Read"})
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    assert main(["skill", "list", "--json", "--root", str(proj)]) == 0
+    (row,) = json.loads(capsys.readouterr().out)["skills"]
+    assert row["root"] == "claude" and row["plugin"] == "" and row["allowed_tools"] == "Read" and row["status"] == "on"
+    assert main(["skill", "roots", "--json", "--root", str(proj)]) == 0
+    roots = {r["id"]: r for r in json.loads(capsys.readouterr().out)["roots"]}
+    assert roots["claude"]["skills"] == 1 and roots["claude"]["enabled"] and "plugins" in roots and "project-claude" in roots
+    assert main(["skill", "roots", "off", "claude", "--json", "--root", str(proj)]) == 0
+    assert {r["id"]: r["enabled"] for r in json.loads(capsys.readouterr().out)["roots"]}["claude"] is False
+    assert main(["skill", "list", "--json", "--root", str(proj)]) == 0
+    assert json.loads(capsys.readouterr().out)["skills"] == []
+    assert main(["skill", "roots", "on", "nope", "--json", "--root", str(proj)]) == 2
+    assert json.loads(capsys.readouterr().out)["ok"] is False

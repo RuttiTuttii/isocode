@@ -265,14 +265,31 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 
 ---
 
-## skill list / check / show / on / off
+## skill list / check / show / on / off / roots
 
-`harness skill list|check [--json]`, `harness skill show|on|off NAME [--json]` (all take `--root R`).
+`harness skill list|check [--json]`, `harness skill show|on|off NAME [--json]`, `harness skill roots [on|off ID] [--json]` (all take `--root R`). skills are read from the harness, Claude Code, agents and Codex folders and from enabled plugins, see `docs/SKILLS.md`.
 
-- **list ok:** `{"ok": true, "skills": [{"name": "pdf-tools", "status": "on|off|invalid|shadowed", "source": "user|project", "auto": true, "description": "...", "path": "...", "error": "", "listing_tokens": 31, "body_tokens": 240}]}`. token numbers are estimates (characters / 4).
+- **list ok:** `{"ok": true, "skills": [{"name": "pdf-tools", "status": "on|off|invalid|shadowed", "source": "user|project|plugin", "auto": true, "description": "...", "path": "...", "error": "", "listing_tokens": 31, "body_tokens": 240, "root": "claude", "plugin": "", "user_invocable": true, "allowed_tools": null, "model": null, "argument_hint": null}]}`. token numbers are estimates (characters / 4). `root` is the root id (`harness|claude|agents|codex|project-harness|project-claude|project-agents|plugins`), `plugin` the plugin name for plugin skills, whose `name` is `plugin:skill`. `allowed_tools`, `model` and `argument_hint` carry the Claude Code frontmatter values unchanged and are not applied.
+- **roots ok:** `{"ok": true, "roots": [{"id": "claude", "path": "...", "source": "user|project|plugin", "enabled": true, "exists": true, "skills": 12}]}`. `skills` counts SKILL.md files in the folder, also when it is switched off. `roots on|off ID` switches a root and prints the same list; unknown id: `{"ok": false, "error": "unknown skill root ..."}`, exit 2. a switched off root is not searched. state is kept in `$HARNESS_HOME/skills-state.json` under `roots`.
 - **check:** same payload plus `"invalid": N`, exit 1 when N > 0.
 - **show:** `{"ok": true, "skill": {...}, "text": "..."}`, `text` is what the model gets from `skill_load` (the description for a switched off skill).
 - **on / off:** state is kept in `$HARNESS_HOME/skills-state.json`. unknown name: `{"ok": false, "error": "unknown skill ..."}`, exit 2.
+
+---
+
+## plugin marketplace / list / install / uninstall / enable / disable / show / import
+
+`harness plugin marketplace add SOURCE|list|update [NAME]|remove NAME [--json]`, `harness plugin list [--available] [--json]`, `harness plugin install PLUGIN@MARKETPLACE [--enable] [--json]`, `harness plugin uninstall|enable|disable|show PLUGIN@MARKETPLACE [--json]`, `harness plugin import claude [--with-plugins] [--enable] [--dry-run] [--json]`. formats, layout of `$HARNESS_HOME/plugins` and the security rules are in `docs/PLUGINS.md`. installing runs no code and leaves the plugin disabled unless `--enable`.
+
+- **marketplace add:** SOURCE is `owner/repo`, a git url (`url#ref` pins a branch or tag) or a local folder (registered in place). ok: `{"ok": true, "marketplace": {"name", "source", "kind": "github|git|directory", "path", "updated", "commit", "plugins": 5, "error": ""}}`. the same name from another source: error, exit 2.
+- **marketplace list:** `{"ok": true, "marketplaces": [<row as above>]}`.
+- **marketplace update:** `{"ok": true, "marketplaces": [{"name", "status": "updated|unchanged|local|error", "error", "commit"}]}`, exit 1 when a row is `error`, exit 2 for an unknown NAME.
+- **marketplace remove:** `{"ok": true, "name": "...", "installed_plugins": ["x@name"]}`, plugins already installed from it stay.
+- **list:** `{"ok": true, "plugins": [{"plugin": "x@m", "name", "marketplace", "version", "commit", "enabled", "path", "installed": true, "missing": false, "description", "author", "skills": ["x:s"], "commands": ["x:c"], "mcp_servers": ["srv"], "unsupported": {"hooks": false, "agents": 0}, "warnings": []}]}`. with `--available` the rows are the marketplace entries: `{"plugin", "name", "marketplace", "description", "version", "source": "path|github|git|git-subdir|<other>", "supported": true, "reason": "", "installed": false}`.
+- **install / enable / disable:** `{"ok": true, "plugin": {<list row>}}`. install replaces an installed copy and keeps its enabled flag unless `--enable`. an entry with an unsupported source (npm and others), a path that escapes the plugin folder, an unknown plugin or marketplace: `{"ok": false, "error": "..."}`, exit 2, nothing is left in the cache.
+- **show:** the list row for an installed plugin, with `"mcp_commands": {"srv": "command args"}`; for a plugin that is only in a marketplace `{"plugin", "name", "marketplace", "installed": false, "enabled": false, "description", "version", "source", "supported", "reason"}`. hooks and agents are reported in `unsupported` and printed as "not supported yet".
+- **uninstall:** `{"ok": true, "plugin": "x@m"}`, deletes the cache copy.
+- **import claude:** `{"ok": true, "dry_run": false, "marketplaces": [{"marketplace", "source", "status": "added|exists|would_add|skipped|error", "reason"}], "plugins": [{"plugin", "status": "installed|exists|would_install|skipped|error", "reason"}]}`, exit 1 when a row is `error`. reads `$HARNESS_CLAUDE_HOME` (default `~/.claude`), never writes there; `plugins` is empty without `--with-plugins`; only plugins enabled in Claude Code are installed.
 
 ---
 
