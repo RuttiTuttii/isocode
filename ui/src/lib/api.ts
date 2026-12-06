@@ -240,7 +240,7 @@ export async function runWithStdin(args: string[], stdin: string): Promise<{ ok:
 export interface ProviderInput {
   name: string;
   baseUrl: string;
-  protocol: "openai" | "anthropic" | "ollama";
+  protocol: "openai" | "anthropic" | "ollama" | "openai-responses" | "chatgpt";
   model: string;
   key: string;
   maxConcurrency: number;

@@ -177,11 +177,11 @@ def _make_runner(args: argparse.Namespace, config: HarnessConfig, root: Path):
 
 
 def resolve_native(choice: str, config: HarnessConfig, provider: str) -> bool:
-    # auto: native where the wire format supports it (openai, anthropic), text blocks everywhere else
+    # auto: native where the wire format supports it (openai, anthropic, responses), text blocks everywhere else
     if choice != "auto":
         return choice == "native"
     protocol = next((p.protocol_type for p in config.providers if p.name == provider), "")
-    return protocol in ("openai", "anthropic")
+    return protocol in ("openai", "anthropic", "openai-responses", "chatgpt")
 
 
 def web_enabled(choice: str, mode: str, config: HarnessConfig) -> bool:

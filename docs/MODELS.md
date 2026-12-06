@@ -48,7 +48,7 @@
 
 ### `harness provider test`
 
-два режима. по имени: `--name N [--model M] [--probe]`. без сохранения: `--base-url U --protocol openai|anthropic|ollama [--key-stdin] [--model M] [--probe]`.
+два режима. по имени: `--name N [--model M] [--probe]`. без сохранения: `--base-url U --protocol openai|anthropic|ollama|openai-responses|chatgpt [--key-stdin] [--model M] [--probe]`.
 
 ```
 {"ok":true,"reachable":true,"latency_ms":123,"source":"live","models_count":3,
@@ -95,3 +95,13 @@
 * окно контекста известно только если сервер его отдаёт. у большинства openai-совместимых серверов поля нет, тогда `null`
 * список подсказок для `source: hint` остаётся встроенным в `providers/scraper.py` и может устареть
 * `models pull` работает только с ollama. скачивание для vLLM и прочих не предусмотрено
+
+
+## протоколы openai-responses и chatgpt
+
+два дополнительных значения `protocol_type`, подробности в [CHATGPT.md](CHATGPT.md).
+
+* `openai-responses`: `/responses` по статическому ключу. адрес с версией (`https://api.openai.com/v1`), список моделей берётся с `{base}/models`
+* `chatgpt`: тот же адаптер, токен из входа через chatgpt, ключ в конфиге не хранится. без входа `models list` отвечает `source: none`, `reason: unauthorized`, запроса к серверу при этом нет
+* у обоих нативные вызовы инструментов (`chat --tools auto` выбирает native)
+* `local` для них считается по хосту адреса, как у openai

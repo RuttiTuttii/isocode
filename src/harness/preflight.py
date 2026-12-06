@@ -269,7 +269,14 @@ def check_config(root: Path, config_path: Path) -> tuple[Check, HarnessConfig]:
     active = config.active_providers()
     if not active:
         return Check("config", "Конфигурация", "warn", "нет активного провайдера", "Добавьте провайдера на шаге «Модель»."), config
-    missing = [p.name for p in active if p.protocol_type != "ollama" and not p.api_key]
+    from harness.chatgpt_auth import Store
+
+    # a chatgpt provider has no key, it needs the sign-in instead
+    missing = [
+        p.name
+        for p in active
+        if (not Store().has_login() if p.protocol_type == "chatgpt" else p.protocol_type != "ollama" and not p.api_key)
+    ]
     if missing:
         return Check("config", "Конфигурация", "warn", f"нет ключа у провайдера: {', '.join(missing)}", "Введите ключ на шаге «Модель»."), config
     return Check("config", "Конфигурация", "ok", f"активных провайдеров: {len(active)}"), config

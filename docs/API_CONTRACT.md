@@ -119,7 +119,7 @@ Model lists of the providers, the spec is in `docs/MODELS.md`. Every command tak
 
 - `harness provider test` checks a provider and saves nothing: no config or secrets write, the key from stdin only.
   - by name: `--name N [--model M] [--probe]`, the saved key and settings are used.
-  - without saving: `--base-url U --protocol openai|anthropic|ollama [--key-stdin] [--model M] [--probe]`.
+  - without saving: `--base-url U --protocol openai|anthropic|ollama|openai-responses|chatgpt [--key-stdin] [--model M] [--probe]`.
   - `--name` and `--base-url` are exclusive, `--name` does not combine with `--protocol` or `--key-stdin`.
   - **ok:** `{"ok": true, "reachable": true, "latency_ms": 123, "source": "live", "models_count": 3, "models": ["a", "b", "c"], "probe": {"ok": true, "ms": 900, "error": ""}}`. `models` holds at most 50 ids, `models_count` counts all of them (up to 500). `source` can be `hint` as in `models list`.
   - `probe` appears only with `--probe`: one request with one user message `ping` and `max_tokens` 8. The model is `--model`, else the saved `default_model`, else the first listed model. A failed probe does not fail the command: `probe.ok` is false and `probe.error` says why. The ollama adapter does not send `max_tokens`, so its probe is not capped.
@@ -150,6 +150,23 @@ When `--provider` is empty, `clarify`, `worker run`, `worker fix` and `review ru
 - `worker fix` needs a model: with no active provider it fails with exit 1, `--offline` is refused.
 - `--provider NAME` is used as given. It is not checked against the config or the active flag before the run starts, so the interface must pass a name from the `models list` output.
 - `--model` defaults to the `default_model` of the chosen provider when it is `default` or empty.
+
+---
+
+## chatgpt login / logout / status / models
+
+Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. Tokens never appear in stdout, stderr, json or an error text.
+
+- `harness chatgpt login [--no-browser] [--port N] [--timeout S] [--model M] [--primary] [--root R] [--config C] --json`
+  - opens the browser (also prints the url to stderr), waits for the loopback callback on `127.0.0.1:N` (default 1455, another free port if it is taken), exchanges the code and saves the tokens to `$HARNESS_HOME/chatgpt_auth.json` (0600). `--no-browser` only prints the url. `--timeout` is how long it waits, default 600.
+  - then it creates or updates the provider `chatgpt` (`protocol_type: chatgpt`, `base_url: https://api.openai.com/v1`, no key) in the config. other providers keep their `is_active`; a new entry goes last, `--primary` moves it to the front. `--model` sets `default_model`, otherwise the first model the account lists (empty if the list is unavailable).
+  - **ok:** `{"ok": true, "provider": "chatgpt", "email", "plan_usage", "first_sign_in", "model", "config", "created"}`. `plan_usage` false means the plan scope was not granted.
+  - **errors:** `auth_error` (denied, timeout, state or id token mismatch, failed code exchange; exit 1), `config_error` (signed in, provider not saved; exit 1).
+- `harness chatgpt logout --json` revokes the refresh token and clears the saved tokens, the config stays. **ok:** `{"ok": true, "signed_in": false, "revoked": bool}`; `revoked` false means the server did not confirm, the local tokens are cleared anyway. exit 0 also when nobody was signed in.
+- `harness chatgpt status --json` -> `{"ok": true, "signed_in", "email", "plan_usage", "expires_at", "expires_in_s"}`. `expires_*` describe the access token (it is refreshed on use), null when not signed in. exit 0 in both states.
+- `harness chatgpt models --json` -> `{"ok": true, "models": [{"slug", "name"}]}`, only models the account lists. **errors:** `not_signed_in` (exit 2), `auth_error`, `unreachable` (exit 1).
+- env `HARNESS_CHATGPT_AUTH_BASE` replaces `https://auth.openai.com` (tests only).
+- the provider protocols `openai-responses` (static key, `/responses`) and `chatgpt` are accepted by `provider add` and `provider test`; `provider list` reports `has_key: true` for `chatgpt` while signed in.
 
 ---
 
