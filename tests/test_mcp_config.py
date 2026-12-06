@@ -168,7 +168,7 @@ def test_project_servers_need_trust_and_lose_it_when_the_file_changes(tmp_path: 
     code, out = _run(capsys, "mcp", "trust", str(root))
     assert code == 0 and out["project"]["state"] == "trusted"
     record = tmp_path / "home" / "mcp-trust.json"
-    assert str(root) in record.read_text() and (stat.S_IMODE(record.stat().st_mode) == 0o600 or os.name == "nt")
+    assert any(str(root) == key or str(root.resolve()) == key for key in json.loads(record.read_text())["projects"]) and (stat.S_IMODE(record.stat().st_mode) == 0o600 or os.name == "nt")
     specs, warnings = load_specs(project_root=root)
     assert {n: s.source for n, s in specs.items()} == {"clash": "user", "p": "project"}
     assert specs["clash"].command == ["mine"] and any("clash: project server ignored" in w for w in warnings)

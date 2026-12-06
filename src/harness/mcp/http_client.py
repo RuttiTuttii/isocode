@@ -106,10 +106,11 @@ class HttpMcpClient(McpClient):
 
     def _fail(self, method: str, exc: Exception) -> McpError:
         # only the exception class and the url without query: httpx messages may carry more than we want to print
+        # windows answers a closed local port with silence, so a connect timeout is a failed connect too
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+            return McpError(f"mcp server {self.name}: cannot connect to {display_url(self.url)}")
         if isinstance(exc, httpx.TimeoutException):
             return McpError(f"mcp server {self.name}: {method} timed out")
-        if isinstance(exc, httpx.ConnectError):
-            return McpError(f"mcp server {self.name}: cannot connect to {display_url(self.url)}")
         return McpError(f"mcp server {self.name}: {method} failed: {type(exc).__name__}")
 
     def _status_error(self, method: str, resp: httpx.Response) -> McpError:

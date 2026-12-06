@@ -29,8 +29,16 @@ from harness.gitprovision import harness_home
 
 try:
     import fcntl
-except ImportError:  # windows: refreshes are not serialized across processes
+except ImportError:  # windows: msvcrt.locking takes its place
     fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
+
+# threads of one process share the file handle rules of the os, so they are serialized here first
+_REFRESH_LOCK = threading.Lock()
+WIN_LOCK_TRIES = 600
 
 AGENT_NAME = "IsoCode"
 DYNAMIC_CLIENT_ID = "dynamic_agent_client"
@@ -152,6 +160,18 @@ def _apply_token_response(acct: dict[str, Any], token: dict[str, Any]) -> None:
         acct["id_token"] = token["id_token"]
 
 
+def _win_lock(f: Any) -> None:
+    # windows: lock the first byte, wait up to a minute for another process that is refreshing
+    f.seek(0)
+    for _ in range(WIN_LOCK_TRIES):
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError:
+            time.sleep(0.1)
+    raise AuthError("another process holds the sign-in lock for over a minute")
+
+
 class Store:
     # chatgpt_auth.json: {"active": subject, "accounts": {subject: record}}, plus a stable per-install host id
 
@@ -213,14 +233,19 @@ class Store:
     def _locked(self) -> Iterator[None]:
         # refresh tokens rotate, so a race between two processes would invalidate one of them
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with open(self.root / "chatgpt_auth.lock", "a") as f:
+        with _REFRESH_LOCK, open(self.root / "chatgpt_auth.lock", "a+") as f:
             if fcntl:
                 fcntl.flock(f, fcntl.LOCK_EX)
+            elif msvcrt:
+                _win_lock(f)
             try:
                 yield
             finally:
                 if fcntl:
                     fcntl.flock(f, fcntl.LOCK_UN)
+                elif msvcrt:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
     def access_token(self, force_refresh: bool = False, timeout: float = 60) -> str:
         # a valid access token for the active account, refreshed near expiry or when forced
