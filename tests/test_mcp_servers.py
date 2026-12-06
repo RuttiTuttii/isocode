@@ -51,12 +51,12 @@ def test_load_specs_reads_the_common_format_and_expands_env(tmp_path: Path, monk
         "nocmd": {},
     }}))
     specs, warnings = load_specs(path)
-    assert set(specs) == {"rea", "off"}
+    assert set(specs) == {"rea", "off", "web"}
     assert specs["rea"].command == ["npx", "-y", "rea-agents@6.5.0", "mcp"]
     assert specs["rea"].env == {"T": "tok-abc", "U": ""} and specs["rea"].timeout_s == 600.0
     assert specs["off"].enabled is False
     text = "\n".join(warnings)
-    assert "unset NOPE_VAR" in text and "web: skipped, only stdio" in text and "bad name" in text and "nocmd: skipped" in text
+    assert "unset NOPE_VAR" in text and "bad name" in text and "nocmd: skipped" in text
 
 
 def test_load_specs_handles_missing_and_broken_files(tmp_path: Path) -> None:
