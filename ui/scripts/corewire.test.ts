@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { chatArgs, flagArgs } from "../src/lib/chatProtocol.ts";
 import { DEFAULT_SETTINGS, loadSettings, parseSettings, saveSettings } from "../src/lib/chatSettings.ts";
 import {
-  args, mergeMcp, parseChatHits, parseChatList, parseChatShow, parseCompactModel, parseMcpCheck, parseMcpConfig, parseMemoryEntry, parseMemoryList,
+  args, mergeMcp, parseChatHits, parseChatList, parseChatShow, parseCompactModel, parseMcpCatalog, parseMcpCheck, parseMcpConfig, parseMcpImport, parseMemoryEntry, parseMemoryList,
   parseSkillList, parseTempPassword, parseTicket, parseTickets, parseUsers, type Wire,
 } from "../src/lib/coreWire.ts";
 import { mockCore } from "../src/mocks/core-stub.ts";
@@ -124,7 +124,10 @@ test("stub mcp: config and check differ, add validates, remove and toggle work",
   const cfg = ok(parseMcpConfig(mockCore(args.mcpList()))).servers;
   const check = ok(parseMcpCheck(mockCore(args.mcpCheck()))).servers;
   const merged = mergeMcp(cfg, check);
-  assert.deepEqual(merged.map((r) => r.state), ["ok", "down", "off"]);
+  // the plugin server is not in the user's file: the check is the only place that lists it
+  assert.deepEqual(merged.map((r) => r.state), ["ok", "down", "off", "ok", "ok"]);
+  assert.deepEqual(merged.map((r) => r.source), ["user", "user", "user", "user", "plugin:graph-tools"]);
+  assert.deepEqual([merged[3]!.transport, merged[3]!.command], ["http", "https://mcp.deepwiki.com/mcp"]);
   assert.match(merged[1]!.error, /ModuleNotFoundError/);
   assert.equal(merged[0]!.tools, 207);
   assert.equal(mockCore(args.mcpAdd("bad name", "x", [], [], 30)).ok, false);
@@ -134,6 +137,56 @@ test("stub mcp: config and check differ, add validates, remove and toggle work",
   assert.equal(mockCore(args.mcpToggle("fresh", false)).ok, true);
   assert.equal(mockCore(args.mcpRemove("fresh")).ok, true);
   assert.equal(mockCore(args.mcpRemove("fresh")).ok, false);
+});
+
+test("mcp transport, source and defaults of an old core that does not send them", () => {
+  const row = ok(parseMcpCheck({ ok: true, servers: [{ name: "a", state: "ok", transport: "http", url: "https://x.example/mcp", source: "project" }, { name: "b" }] })).servers;
+  assert.deepEqual([row[0]!.transport, row[0]!.url, row[0]!.source], ["http", "https://x.example/mcp", "project"]);
+  assert.deepEqual([row[1]!.transport, row[1]!.url, row[1]!.source], ["stdio", "", "user"]);
+  const cfg = ok(parseMcpConfig({ ok: true, servers: [{ name: "w", enabled: true, transport: "http", url: "https://x.example/mcp", headers: [{ key: "Authorization", value: "Bearer ${T}" }] }] })).servers;
+  assert.deepEqual([cfg[0]!.url, cfg[0]!.headers], ["https://x.example/mcp", [{ key: "Authorization", value: "Bearer ${T}" }]]);
+  assert.equal(mergeMcp(cfg, [])[0]!.command, "https://x.example/mcp");
+});
+
+test("mcp catalog: parser, unknown keys dropped, add from the catalog marks the card", () => {
+  const rows = ok(parseMcpCatalog({ ok: true, catalog: [{ id: "x", title: "X", available: false, missing: ["npx"], secrets: [{ var: "T", hint: "h", set: 1 }], extra: 1 }, { title: "no id" }, "junk"] })).catalog;
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0]!.available, rows[0]!.missing, rows[0]!.secrets, rows[0]!.added, rows[0]!.transport], [false, ["npx"], [{ var: "T", hint: "h", set: false }], false, "stdio"]);
+  assert.deepEqual(args.mcpAddCatalog("github"), ["mcp", "add", "--from-catalog=github", "--json"]);
+  const stub = ok(parseMcpCatalog(mockCore(args.mcpCatalog()))).catalog;
+  assert.deepEqual(stub.map((c) => c.id), ["playwright", "chrome-devtools", "deepwiki", "context7", "github"]);
+  assert.equal(stub.find((c) => c.id === "deepwiki")!.added, true);
+  assert.equal(stub.find((c) => c.id === "playwright")!.available, true);
+  assert.equal(mockCore(args.mcpAddCatalog("nope")).ok, false);
+  assert.equal(mockCore(args.mcpAddCatalog("context7")).ok, true);
+  assert.equal(mockCore(args.mcpAddCatalog("context7")).ok, false);
+  const after = ok(parseMcpCatalog(mockCore(args.mcpCatalog()))).catalog;
+  assert.equal(after.find((c) => c.id === "context7")!.added, true);
+  assert.equal(ok(parseMcpConfig(mockCore(args.mcpList()))).servers.find((s) => s.name === "context7")!.transport, "http");
+});
+
+test("mcp http add: argument list and the core's refusal of a literal secret", () => {
+  assert.deepEqual(args.mcpAddHttp("web", "https://x.example/mcp", [{ key: "Authorization", value: "Bearer ${T}" }], 30), ["mcp", "add", "web", "--type=http", "--url=https://x.example/mcp", "--header=Authorization=Bearer ${T}", "--timeout=30", "--json"]);
+  const bad = mockCore(args.mcpAddHttp("web", "https://x.example/mcp", [{ key: "Authorization", value: "Bearer sk-abc" }], 30));
+  assert.equal(bad.ok, false);
+  assert.match(String(bad["error"]), /looks like a secret, write \$\{VAR\}/);
+  assert.equal(mockCore(args.mcpAddHttp("web", "ftp://x", [], 30)).ok, false);
+  assert.equal(mockCore(args.mcpAddHttp("web", "https://x.example/mcp", [{ key: "Authorization", value: "Bearer ${T}" }], 30)).ok, true);
+});
+
+test("mcp import: dry run writes nothing, the real run adds, secrets are names only", () => {
+  assert.deepEqual(args.mcpImport("claude", true), ["mcp", "import", "claude", "--dry-run", "--json"]);
+  assert.deepEqual(args.mcpImport("codex", false), ["mcp", "import", "codex", "--json"]);
+  const before = ok(parseMcpConfig(mockCore(args.mcpList()))).servers.length;
+  const dry = ok(parseMcpImport(mockCore(args.mcpImport("claude", true)))).result;
+  assert.deepEqual([dry.dry_run, dry.imported, dry.skipped.map((s) => s.name)], [true, ["linear", "sentry"], ["rea"]]);
+  assert.deepEqual(dry.secrets, [{ server: "linear", field: "header Authorization", var: "MCP_LINEAR_AUTHORIZATION" }]);
+  assert.equal(ok(parseMcpConfig(mockCore(args.mcpList()))).servers.length, before);
+  const real = ok(parseMcpImport(mockCore(args.mcpImport("claude", false)))).result;
+  assert.deepEqual([real.dry_run, real.imported], [false, ["linear", "sentry"]]);
+  assert.equal(ok(parseMcpConfig(mockCore(args.mcpList()))).servers.length, before + 2);
+  assert.deepEqual(ok(parseMcpImport(mockCore(args.mcpImport("claude", false)))).result.imported, []);
+  assert.equal(parseMcpImport({ ok: false, error: "/x/.claude.json not found" }).ok, false);
 });
 
 test("stub chats: list, search with the match in brackets, read by range, remove", () => {

@@ -3,14 +3,14 @@
   // their data and talks to the core (lib/chatApi.ts), every action saves at once
   import { onMount } from "svelte";
   import {
-    chatsList, chatsRemove, chatsSearch, chatsShow, mcpAdd, mcpRemove, mcpServers, mcpToggle, memoryAdd, memoryEdit, memoryList,
+    chatsList, chatsRemove, chatsSearch, chatsShow, mcpAdd, mcpAddCatalog, mcpAddHttp, mcpCatalog, mcpImport, mcpRemove, mcpServers, mcpToggle, memoryAdd, memoryEdit, memoryList,
     memoryRemove, memoryToggle, skillCheck, skillList, skillShow, skillToggle,
   } from "../../lib/chatApi";
   import { chatPrefs } from "../../lib/chatPrefs.svelte";
   import { modelStore } from "../../lib/models.svelte";
   import { projects } from "../../lib/projectStore.svelte";
   import type {
-    ChatHit, ChatSummary, Failure, McpServerRow, McpServerSpecInput, MemoryEntry, MemoryScope, SkillRow,
+    ChatHit, ChatSummary, Failure, McpCatalogRow, McpImportOutcome, McpServerRow, McpServerSpecInput, MemoryEntry, MemoryScope, SkillRow,
   } from "../../lib/uiTypes";
   import ChatsPanel from "./panels/ChatsPanel.svelte";
   import ContextPanel from "./panels/ContextPanel.svelte";
@@ -104,7 +104,35 @@
     if (r.ok) await loadMcp();
     return r.ok;
   }
-  const mcpOnAdd = async (s: McpServerSpecInput) => mcpSaved(await mcpAdd(s.name, s.command, s.args, s.env, s.timeout));
+  const mcpOnAdd = async (s: McpServerSpecInput) =>
+    mcpSaved(s.transport === "http" ? await mcpAddHttp(s.name, s.url, s.headers, s.timeout) : await mcpAdd(s.name, s.command, s.args, s.env, s.timeout));
+
+  // ready-made servers: the core knows what the machine has, so the list is asked again after every change
+  let catalog = $state<McpCatalogRow[]>([]);
+  let catalogLoading = $state(true);
+  let catalogError = $state<string | null>(null);
+  let catalogAdding = $state<string | null>(null);
+  async function loadCatalog() {
+    const r = await mcpCatalog();
+    catalogLoading = false;
+    if (r.ok) (catalog = r.catalog, (catalogError = null));
+    else catalogError = r.error;
+  }
+  async function mcpOnCatalogAdd(id: string) {
+    catalogAdding = id;
+    const r = await mcpAddCatalog(id);
+    catalogAdding = null;
+    catalogError = r.ok ? null : r.error;
+    onerror?.(catalogError);
+    if (r.ok) await Promise.all([loadMcp(), loadCatalog()]);
+  }
+  // the import: the sheet asks for the dry run first, the confirm is the same call without it
+  async function mcpOnImport(source: "claude" | "codex", dryRun: boolean): Promise<McpImportOutcome> {
+    const r = await mcpImport(source, dryRun);
+    if (!r.ok) return { ok: false, error: r.error };
+    if (!dryRun) await Promise.all([loadMcp(), loadCatalog()]);
+    return { ok: true, result: r.result };
+  }
   const mcpOnToggle = async (name: string, on: boolean) => void (await mcpSaved(await mcpToggle(name, on)));
   const mcpOnRemove = async (name: string) => void (await mcpSaved(await mcpRemove(name)));
 
@@ -154,7 +182,7 @@
   }
 
   onMount(() => {
-    void Promise.all([loadMemory(), loadSkills(), loadMcp(), loadChats(), chatPrefs.loadCompactModel()]);
+    void Promise.all([loadMemory(), loadSkills(), loadMcp(), loadCatalog(), loadChats(), chatPrefs.loadCompactModel()]);
     void modelStore.ensure();
     // an entry of memory sends here with ?open=<chat>&from=<line>
     const m = /[?&]open=([^&]+)(?:&from=(\d+))?/.exec(location.hash);
@@ -164,7 +192,7 @@
 
 <div id="memory" class="part"><MemoryPanel {entries} loading={memLoading} error={memError} saveError={memSaveError} bind:scope={memScope} onadd={memAdd} onedit={memEdit} ontoggle={memToggle} onremove={memRemove} onopensource={openSource} /></div>
 <div id="skills" class="part"><SkillsPanel {skills} loading={skLoading} error={skError} detail={skDetail} checking={skChecking} ontoggle={skToggle} onopen={skOpen} onclose={() => (skDetail = null)} oncheck={() => loadSkills(true)} /></div>
-<div id="mcp" class="part"><McpPanel {servers} loading={mcpLoading} error={mcpError} checking={mcpChecking} saveError={mcpSaveError} ontoggle={mcpOnToggle} oncheck={(name) => loadMcp(true, name)} onremove={mcpOnRemove} onadd={mcpOnAdd} /></div>
+<div id="mcp" class="part"><McpPanel {servers} loading={mcpLoading} error={mcpError} checking={mcpChecking} saveError={mcpSaveError} ontoggle={mcpOnToggle} oncheck={(name) => loadMcp(true, name)} onremove={mcpOnRemove} onadd={mcpOnAdd} {catalog} {catalogLoading} {catalogError} {catalogAdding} oncatalogadd={mcpOnCatalogAdd} onimport={mcpOnImport} /></div>
 <div id="context" class="part"><ContextPanel value={contextValue} models={modelNames} onchange={contextChange} /></div>
 <div id="chats" class="part"><ChatsPanel {chats} {hits} bind:query {lines} {opened} loading={chLoading} error={chError} saving={chatPrefs.value.history} onsearch={search} onopen={open} onremove={removeChat} /></div>
 

@@ -5,7 +5,7 @@
 import { execSidecar } from "./api";
 import { inTauri } from "./env";
 import {
-  args, mergeMcp, parseChatHits, parseChatList, parseChatShow, parseCompactModel, parseMcpCheck, parseMcpConfig, parseMemoryEntry, parseMemoryList,
+  args, mergeMcp, parseChatHits, parseChatList, parseChatShow, parseCompactModel, parseMcpCatalog, parseMcpCheck, parseMcpConfig, parseMcpImport, parseMemoryEntry, parseMemoryList,
   parseSkillList, parseSkillShow, parseTempPassword, parseTicket, parseTickets, parseUsers, type Failed, type Result, type Wire,
 } from "./coreWire";
 import type { MemoryScope, McpServerRow, TicketStatus } from "./uiTypes";
@@ -53,6 +53,12 @@ export async function mcpServers(probe: boolean): Promise<Result<{ servers: McpS
 }
 export const mcpAdd = async (name: string, command: string, cmdArgs: string[], env: { key: string; value: string }[], timeout: number) =>
   done(await exec(args.mcpAdd(name, command, cmdArgs, env, timeout)));
+export const mcpAddHttp = async (name: string, url: string, headers: { key: string; value: string }[], timeout: number) =>
+  done(await exec(args.mcpAddHttp(name, url, headers, timeout)));
+export const mcpCatalog = async () => parseMcpCatalog(await exec(args.mcpCatalog()));
+export const mcpAddCatalog = async (id: string) => done(await exec(args.mcpAddCatalog(id)));
+// a dry run writes nothing; the real run is the same call without it
+export const mcpImport = async (source: "claude" | "codex", dryRun: boolean) => parseMcpImport(await exec(args.mcpImport(source, dryRun)));
 export const mcpRemove = async (name: string) => done(await exec(args.mcpRemove(name)));
 export const mcpToggle = async (name: string, on: boolean) => done(await exec(args.mcpToggle(name, on)));
 

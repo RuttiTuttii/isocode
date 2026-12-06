@@ -109,7 +109,19 @@
             await wait(500);
             if (spec.command === "fail") { mcpError = "mcp.json: файл занят другим процессом, повтори через секунду"; return false; }
             mcpError = null;
-            servers = [...servers, { name: spec.name, enabled: true, state: "idle", tools: null, schema_tokens: null, error: "", command: [spec.command, ...spec.args].join(" ") }];
+            if (spec.transport === "http" && spec.headers.some((h) => /auth|token|key/i.test(h.key) && !h.value.includes("${"))) {
+              mcpError = `header ${spec.headers[0]!.key} looks like a secret, write \${VAR} (for example Bearer \${TOKEN}) and keep the value in your shell`;
+              return false;
+            }
+            const http = spec.transport === "http";
+            servers = [...servers, { name: spec.name, enabled: true, state: "idle", tools: null, schema_tokens: null, error: "", command: http ? spec.url : [spec.command, ...spec.args].join(" "), transport: spec.transport, url: spec.url, source: "user" }];
+          }}
+          catalog={F.MCP_CATALOG}
+          oncatalogadd={(id) => log("oncatalogadd", id)}
+          onimport={async (source, dryRun) => {
+            log("onimport", source, dryRun);
+            await wait(500);
+            return { ok: true, result: { source, dry_run: dryRun, imported: ["linear", "sentry"], replaced: [], skipped: [{ name: "rea", reason: "already in mcp.json, use --replace" }], secrets: [{ server: "linear", field: "header Authorization", var: "MCP_LINEAR_AUTHORIZATION" }], warnings: [] } };
           }}
         />
       {:else}

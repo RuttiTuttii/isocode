@@ -21,7 +21,7 @@ const positional = (args: string[], from: number): string => {
   const rest = args.slice(from);
   const dash = rest.indexOf("--");
   if (dash >= 0) return rest[dash + 1] ?? "";
-  const skipValue = new Set(["--root", "--id", "--role", "--status", "--kind", "--limit", "--offset", "--lines", "--scope", "--text", "--body", "--command", "--timeout"]);
+  const skipValue = new Set(["--root", "--id", "--role", "--status", "--kind", "--limit", "--offset", "--lines", "--scope", "--text", "--body", "--command", "--timeout", "--from-catalog", "--url", "--header", "--type"]);
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i] ?? "";
     if (skipValue.has(a)) i++;
@@ -49,11 +49,30 @@ const skills: Row[] = [
   { name: "reviewer", status: "shadowed", source: "user", auto: true, description: "Старая версия ревьюера", path: "~/.harness/skills/old/reviewer/SKILL.md", error: "shadowed by the skill in .harness/skills/reviewer/SKILL.md", listing_tokens: 0, body_tokens: 0 },
 ];
 
-const mcp: Row[] = [
-  { name: "rea", enabled: true, command: "npx", args: ["-y", "rea-agents@6.5.0", "mcp"], env: [{ key: "REA_TOKEN", value: "${REA_TOKEN}" }], timeout: 90, transport: "stdio", state: "ok", tools: 207, schema_tokens: 469200, error: "" },
-  { name: "docs", enabled: true, command: "uvx", args: ["docs-mcp"], env: [], timeout: 30, transport: "stdio", state: "down", tools: null, schema_tokens: null, error: "mcp server docs: initialize failed (exit 1), stderr: ModuleNotFoundError: No module named 'docs_mcp'" },
-  { name: "old-graph", enabled: false, command: "graphify-mcp", args: [], env: [], timeout: 30, transport: "stdio", state: "off", tools: null, schema_tokens: null, error: "" },
+// the catalog of the core (src/harness/mcp/catalog.py); #...?nonode in the url pretends the machine has no node
+const noNode = typeof location !== "undefined" && location.hash.includes("nonode");
+const catalog: Row[] = [
+  { id: "playwright", title: "Playwright (браузер)", description: "Управление браузером: открыть страницу, прочитать, нажать, заполнить форму.", transport: "stdio", requires: ["npx"], homepage: "https://github.com/microsoft/playwright-mcp", note: "Нужен установленный Chrome.", match: "@playwright/mcp@latest" },
+  { id: "chrome-devtools", title: "Chrome DevTools", description: "Отладка страниц в Chrome: консоль, сеть, производительность, снимки.", transport: "stdio", requires: ["npx"], homepage: "https://github.com/ChromeDevTools/chrome-devtools-mcp", note: "", match: "chrome-devtools-mcp@latest" },
+  { id: "deepwiki", title: "DeepWiki", description: "Вопросы по документации и коду открытых репозиториев GitHub.", transport: "http", requires: [], homepage: "https://deepwiki.com", note: "", match: "https://mcp.deepwiki.com/mcp" },
+  { id: "context7", title: "Context7", description: "Свежая документация библиотек и фреймворков по запросу.", transport: "http", requires: [], homepage: "https://context7.com", note: "", match: "https://mcp.context7.com/mcp" },
+  { id: "github", title: "GitHub", description: "Репозитории, issues и pull requests через официальный сервер GitHub.", transport: "http", requires: [], homepage: "https://github.com/github/github-mcp-server", note: "", match: "https://api.githubcopilot.com/mcp/", secrets: [{ var: "GITHUB_TOKEN", hint: "персональный токен: github.com/settings/tokens", set: false }] },
 ];
+const catalogEntry = (id: string): Row | undefined => catalog.find((c) => c.id === id);
+const mcp: Row[] = [
+  { name: "rea", enabled: true, command: "npx", args: ["-y", "rea-agents@6.5.0", "mcp"], env: [{ key: "REA_TOKEN", value: "${REA_TOKEN}" }], timeout: 90, transport: "stdio", url: "", headers: [], source: "user", state: "ok", tools: 207, schema_tokens: 469200, error: "" },
+  { name: "docs", enabled: true, command: "uvx", args: ["docs-mcp"], env: [], timeout: 30, transport: "stdio", url: "", headers: [], source: "user", state: "down", tools: null, schema_tokens: null, error: "mcp server docs: initialize failed (exit 1), stderr: ModuleNotFoundError: No module named 'docs_mcp'" },
+  { name: "old-graph", enabled: false, command: "graphify-mcp", args: [], env: [], timeout: 30, transport: "stdio", url: "", headers: [], source: "user", state: "off", tools: null, schema_tokens: null, error: "" },
+  { name: "deepwiki", enabled: true, command: "", args: [], env: [], timeout: 30, transport: "http", url: "https://mcp.deepwiki.com/mcp", headers: [], source: "user", state: "ok", tools: 3, schema_tokens: 1180, error: "" },
+];
+// a server of a plugin: only `mcp check` knows it, it is not in the user's mcp.json
+const pluginRow: Row = { name: "graphify", enabled: true, command: "graphify mcp", transport: "stdio", url: "", source: "plugin:graph-tools", state: "ok", tools: 8, schema_tokens: 2400, error: "" };
+// what the import of Claude Code and Codex finds in the preview: the same shape as `mcp import ... --json`
+const importable: Record<string, Row[]> = {
+  claude: [{ name: "rea", exists: true }, { name: "linear", secret: "header Authorization", var: "MCP_LINEAR_AUTHORIZATION" }, { name: "sentry" }],
+  codex: [{ name: "fs" }, { name: "remote", secret: "env API_KEY", var: "API_KEY" }],
+};
+const HEADER_SECRET = /(token|secret|key|auth)/i;
 
 const chatLines = (title: string) => [`[user] ${title}`, "[assistant] Смотрю, где это лежит.", "[tool read_file] call {\"path\": \"src/harness/tools/loop.py\"}", "[tool read_file] [tool read_file: ok]", "    loop.py (330 lines)", "[assistant] Нашёл: порог считается в `_maybe_compact`."];
 const chats: Row[] = [
@@ -158,20 +177,64 @@ export function mockCore(args: string[], delayMs = 0): Wire {
     return { ok: true, skill: { ...skill } };
   }
   if (group === "mcp") {
-    if (sub === "list") return { ok: true, servers: mcp.map(({ state: _s, tools: _t, schema_tokens: _k, error: _e, ...cfg }) => cfg) };
-    if (sub === "check") return { ok: true, servers: mcp.map((m) => ({ name: m.name, enabled: m.enabled, state: m.enabled ? m.state : "off", tools: m.tools, schema_tokens: m.schema_tokens, error: m.error, command: [m.command, ...m.args].join(" ") })), warnings: [] };
+    const config = () => mcp.map(({ state: _s, tools: _t, schema_tokens: _k, error: _e, source: _o, ...cfg }) => cfg);
+    if (sub === "list") return { ok: true, servers: config() };
+    if (sub === "check") {
+      const rows = mcp.map((m) => ({ name: m.name, enabled: m.enabled, state: m.enabled ? m.state : "off", tools: m.tools, schema_tokens: m.schema_tokens, error: m.error, command: m.transport === "http" ? m.url : [m.command, ...m.args].join(" "), transport: m.transport, url: m.url, source: m.source }));
+      return { ok: true, servers: [...rows, pluginRow], warnings: [] };
+    }
+    if (sub === "catalog") {
+      return { ok: true, catalog: catalog.map(({ match, ...c }) => {
+        const added = mcp.find((m) => (m.url || m.args.find((a: string) => !a.startsWith("-"))) === match);
+        const missing = noNode ? c.requires : [];
+        return { ...c, entry: {}, available: missing.length === 0, missing, secrets: c.secrets ?? [], added: Boolean(added), added_as: added?.name ?? "" };
+      }) };
+    }
+    if (sub === "import") {
+      const source = positional(args, 2);
+      const found = importable[source];
+      if (!found) return fail("source must be claude or codex");
+      const fresh = found.filter((f) => !f.exists && !mcp.some((m) => m.name === f.name));
+      const result = {
+        ok: true, source, dry_run: has(args, "--dry-run"), imported: fresh.map((f) => f.name), replaced: [],
+        skipped: found.filter((f) => !fresh.includes(f)).map((f) => ({ name: f.name, reason: "already in mcp.json, use --replace" })),
+        secrets: fresh.filter((f) => f.secret).map((f) => ({ server: f.name, field: f.secret, var: f.var })),
+        warnings: fresh.filter((f) => f.secret).map((f) => `${f.name}: ${f.secret} looked like a secret and was replaced by \${${f.var}}, set ${f.var} in your shell`),
+      };
+      if (!result.dry_run) for (const f of fresh) mcp.push({ name: f.name, enabled: true, command: "npx", args: ["-y", f.name], env: [], timeout: 30, transport: "stdio", url: "", headers: [], source: "user", state: "idle", tools: null, schema_tokens: null, error: "" });
+      return result;
+    }
     const name = positional(args, 2);
     if (sub === "add") {
+      const from = flag(args, "--from-catalog");
+      if (from) {
+        const item = catalogEntry(from);
+        if (!item) return fail(`unknown catalog id: ${from}, known: ${catalog.map((c) => c.id).join(", ")}`);
+        if (mcp.some((m) => m.name === item.id)) return fail(`server ${item.id} already exists, remove it first`);
+        const http = item.transport === "http";
+        mcp.push({ name: item.id, enabled: true, command: http ? "" : "npx", args: http ? [] : ["-y", item.match], env: [], timeout: 30, transport: item.transport, url: http ? item.match : "", headers: [], source: "user", state: "idle", tools: null, schema_tokens: null, error: "" });
+        return { ok: true, added: { id: item.id, name: item.id }, warnings: [], servers: config() };
+      }
       if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) return fail("name must be 1 to 40 characters: letters, digits, _ and -");
       if (mcp.some((m) => m.name === name)) return fail(`server ${name} already exists, remove it first`);
-      mcp.push({ name, enabled: true, command: flag(args, "--command"), args: args.filter((a) => a.startsWith("--arg=")).map((a) => a.slice(6)), env: [], timeout: Number(flag(args, "--timeout") || 30), transport: "stdio", state: "idle", tools: null, schema_tokens: null, error: "" });
+      const url = flag(args, "--url");
+      if (url) {
+        if (!/^https?:\/\/[^/]+/.test(url)) return fail("url must start with http:// or https://");
+        const headers = args.filter((a) => a.startsWith("--header=")).map((a) => a.slice(9)).map((h) => ({ key: h.split("=")[0]!, value: h.slice(h.indexOf("=") + 1) }));
+        // the same refusal the core gives for a literal secret
+        const bad = headers.find((h) => HEADER_SECRET.test(h.key) && !/\$\{[A-Za-z_]\w*\}/.test(h.value));
+        if (bad) return fail(`header ${bad.key} looks like a secret, write \${VAR} (for example Bearer \${TOKEN}) and keep the value in your shell`);
+        mcp.push({ name, enabled: true, command: "", args: [], env: [], timeout: Number(flag(args, "--timeout") || 30), transport: "http", url, headers, source: "user", state: "idle", tools: null, schema_tokens: null, error: "" });
+      } else {
+        mcp.push({ name, enabled: true, command: flag(args, "--command"), args: args.filter((a) => a.startsWith("--arg=")).map((a) => a.slice(6)), env: [], timeout: Number(flag(args, "--timeout") || 30), transport: "stdio", url: "", headers: [], source: "user", state: "idle", tools: null, schema_tokens: null, error: "" });
+      }
     } else {
       const index = mcp.findIndex((m) => m.name === name);
       if (index < 0) return fail(`unknown mcp server: ${name}`);
       if (sub === "remove") mcp.splice(index, 1);
       else mcp[index]!.enabled = sub === "on";
     }
-    return { ok: true, servers: mcp.map(({ state: _s, tools: _t, schema_tokens: _k, error: _e, ...cfg }) => cfg) };
+    return { ok: true, servers: config() };
   }
   if (group === "chats") {
     if (sub === "list") return { ok: true, chats: chats.map((c) => ({ ...c })) };
