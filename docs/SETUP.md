@@ -1,6 +1,6 @@
 # установка и первая настройка: что вводить
 
-приложение: `ui/src-tauri/target/release/bundle/macos/IsoCode.app` (Intel x86_64, без подписи: при первом открытии сделай правый клик и выбери «Открыть»). внутри лежит ядро `harness`, ставить Python не нужно. нужен git и, для изоляции, Docker или Podman.
+приложение: `ui/src-tauri/target/release/bundle/macos/IsoCode.app` (Intel x86_64, без подписи: при первом открытии сделай правый клик и выбери «Открыть»). внутри лежит ядро `harness`, ставить Python не нужно. нужен git и, для изоляции, Docker или Podman. на linux x64 ставь AppImage или deb из релиза, подробности в [LINUX.md](LINUX.md).
 
 ---
 

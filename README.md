@@ -181,7 +181,7 @@ python scripts/build_sidecar.py
 cd ui && npx tauri build
 ```
 
-установщики windows x64 и macos arm64 собирает github actions (`release.yml`): запусти workflow вручную или поставь тег `v0.1.0`.
+установщики windows x64, macos (arm64 и intel) и linux x64 (AppImage и deb) собирает github actions (`release.yml`): запусти workflow вручную или поставь тег `v0.1.0`. установка и автообновление на linux: [docs/LINUX.md](docs/LINUX.md).
 
 ---
 
@@ -252,7 +252,7 @@ COMPLETED 168 FILES 0 ERRORS 0 WARNINGS
 ## ограничения
 
 * **встроенная песочница:** только python и чистые python-зависимости (нет numpy и нативных расширений, нет git и shell внутри), cpython 3.12.0. для остального docker или podman.
-* **подпись:** установщики не подписаны и не нотаризованы.
+* **подпись:** установщики не подписаны и не нотаризованы. на linux подписан только файл обновления (ключ updater), пакет deb не подписан.
 * **гость и аккаунты:** интерфейс готов, серверной части (квоты, регистрация, админка) пока нет.
 * **арм и windows:** собираются в github actions, локально проверялась только сборка под macos intel.
 
