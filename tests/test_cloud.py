@@ -23,6 +23,7 @@ class FakeUpstream:
     def __init__(self) -> None:
         self.seen: list[dict] = []
         self.status = 200
+        self.message: dict = {"content": "ok"}   # what the fake model says; tests swap it for a tool call
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -33,7 +34,7 @@ class FakeUpstream:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.seen.append({"body": body, "auth": self.headers.get("Authorization")})
                 raw = json.dumps(
-                    {"model": body["model"], "choices": [{"message": {"content": "ok"}}],
+                    {"model": body["model"], "choices": [{"message": outer.message}],
                      "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
                 ).encode()
                 self.send_response(outer.status)
@@ -104,10 +105,11 @@ def test_daily_limit_caps_below_total(env):
 def test_forwarded_request_is_clamped_and_key_is_ours(env):
     url, store, upstream = env
     token = store.issue("t", 10_000)
-    chat(url, token, max_tokens=99999, stream=True, tools=[{"x": 1}])
+    chat(url, token, max_tokens=99999, stream=True, temperature=0.9, user="someone")
     sent = upstream.seen[-1]
     assert sent["body"]["max_tokens"] == 100 and sent["body"]["stream"] is False
-    assert "tools" not in sent["body"] and sent["body"]["model"] == "model-a"  # default maps to the first model
+    # only known fields go up: no tools unless asked, no client-side extras like user; default maps to the first model
+    assert "tools" not in sent["body"] and "user" not in sent["body"] and sent["body"]["model"] == "model-a"
     assert sent["auth"] == "Bearer SECRET" and token not in json.dumps(sent)
 
 
@@ -198,3 +200,58 @@ def test_tokens_are_stored_hashed(env):
     token = store.issue("t", 10)
     raw = Path(store.path).read_bytes()
     assert token.encode() not in raw
+
+
+TOOL = {"type": "function", "function": {"name": "run", "description": "run a command",
+                                         "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}}
+CALL = {"id": "call_1", "type": "function", "function": {"name": "run", "arguments": "{\"command\": \"ls\"}"}}
+
+
+def test_tool_schemas_reach_the_model_and_its_calls_come_back_charged(env):
+    url, store, upstream = env
+    token = store.issue("t", 1000)
+    upstream.message = {"content": None, "tool_calls": [CALL]}
+    reply = chat(url, token, tools=[TOOL], tool_choice="auto")
+    assert reply.status_code == 200
+    assert reply.json()["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "run"
+    sent = upstream.seen[-1]["body"]
+    assert sent["tools"] == [TOOL] and sent["tool_choice"] == "auto"
+    assert reply.headers["X-Isocode-Remaining"] == "985"  # usage from the upstream, 10 + 5
+
+
+def test_tool_history_is_forwarded_whole(env):
+    url, store, upstream = env
+    token = store.issue("t", 1000)
+    history = [
+        {"role": "user", "content": "list the files"},
+        {"role": "assistant", "content": None, "tool_calls": [CALL]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "a.txt"},
+    ]
+    body = {"model": "default", "messages": history, "tools": [TOOL]}
+    reply = httpx.post(f"{url}/v1/chat/completions", json=body, headers={"Authorization": f"Bearer {token}"})
+    assert reply.status_code == 200
+    assert upstream.seen[-1]["body"]["messages"] == history
+
+
+def test_plain_chat_sends_no_tools_and_junk_is_rejected(env):
+    url, store, upstream = env
+    token = store.issue("t", 1000)
+    assert chat(url, token).status_code == 200
+    assert "tools" not in upstream.seen[-1]["body"]
+    assert chat(url, token, tools="run").status_code == 400
+    assert chat(url, token, tools=[{"type": "function"}]).status_code == 400
+    assert chat(url, token, tools=[TOOL] * 65).status_code == 400
+    orphan = {"messages": [{"role": "tool", "content": "x"}]}  # a result with no call id
+    assert httpx.post(f"{url}/v1/chat/completions", json=orphan, headers={"Authorization": f"Bearer {token}"}).status_code == 400
+
+
+def test_core_adapter_gets_native_tool_calls_through_the_gateway(env):
+    url, store, upstream = env
+    upstream.message = {"content": None, "tool_calls": [CALL]}
+    from harness.providers.base import ToolSpec
+
+    spec = ToolSpec(name="run", description="run a command", parameters=TOOL["function"]["parameters"])
+    reply = OpenAIAdapter("guest", url, store.issue("t", 1000)).chat(
+        ChatRequest(messages=[ChatMessage(role="user", content="ls")], tools=[spec])
+    )
+    assert [(c.name, c.args) for c in reply.tool_calls] == [("run", {"command": "ls"})]
