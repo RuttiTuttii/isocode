@@ -3,6 +3,7 @@
   // fallen server, check, switch and delete. "Добавить сервер" opens a sheet with a live "будет запущено" line
   import type { Failure, McpServerRow, McpServerSpecInput } from "../../../lib/uiTypes";
   import Button from "../../kit/Button.svelte";
+  import Chip from "../../kit/Chip.svelte";
   import Confirm from "../../kit/Confirm.svelte";
   import CopyButton from "../../kit/CopyButton.svelte";
   import EmptyState from "../../kit/EmptyState.svelte";
@@ -110,7 +111,7 @@
             <header class="top">
               <span class="dot ms-{s.state}" class:m-live={s.state === "ok"} title={STATE[s.state]}></span>
               <div class="id">
-                <h3 class="name">{s.name}</h3>
+                <h3 class="name">{s.name}{#if s.source === "plugin"} <Chip size="sm">плагин</Chip>{/if}</h3>
                 <p class="cmd" title={s.command}>{s.command}</p>
               </div>
               <span class="st ms-{s.state}">{STATE[s.state]}</span>
@@ -130,9 +131,13 @@
             {/if}
             <footer class="acts">
               <Button size="sm" icon="refresh" loading={checking === s.name} disabled={!s.enabled} onclick={() => oncheck(s.name)}>Проверить</Button>
-              <span class="sw"><Toggle label="Сервер {s.name}" checked={s.enabled} onchange={(v) => ontoggle(s.name, v)} /><span>{s.enabled ? "включён" : "выключен"}</span></span>
-              <span class="sp"></span>
-              <IconButton bind:el={trash[s.name]} icon="trash" label="Удалить сервер" tone="danger" aria-expanded={confirmFor === s.name} onclick={() => (confirmFor = confirmFor === s.name ? null : s.name)} />
+              {#if s.source === "plugin"}
+                <span class="sw">включается вместе с плагином, раздел «Плагины»</span>
+              {:else}
+                <span class="sw"><Toggle label="Сервер {s.name}" checked={s.enabled} onchange={(v) => ontoggle(s.name, v)} /><span>{s.enabled ? "включён" : "выключен"}</span></span>
+                <span class="sp"></span>
+                <IconButton bind:el={trash[s.name]} icon="trash" label="Удалить сервер" tone="danger" aria-expanded={confirmFor === s.name} onclick={() => (confirmFor = confirmFor === s.name ? null : s.name)} />
+              {/if}
             </footer>
           </article>
         </div>

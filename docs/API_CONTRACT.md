@@ -298,7 +298,7 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 
 `harness plugin marketplace add SOURCE|list|update [NAME]|remove NAME [--json]`, `harness plugin list [--available] [--json]`, `harness plugin install PLUGIN@MARKETPLACE [--enable] [--json]`, `harness plugin uninstall|enable|disable|show PLUGIN@MARKETPLACE [--json]`, `harness plugin import claude [--with-plugins] [--enable] [--dry-run] [--json]`. formats, layout of `$HARNESS_HOME/plugins` and the security rules are in `docs/PLUGINS.md`. installing runs no code and leaves the plugin disabled unless `--enable`.
 
-- **marketplace add:** SOURCE is `owner/repo`, a git url (`url#ref` pins a branch or tag) or a local folder (registered in place). ok: `{"ok": true, "marketplace": {"name", "source", "kind": "github|git|directory", "path", "updated", "commit", "plugins": 5, "error": ""}}`. the same name from another source: error, exit 2.
+- **marketplace add:** SOURCE is `owner/repo`, a git url (`url#ref` pins a branch or tag) or a local folder (registered in place). ok: `{"ok": true, "marketplace": {"name", "source", "kind": "github|git|directory", "path", "updated", "commit", "plugins": 5, "error": "", "description": ""}}`. the same name from another source: error, exit 2.
 - **marketplace list:** `{"ok": true, "marketplaces": [<row as above>]}`.
 - **marketplace update:** `{"ok": true, "marketplaces": [{"name", "status": "updated|unchanged|local|error", "error", "commit"}]}`, exit 1 when a row is `error`, exit 2 for an unknown NAME.
 - **marketplace remove:** `{"ok": true, "name": "...", "installed_plugins": ["x@name"]}`, plugins already installed from it stay.
