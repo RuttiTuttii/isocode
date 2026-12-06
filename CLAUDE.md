@@ -110,6 +110,8 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * живые прогоны на `gemini-3.5-flash-lite` (по одному): `write_file` и `read_file` в direct, `tool_search` и `mcp_call` к DeepWiki по http, `/skill:game-design-constraints` из `~/.claude/skills`. `mcp import claude|codex --dry-run` на настоящих конфигах владельца: 5 и 2 сервера
 * тесты: 978 passed, 7 skipped (без `test_vm_e2e.py`). ui: check 0 ошибок, `test:events` 205, сборка проходит
 * не проверено: вход через ChatGPT и `/responses` на настоящем OpenAI, маркетплейсы с настоящего GitHub (тесты на локальных git-репозиториях), ui для плагинов и входа через ChatGPT (экранов нет, есть только cli и контракт)
+* openrouter (бесплатный ключ, free tier): из 14 бесплатных моделей с тулами 10 вызвали тул правильно, `stealth/tinsel-alpha` 403, `liquid/lfm-3-1.7b` и обе gemma 4 отказали 429 у апстрима. задачу «deepwiki по http, запись notes.md, чтение» целиком сделали `nvidia/nemotron-3-ultra-550b-a55b:free` (21 с, 4 вызова), `nvidia/nemotron-3.5-lightning:free` (28 с) и `openrouter/free` (52 с, роутер выбрал модель Nvidia). провайдер: `--protocol openai --base-url https://openrouter.ai/api/v1`
+* `mcp_call` принимает имя тула с префиксом своего сервера (`deepwiki.ask_wiki_question`): так его печатает `tool_search`, и модель за `openrouter/free` передала имя целиком
 
 ## как работаю с субагентами
 
