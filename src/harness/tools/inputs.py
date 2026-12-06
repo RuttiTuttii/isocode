@@ -24,6 +24,21 @@ class InputError(ValueError):
     pass
 
 
+def parse_command_file(path: Path) -> tuple[str, str]:
+    # a command file is markdown with an optional frontmatter description
+    text = path.read_text(encoding="utf-8", errors="replace")
+    description, body = "", text
+    if text.startswith("---\n") and "\n---" in text[4:]:
+        head, _, rest = text[4:].partition("\n---")
+        try:
+            meta = yaml.safe_load(head)
+        except yaml.YAMLError:
+            meta = None
+        if isinstance(meta, dict):
+            description, body = str(meta.get("description", "")), rest.lstrip("-").lstrip("\n")
+    return description, body.strip()
+
+
 def load_commands(dirs: list[Path]) -> dict[str, tuple[str, str]]:
     # a command is a markdown file, the later folder (project) overrides the earlier one (user)
     commands: dict[str, tuple[str, str]] = {}
@@ -33,17 +48,7 @@ def load_commands(dirs: list[Path]) -> dict[str, tuple[str, str]]:
         for path in sorted(folder.glob("*.md")):
             if not _NAME.match(path.stem) or path.stat().st_size > MAX_COMMAND_BYTES:
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            description, body = "", text
-            if text.startswith("---\n") and "\n---" in text[4:]:
-                head, _, rest = text[4:].partition("\n---")
-                try:
-                    meta = yaml.safe_load(head)
-                except yaml.YAMLError:
-                    meta = None
-                if isinstance(meta, dict):
-                    description, body = str(meta.get("description", "")), rest.lstrip("-").lstrip("\n")
-            commands[path.stem] = (description, body.strip())
+            commands[path.stem] = parse_command_file(path)
     return commands
 
 

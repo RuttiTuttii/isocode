@@ -49,8 +49,12 @@ def skill_manager(root: Path) -> SkillManager:
     # user skills follow the person, project skills live in the ignored .harness folder, never in tracked files
     from harness.projects import user_root
 
+    from harness.plugins import plugin_skill_roots
+    from harness.skills import standard_roots
+
     home = user_root()
-    return SkillManager(home / "skills", root / ".harness" / "skills", home / "skills-state.json")
+    return SkillManager(home / "skills", root / ".harness" / "skills", home / "skills-state.json",
+                        standard_roots(home, root, plugin_skill_roots()))
 
 
 def command_dirs(root: Path) -> list[Path]:
@@ -237,6 +241,10 @@ def cmd_chat(args: argparse.Namespace) -> int:
         if any(s.status == "on" for s in skills.skills):
             register_skills(registry, skills)
         commands = load_commands(command_dirs(root))
+        # commands of enabled plugins are namespaced "plugin:command", so they never collide with the person's own
+        from harness.plugins import plugin_commands
+
+        commands.update(plugin_commands())
         loop = ChatLoop(
             gateway=build_gateway(config, root), provider=provider,
             model=resolve_model(config, provider, args.model), registry=registry, max_steps=int(args.max_steps),
@@ -541,12 +549,15 @@ def register_mcp_commands(sub, json_parent=None) -> None:
 def _skill_row(skill) -> dict[str, Any]:
     return {"name": skill.name, "status": skill.status, "source": skill.source, "auto": skill.auto,
             "description": skill.description, "path": str(skill.path), "error": skill.error,
-            "listing_tokens": skill.listing_tokens, "body_tokens": skill.body_tokens}
+            "listing_tokens": skill.listing_tokens, "body_tokens": skill.body_tokens,
+            "root": skill.root, "plugin": skill.plugin, "user_invocable": skill.user_invocable,
+            "allowed_tools": skill.extra.get("allowed-tools"), "model": skill.extra.get("model"),
+            "argument_hint": skill.extra.get("argument-hint")}
 
 
 def _print_skills(args: argparse.Namespace, manager: SkillManager) -> None:
     if not manager.skills:
-        tell(args, f"no skills in {manager.user_dir} or {manager.project_dir}")
+        tell(args, "no skills found, see harness skill roots")
     for s in manager.skills:
         extra = f" - {s.error}" if s.error else ""
         manual = "" if s.auto else ", manual only"
@@ -568,6 +579,8 @@ def cmd_skill(args: argparse.Namespace) -> int:
         else:
             _print_skills(args, manager)
         return 1 if bad else 0
+    if args.skill_cmd == "roots":
+        return _cmd_skill_roots(args, manager)
     try:
         if args.skill_cmd == "show":
             skill = manager.get(args.name)
@@ -587,6 +600,25 @@ def cmd_skill(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_skill_roots(args: argparse.Namespace, manager: SkillManager) -> int:
+    # roots list shows every folder skills are read from, on and off switch one by id
+    if args.action:
+        if not args.id:
+            return fail(args, f"roots {args.action} needs a root id", 2)
+        try:
+            manager.set_root_enabled(args.id, args.action == "on")
+        except KeyError as exc:
+            return fail(args, str(exc.args[0]), 2)
+    rows = manager.root_rows()
+    if is_json(args):
+        emit_ok({"roots": rows})
+    else:
+        for r in rows:
+            found = "" if r["exists"] else ", folder missing"
+            tell(args, f"{r['id']} [{'on' if r['enabled'] else 'off'}] {r['skills']} skills, {r['path']}{found}")
+    return 0
+
+
 def register_skill_commands(sub, json_parent=None) -> None:
     parents = [json_parent] if json_parent is not None else []
     skill_p = sub.add_parser("skill", help="skills: SKILL.md folders the model can load on demand")
@@ -600,6 +632,11 @@ def register_skill_commands(sub, json_parent=None) -> None:
         if needs_name:
             p.add_argument("name")
         p.set_defaults(func=cmd_skill)
+    roots_p = skill_sub.add_parser("roots", help="folders skills are read from: list them, or switch one on or off", parents=parents)
+    roots_p.add_argument("--root", default=".", help="project root, project skills live in <root>/.harness/skills")
+    roots_p.add_argument("action", nargs="?", choices=["on", "off"])
+    roots_p.add_argument("id", nargs="?", help="root id from the list, for example claude")
+    roots_p.set_defaults(func=cmd_skill)
 
 
 def _chat_store(args: argparse.Namespace) -> ChatStore:
