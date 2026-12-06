@@ -180,11 +180,21 @@ def _hint(protocol: str) -> Discovery:
     return Discovery(models=[ModelEntry(id=name) for name in names], source="hint", reachable=True)
 
 
+def _chatgpt_token() -> str:
+    # access token of the chatgpt sign-in, empty when not signed in or the refresh failed
+    from harness.chatgpt_auth import AuthError, Store
+
+    try:
+        return Store().access_token(timeout=TEST_TIMEOUT_S)
+    except AuthError:
+        return ""
+
+
 def _auth_headers(protocol: str, api_key: str) -> dict[str, str]:
     # заголовки как у адаптеров: anthropic берёт x-api-key, openai bearer, ollama без ключа
     if protocol == "anthropic":
         return {"x-api-key": api_key, "anthropic-version": _ANTHROPIC_VERSION}
-    if protocol == "openai" and api_key:
+    if protocol in ("openai", "openai-responses", "chatgpt") and api_key:
         return {"Authorization": f"Bearer {api_key}"}
     return {}
 
@@ -228,6 +238,9 @@ def _entries(items: list, keys: tuple[str, ...]) -> list[ModelEntry]:
     for item in items:
         if not isinstance(item, dict):
             continue
+        # the plan sign-in marks models it does not offer with another visibility
+        if item.get("visibility", "list") != "list":
+            continue
         model_id = coerce_model_id(_first_str(item, keys))
         if model_id is None or model_id in found:
             continue
@@ -242,13 +255,21 @@ def discover(protocol: str, base_url: str, api_key: str, timeout_s: float) -> Di
     refusal = check_url(base_url)
     if refusal:
         return _none("unreachable", refusal)
+    if protocol == "chatgpt":
+        # no key is stored: the access token of the sign-in, refreshed when needed
+        api_key = _chatgpt_token()
+        if not api_key:
+            return _none("unauthorized", "not signed in with ChatGPT")
     headers = _auth_headers(protocol, api_key)
     deadline = time.monotonic() + timeout_s
     base = base_url.rstrip("/")
     # ollama сначала спрашиваем свой список, openai-совместимый маршрут нужен, когда нативного нет
-    routes = [("/api/tags", ("name", "model")), ("/v1/models", ("id",))]
+    routes = [("/api/tags", ("name", "model")), ("/v1/models", ("id", "slug"))]
     if protocol != "ollama":
         routes = routes[1:]
+    if protocol in ("openai-responses", "chatgpt") and base.endswith("/v1"):
+        # the base of these protocols already carries the version
+        routes = [("/models", ("id", "slug"))]
     for path, keys in routes:
         answer = _get(base + path, headers, deadline)
         if answer.reason:

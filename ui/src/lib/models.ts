@@ -12,7 +12,7 @@ export const efforts = [
 
 // ---- shapes -------------------------------------------------------------------------------------------------
 
-export type Protocol = "openai" | "anthropic" | "ollama";
+export type Protocol = "openai" | "anthropic" | "ollama" | "openai-responses" | "chatgpt";
 // live: the server gave the list; hint: the server answered but the list is the app's built-in one; none: no answer
 export type Source = "live" | "hint" | "none";
 
@@ -83,7 +83,7 @@ function cleanId(value: unknown): string | null {
   return value;
 }
 
-const asProtocol = (v: unknown): Protocol => (v === "anthropic" || v === "ollama" ? v : "openai");
+const asProtocol = (v: unknown): Protocol => (v === "anthropic" || v === "ollama" || v === "openai-responses" || v === "chatgpt" ? v : "openai");
 
 export function parseFailure(wire: unknown): CoreFailure {
   const p = isObj(wire) ? wire : {};

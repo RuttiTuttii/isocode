@@ -13,6 +13,7 @@ from harness.providers.base import ChatRequest, ChatResponse, ProviderAdapter, P
 from harness.providers.ollama import OllamaAdapter
 from harness.providers.openai import OpenAIAdapter
 from harness.providers.pool import ConcurrencyPool
+from harness.providers.responses import ResponsesAdapter
 from harness.providers.slots import FileSlots
 from harness.providers.scraper import discover_models
 
@@ -66,6 +67,15 @@ class Gateway:
             return AnthropicAdapter(name=name, base_url=base_url, api_key=api_key)
         if protocol == "ollama":
             return OllamaAdapter(name=name, base_url=base_url, api_key=api_key)
+        if protocol == "openai-responses":
+            return ResponsesAdapter(name=name, base_url=base_url, api_key=api_key)
+        if protocol == "chatgpt":
+            # the token comes from the sign-in store at call time, refreshed near expiry
+            from harness.chatgpt_auth import Store
+
+            return ResponsesAdapter(
+                name=name, base_url=base_url, token_getter=Store().access_token, protocol="chatgpt"
+            )
         raise ValueError(f"unknown protocol: {protocol}")
 
     def adapter(self, name: str) -> ProviderAdapter:

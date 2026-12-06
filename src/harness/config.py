@@ -86,7 +86,8 @@ class ProviderConfig(BaseModel):
     # one provider is one backend, keep credentials out of git
     name: str = Field(min_length=1)
     base_url: str = Field(min_length=4)
-    protocol_type: Literal["openai", "anthropic", "ollama"]
+    # chatgpt: responses adapter with the token of the chatgpt sign-in, no api_key is stored
+    protocol_type: Literal["openai", "anthropic", "ollama", "openai-responses", "chatgpt"]
     api_key: str = ""
     max_concurrency: int = Field(default=3, gt=0, le=32)
     is_active: bool = True
