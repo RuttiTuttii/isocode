@@ -170,7 +170,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # mcp servers are reported but never fail doctor: an optional sidecar must not block the first task
     from harness.mcp.servers import probe_servers
 
-    mcp_rows, mcp_warnings = probe_servers()
+    mcp_rows, mcp_warnings = probe_servers(project_root=Path(args.root))
     for warning in mcp_warnings:
         tell(args, f"mcp warning: {warning}")
     if not mcp_rows:

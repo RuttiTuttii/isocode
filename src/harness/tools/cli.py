@@ -220,7 +220,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             register_web(registry)
         register_interact(registry)
         # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
-        specs, mcp_warnings = load_specs()
+        specs, mcp_warnings = load_specs(project_root=root)
         for warning in mcp_warnings:
             tell(args, f"mcp warning: {warning}")
         manager = McpManager(specs)
@@ -427,7 +427,7 @@ def cmd_mcp_check(args: argparse.Namespace) -> int:
     # needs no config and no db: only $HARNESS_HOME/mcp.json, so it works in any folder
     from harness.mcp.servers import mcp_config_path, probe_servers
 
-    rows, warnings = probe_servers()
+    rows, warnings = probe_servers(project_root=Path(args.root))
     for warning in warnings:
         tell(args, f"warning: {warning}")
     if not rows:
@@ -445,13 +445,14 @@ def cmd_mcp_edit(args: argparse.Namespace) -> int:
     # list, add, remove, on and off all work on the user-level mcp.json and never start a server
     try:
         if args.mcp_action == "add":
-            env: dict[str, str] = {}
-            for pair in args.env:
-                key, sep, value = pair.partition("=")
-                if not sep or not key:
-                    return fail(args, f"--env expects KEY=VALUE, got {key or pair!r}", 2)
-                env[key] = value
-            add_server(args.name, args.command, list(args.arg), env, float(args.timeout))
+            env = _pairs(args, "--env", args.env)
+            headers = _pairs(args, "--header", args.header)
+            if env is None or headers is None:
+                return 2
+            if bool(args.command) == bool(args.url):
+                return fail(args, "give exactly one of --command (stdio) and --url (http)", 2)
+            add_server(args.name, args.command, list(args.arg), env, float(args.timeout),
+                       url=args.url, headers=headers, kind=args.type)
         elif args.mcp_action == "remove":
             remove_server(args.name)
         elif args.mcp_action in ("on", "off"):
@@ -459,13 +460,81 @@ def cmd_mcp_edit(args: argparse.Namespace) -> int:
     except (ValueError, KeyError) as exc:
         return fail(args, str(exc.args[0]), 2)
     rows = list_raw()
+    project = _project_info(args) if args.mcp_action == "list" else None
     if is_json(args):
-        emit_ok({"servers": rows})
+        emit_ok({"servers": rows, **({"project": project} if project else {})})
     else:
         for r in rows:
-            tell(args, f"{r['name']}: {'on' if r['enabled'] else 'off'}, {r['command']} {' '.join(r['args'])}".rstrip())
+            where = r["url"] if r["transport"] != "stdio" else f"{r['command']} {' '.join(r['args'])}"
+            tell(args, f"{r['name']}: {'on' if r['enabled'] else 'off'}, {where}".rstrip())
         if not rows:
             tell(args, "no mcp servers configured")
+        if project:
+            tell(args, f"project {project['path']}: {project['state']}, servers {', '.join(project['servers']) or 'none'}")
+    return 0
+
+
+def _pairs(args: argparse.Namespace, flag: str, items: list[str]) -> dict[str, str] | None:
+    out: dict[str, str] = {}
+    for pair in items:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            fail(args, f"{flag} expects KEY=VALUE, got {key or pair!r}", 2)
+            return None
+        out[key] = value
+    return out
+
+
+def _project_info(args: argparse.Namespace) -> dict[str, Any] | None:
+    # the project .mcp.json next to --root: its trust state and server names, nothing is started
+    from harness.mcp.trust import trust_state
+
+    state = trust_state(args.root)
+    if state["state"] == "no_file":
+        return None
+    try:
+        names = sorted((json.loads(Path(state["path"]).read_text(encoding="utf-8")).get("mcpServers") or {}))
+    except (ValueError, OSError, AttributeError):
+        names = []
+    return {"root": state["root"], "path": state["path"], "state": state["state"], "servers": names}
+
+
+def cmd_mcp_import(args: argparse.Namespace) -> int:
+    from harness.mcp.importer import import_servers
+
+    try:
+        result = import_servers(args.source, Path(args.project) if args.project else None, args.dry_run, args.replace)
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    if is_json(args):
+        emit_ok(result)
+    else:
+        verb = "would import" if args.dry_run else "imported"
+        tell(args, f"{verb}: {', '.join(result['imported'] + result['replaced']) or 'nothing'}")
+        for item in result["skipped"]:
+            tell(args, f"skipped {item['name']}: {item['reason']}")
+        for warning in result["warnings"]:
+            tell(args, f"warning: {warning}")
+    return 0
+
+
+def cmd_mcp_trust(args: argparse.Namespace) -> int:
+    from harness.mcp.trust import trust_project, untrust_project
+
+    try:
+        if args.mcp_action == "trust":
+            state = trust_project(args.root_path)
+        else:
+            removed = untrust_project(args.root_path)
+            state = {"root": str(Path(args.root_path).resolve()), "state": "untrusted" if removed else "unknown"}
+            if not removed:
+                return fail(args, f"{state['root']} was not trusted", 2)
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    if is_json(args):
+        emit_ok({"project": {k: state[k] for k in ("root", "state")}})
+    else:
+        tell(args, f"{state['root']}: {state['state']}")
     return 0
 
 
@@ -522,16 +591,31 @@ def register_mcp_commands(sub, json_parent=None) -> None:
     mcp_p = sub.add_parser("mcp", help="external mcp servers from $HARNESS_HOME/mcp.json")
     mcp_sub = mcp_p.add_subparsers(dest="mcp_cmd", required=True)
     check_p = mcp_sub.add_parser("check", help="start every enabled server once and list its tools", parents=parents)
+    check_p.add_argument("--root", default=".", help="project folder whose trusted .mcp.json is included")
     check_p.set_defaults(func=cmd_mcp_check)
     list_p = mcp_sub.add_parser("list", help="configured servers as written in mcp.json, nothing is started", parents=parents)
+    list_p.add_argument("--root", default=".", help="project folder whose .mcp.json trust state is shown")
     list_p.set_defaults(func=cmd_mcp_edit, mcp_action="list")
-    add_p = mcp_sub.add_parser("add", help="add a stdio server to mcp.json", parents=parents)
+    add_p = mcp_sub.add_parser("add", help="add a stdio or http server to mcp.json", parents=parents)
     add_p.add_argument("name")
-    add_p.add_argument("--command", required=True, help="program to start, for example npx")
+    add_p.add_argument("--command", default="", help="program to start, for example npx (stdio)")
+    add_p.add_argument("--url", default="", help="streamable http endpoint, instead of --command")
+    add_p.add_argument("--header", action="append", default=[], help="KEY=VALUE for --url, a secret must be written like Bearer ${TOKEN}")
+    add_p.add_argument("--type", default="", choices=["", "stdio", "http", "sse"], help="transport, guessed from --command or --url")
     add_p.add_argument("--arg", action="append", default=[], help="one argument, repeat for several")
     add_p.add_argument("--env", action="append", default=[], help="KEY=VALUE, a value like ${VAR} reads your shell")
     add_p.add_argument("--timeout", type=float, default=30)
     add_p.set_defaults(func=cmd_mcp_edit, mcp_action="add")
+    import_p = mcp_sub.add_parser("import", help="copy servers from Claude Code or Codex into mcp.json", parents=parents)
+    import_p.add_argument("source", choices=["claude", "codex"])
+    import_p.add_argument("--project", default="", help="also take the servers of this project (claude only)")
+    import_p.add_argument("--dry-run", action="store_true", help="show what would be copied, write nothing")
+    import_p.add_argument("--replace", action="store_true", help="overwrite servers that already exist")
+    import_p.set_defaults(func=cmd_mcp_import)
+    for action in ("trust", "untrust"):
+        p = mcp_sub.add_parser(action, help=f"{action} the .mcp.json of a project folder", parents=parents)
+        p.add_argument("root_path", metavar="ROOT")
+        p.set_defaults(func=cmd_mcp_trust, mcp_action=action)
     for action in ("remove", "on", "off"):
         p = mcp_sub.add_parser(action, help=f"{action} a server in mcp.json", parents=parents)
         p.add_argument("name")
