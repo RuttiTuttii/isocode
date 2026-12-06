@@ -12,6 +12,8 @@ import sys
 import time
 from pathlib import Path
 
+import httpx
+
 from harness import models
 from harness.clarifier.engine import ClarifierEngine
 from harness.clarifier.repository import create_task, finish_task, load_history, save_answer, save_question
@@ -360,6 +362,129 @@ def _cmd_provider_add(args: argparse.Namespace) -> int:
 
 
 SECRETS_HINT = ".harness/secrets.env"
+
+
+def _chatgpt_provider_entry(args: argparse.Namespace, model: str) -> tuple[Path, bool]:
+    """Create or update the "chatgpt" provider entry after a sign-in; other providers keep their state."""
+    import yaml
+
+    path = _config_file(args)
+    data = _read_raw_config(path)
+    providers = [p for p in data.get("providers", []) if isinstance(p, dict)]
+    old = next((p for p in providers if p.get("name") == CHATGPT_PROVIDER), None)
+    entry = {
+        "name": CHATGPT_PROVIDER,
+        "base_url": CHATGPT_BASE_URL,
+        "protocol_type": "chatgpt",
+        "api_key": "",
+        "max_concurrency": int((old or {}).get("max_concurrency") or 2),
+        "is_active": True,
+        "default_model": model or (old or {}).get("default_model", ""),
+    }
+    for keep in ("fallback", "context_window"):
+        if old and old.get(keep):
+            entry[keep] = old[keep]
+    others = [p for p in providers if p.get("name") != CHATGPT_PROVIDER]
+    # a new entry goes last so the current primary stays primary, --primary moves it to the front
+    if args.primary:
+        providers = [entry, *others]
+    elif old is not None:
+        providers = [entry if p.get("name") == CHATGPT_PROVIDER else p for p in providers]
+    else:
+        providers = [*others, entry]
+    data["providers"] = providers
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    load_config(path)
+    return path, old is None
+
+
+CHATGPT_PROVIDER = "chatgpt"
+CHATGPT_BASE_URL = "https://api.openai.com/v1"
+
+
+def _cmd_chatgpt_login(args: argparse.Namespace) -> int:
+    """Sign in with ChatGPT in the browser (loopback callback), then save the "chatgpt" provider."""
+    from harness import chatgpt_auth
+
+    store = chatgpt_auth.Store()
+    try:
+        acct, first = chatgpt_auth.login(
+            store,
+            port=args.port,
+            open_browser=(lambda url: None) if args.no_browser else None,
+            notify=lambda text: tell(args, text),
+            timeout=args.timeout,
+        )
+    except chatgpt_auth.AuthError as exc:
+        return fail(args, str(exc), 1, reason="auth_error")
+    model = args.model or ""
+    if not model:
+        # first listed model as the default, best effort: a failure here does not undo the sign-in
+        try:
+            listed = chatgpt_auth.list_models(store.access_token())
+            model = listed[0]["slug"] if listed else ""
+        except (chatgpt_auth.AuthError, OSError, ValueError, KeyError, IndexError, httpx.HTTPError, chatgpt_auth.HTTPStatusError):
+            model = ""
+    try:
+        path, created = _chatgpt_provider_entry(args, model)
+    except Exception as exc:  # validation failure: the sign-in stays, the config is visibly wrong
+        return fail(args, f"signed in, but the provider could not be saved: {exc}", 1, reason="config_error")
+    plan = bool(acct.get("plan_usage"))
+    tell(args, f"signed in as {acct.get('email') or 'unknown'}, provider {CHATGPT_PROVIDER} saved to {path}")
+    if not plan:
+        tell(args, "warning: this sign-in does not draw on the ChatGPT plan usage (scope was not granted)")
+    if is_json(args):
+        emit_ok({
+            "provider": CHATGPT_PROVIDER, "email": acct.get("email"), "plan_usage": plan,
+            "first_sign_in": first, "model": model, "config": str(path), "created": created,
+        })
+    return 0
+
+
+def _cmd_chatgpt_logout(args: argparse.Namespace) -> int:
+    """Revoke the refresh token and clear the saved tokens; the provider entry stays in the config."""
+    from harness import chatgpt_auth
+
+    revoked = chatgpt_auth.logout(chatgpt_auth.Store())
+    tell(args, "signed out" + ("" if revoked else " (the revocation was not confirmed, the local tokens are cleared)"))
+    if is_json(args):
+        emit_ok({"signed_in": False, "revoked": revoked})
+    return 0
+
+
+def _cmd_chatgpt_status(args: argparse.Namespace) -> int:
+    """Whether a ChatGPT sign-in is saved; never prints a token."""
+    from harness import chatgpt_auth
+
+    info = chatgpt_auth.status(chatgpt_auth.Store())
+    if info["signed_in"]:
+        tell(args, f"signed in as {info['email'] or 'unknown'}, plan usage {'yes' if info['plan_usage'] else 'no'}, access token valid for {info['expires_in_s']} s")
+    else:
+        tell(args, "not signed in, run: harness chatgpt login")
+    if is_json(args):
+        emit_ok(info)
+    return 0
+
+
+def _cmd_chatgpt_models(args: argparse.Namespace) -> int:
+    """Models the signed-in account may use."""
+    from harness import chatgpt_auth
+
+    try:
+        token = chatgpt_auth.Store().access_token()
+        listed = chatgpt_auth.list_models(token)
+    except chatgpt_auth.NeedLogin as exc:
+        return fail(args, str(exc), 2, reason="not_signed_in")
+    except chatgpt_auth.AuthError as exc:
+        return fail(args, str(exc), 1, reason="auth_error")
+    except (httpx.HTTPError, ValueError, chatgpt_auth.HTTPStatusError):
+        return fail(args, "the model list could not be fetched", 1, reason="unreachable")
+    for item in listed:
+        tell(args, f"{item['slug']}  {item['name']}")
+    if is_json(args):
+        emit_ok({"models": listed})
+    return 0
 
 
 def _cmd_guest_login(args: argparse.Namespace) -> int:
@@ -995,6 +1120,9 @@ def _cmd_provider_list(args: argparse.Namespace) -> int:
     path = _config_file(args)
     config = load_config(path) if path.is_file() else HarnessConfig()
     stored = read_secrets(root)
+    from harness import chatgpt_auth
+
+    chatgpt_signed_in = chatgpt_auth.Store().has_login()
     rows = [
         {
             "name": p.name,
@@ -1004,7 +1132,8 @@ def _cmd_provider_list(args: argparse.Namespace) -> int:
             "default_model": p.default_model,
             "max_concurrency": p.max_concurrency,
             "fallback": p.fallback,
-            "has_key": bool(p.api_key),
+            # a chatgpt provider has no key, its credential is the sign-in
+            "has_key": bool(p.api_key) or (p.protocol_type == "chatgpt" and chatgpt_signed_in),
             "key_in_file": any(name in stored for name in _env_names(path, p.name)),
         }
         for p in config.providers
@@ -1994,7 +2123,7 @@ def build_parser() -> argparse.ArgumentParser:
     padd.add_argument("--config", default=None, help="config path override")
     padd.add_argument("--name", required=True, help="provider id")
     padd.add_argument("--base-url", required=True, help="endpoint root, e.g. https://host (no /v1)")
-    padd.add_argument("--protocol", default="openai", choices=["openai", "anthropic", "ollama"])
+    padd.add_argument("--protocol", default="openai", choices=["openai", "anthropic", "ollama", "openai-responses", "chatgpt"])
     padd.add_argument("--model", default="", help="default model id")
     padd.add_argument("--key-env", default="", help="env var name that holds the key (default NAME_API_KEY)")
     padd.add_argument("--key-stdin", action="store_true", help="read the key from the first stdin line")
@@ -2011,7 +2140,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptest.add_argument("--config", default=None, help="config path override")
     ptest.add_argument("--name", default="", help="saved provider to check, its key comes from the config")
     ptest.add_argument("--base-url", default="", help="address to check, instead of --name")
-    ptest.add_argument("--protocol", default=None, choices=["openai", "anthropic", "ollama"], help="protocol for --base-url")
+    ptest.add_argument("--protocol", default=None, choices=["openai", "anthropic", "ollama", "openai-responses", "chatgpt"], help="protocol for --base-url")
     ptest.add_argument("--key-stdin", action="store_true", help="read the key from the first stdin line")
     ptest.add_argument("--model", default="", help="model for the probe, default the saved one or the first listed")
     ptest.add_argument("--probe", action="store_true", help="send one short ping to the model")
@@ -2052,6 +2181,24 @@ def build_parser() -> argparse.ArgumentParser:
     mpull.add_argument("--provider", required=True, help="ollama provider from config")
     mpull.add_argument("--model", required=True, help="model name, e.g. qwen2.5:7b")
     mpull.set_defaults(func=_cmd_models_pull)
+
+    chatgpt_p = sub.add_parser("chatgpt", help="sign in with ChatGPT: use your plan usage as a provider")
+    chatgpt_sub = chatgpt_p.add_subparsers(dest="chatgpt_cmd", required=True, parser_class=_AccountParser)
+    cglogin = chatgpt_sub.add_parser("login", help="browser sign-in, saves the chatgpt provider", parents=[jp])
+    cglogin.add_argument("--root", default=".", help="project root")
+    cglogin.add_argument("--config", default=None, help="config path override")
+    cglogin.add_argument("--no-browser", action="store_true", help="only print the sign-in url, do not open a browser")
+    cglogin.add_argument("--port", type=int, default=1455, help="loopback port for the callback, default 1455 (another free one is used if it is taken)")
+    cglogin.add_argument("--timeout", type=float, default=600, help="seconds to wait for the browser, default 600")
+    cglogin.add_argument("--model", default="", help="default model id, default the first model the account lists")
+    cglogin.add_argument("--primary", action="store_true", help="move the chatgpt provider to the front")
+    cglogin.set_defaults(func=_cmd_chatgpt_login)
+    cglogout = chatgpt_sub.add_parser("logout", help="revoke the refresh token and clear the saved tokens", parents=[jp])
+    cglogout.set_defaults(func=_cmd_chatgpt_logout)
+    cgstatus = chatgpt_sub.add_parser("status", help="sign-in state, never the tokens", parents=[jp])
+    cgstatus.set_defaults(func=_cmd_chatgpt_status)
+    cgmodels = chatgpt_sub.add_parser("models", help="models this account may use", parents=[jp])
+    cgmodels.set_defaults(func=_cmd_chatgpt_models)
 
     guest_p = sub.add_parser("guest", help="guest mode: free quota from the IsoCode service, no key needed")
     guest_sub = guest_p.add_subparsers(dest="guest_cmd", required=True)
