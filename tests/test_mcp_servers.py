@@ -125,6 +125,14 @@ def test_mcp_call_rejects_unknown_server_tool_and_missing_args(reg: Registry) ->
     assert "needs args: text" in _call(reg, "mcp_call", server="fake", tool="echo").error
 
 
+def test_tool_errors_do_not_open_the_breaker(reg: Registry) -> None:
+    # live: playwright answered isError to a script with a syntax error three times and the whole server went "circuit open"
+    for _ in range(5):
+        assert "it broke" in _call(reg, "mcp_call", server="fake", tool="fail").error
+    res = _call(reg, "mcp_call", server="fake", tool="echo", args={"text": "still here"})
+    assert res.ok and res.result.endswith("still here")
+
+
 def test_mcp_tool_error_and_transport_error_become_tool_errors(reg: Registry) -> None:
     assert "it broke" in _call(reg, "mcp_call", server="fake", tool="fail").error
     dead = _call(reg, "mcp_call", server="fake", tool="die")

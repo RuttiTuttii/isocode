@@ -12,6 +12,7 @@ from typing import Any
 from harness.config import HarnessConfig, default_config_path, load_config, resolve_model
 from harness.jsonout import emit_ok, fail, is_json, tell
 from harness.mcp.servers import McpManager, add_server, list_raw, load_all_specs, remove_server, set_server_enabled
+from harness.providers.base import ProviderError
 from harness.providers.gateway import build_gateway
 from harness.skills import SkillManager
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
@@ -314,11 +315,12 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 if text:
                     try:
                         turn(text)
-                    except InputError as exc:
+                    except (InputError, ProviderError) as exc:
+                        # a refused request (limit, key, outage) ends this turn, not the chat
                         tell(args, str(exc))
     except InputError as exc:
         return fail(args, str(exc), 2)
-    except ChatLoopError as exc:
+    except (ChatLoopError, ProviderError) as exc:
         return fail(args, str(exc), 1)
     finally:
         session.close()
