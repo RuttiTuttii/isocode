@@ -95,3 +95,20 @@
 * окно контекста известно только если сервер его отдаёт. у большинства openai-совместимых серверов поля нет, тогда `null`
 * список подсказок для `source: hint` остаётся встроенным в `providers/scraper.py` и может устареть
 * `models pull` работает только с ollama. скачивание для vLLM и прочих не предусмотрено
+
+## base url с версией в пути
+
+openai-адаптер раньше всегда дописывал `/v1` к адресу провайдера. теперь адрес, путь которого уже заканчивается версией (`/v1`, `/v1beta/openai`, `/openai`), берётся как есть, а голый хост по-прежнему получает `/v1`. так подключается openai-совместимый маршрут Gemini:
+
+```bash
+# ключ из Google AI Studio идёт через stdin и ложится в .harness/secrets.env, в config.yaml его нет
+printf '%s\n' "$GEMINI_API_KEY" | harness provider add --name gemini \
+  --base-url https://generativelanguage.googleapis.com/v1beta/openai \
+  --protocol openai --model gemini-3.5-flash-lite --key-env GEMINI_API_KEY --key-stdin
+```
+
+id моделей Gemini приходят как `models/gemini-...`, префикс `models/` срезается и в списке, и в discovery.
+
+Gemini 3 к каждому вызову тула прикладывает `extra_content.google.thought_signature` и отвечает 400, если вызов вернулся в историю без неё. адаптер хранит это поле в `ToolCallRequest.extra` и отправляет обратно как пришло.
+
+проверено вживую 2026-12-06 на `gemini-3.5-flash-lite`: `provider test --probe` (67 моделей) и `chat --mode direct --tools native` с вызовами `write_file` и `read_file`. один прогон.

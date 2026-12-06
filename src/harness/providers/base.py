@@ -17,6 +17,8 @@ class ToolCallRequest(BaseModel):
     args: dict = Field(default_factory=dict)
     # set when the model sent arguments that are not a json object, the loop reports it back
     error: str = ""
+    # opaque per-call data the provider wants back with the history (gemini: extra_content.google.thought_signature)
+    extra: dict = Field(default_factory=dict)
 
 
 class ToolSpec(BaseModel):
