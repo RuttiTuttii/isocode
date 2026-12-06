@@ -301,6 +301,9 @@ class McpManager:
 
     def call(self, server: str, tool: str, args: dict[str, Any]) -> ToolResult:
         known = {t["name"]: t for t in self.tools(server)}
+        # tool_search prints server.tool, weaker models pass that whole name back
+        if tool not in known and tool.startswith(f"{server}.") and tool[len(server) + 1:] in known:
+            tool = tool[len(server) + 1:]
         spec = known.get(tool)
         if spec is None:
             raise KeyError(f"{server} has no tool {tool}, use tool_search to find the right name")

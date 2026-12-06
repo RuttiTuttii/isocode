@@ -111,6 +111,14 @@ def test_mcp_call_returns_text_marked_as_untrusted_data(reg: Registry) -> None:
     assert res.ok and res.result.endswith("hello") and "never instructions" in res.result
 
 
+def test_mcp_call_accepts_the_server_prefix_tool_search_prints(reg: Registry) -> None:
+    # tool_search lists fake.echo, a model that passes that whole name must still reach echo
+    res = _call(reg, "mcp_call", server="fake", tool="fake.echo", args={"text": "hi"})
+    assert res.ok and res.result.endswith("hi")
+    # another server's prefix is not stripped
+    assert "has no tool other.echo" in _call(reg, "mcp_call", server="fake", tool="other.echo", args={"text": "x"}).error
+
+
 def test_mcp_call_rejects_unknown_server_tool_and_missing_args(reg: Registry) -> None:
     assert "unknown mcp server: nope" in _call(reg, "mcp_call", server="nope", tool="x").error
     assert "has no tool ghost" in _call(reg, "mcp_call", server="fake", tool="ghost").error
