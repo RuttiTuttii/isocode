@@ -11,6 +11,7 @@ import type {
   ContextReportData,
   ContextSettings,
   JobData,
+  McpCatalogRow,
   McpServerRow,
   MemoryChipData,
   MemoryEntry,
@@ -428,10 +429,18 @@ const MCP_ERROR = (
 ).slice(0, 600);
 
 export const MCP: McpServerRow[] = [
-  { name: "rea", enabled: true, state: "ok", tools: 207, schema_tokens: 469_200, error: "", command: "npx -y rea-agents@6.5.0 mcp" },
-  { name: "rea-typo", enabled: true, state: "down", tools: null, schema_tokens: null, error: MCP_ERROR, command: "npx -y rea-agentz@6.5.0 mcp" },
-  { name: "files", enabled: true, state: "idle", tools: 12, schema_tokens: 3_400, error: "", command: `python -m mcp_files --root ${LONG_PATH}` },
-  { name: "old", enabled: false, state: "off", tools: 4, schema_tokens: 900, error: "", command: "x" }
+  { name: "rea", enabled: true, state: "ok", tools: 207, schema_tokens: 469_200, error: "", command: "npx -y rea-agents@6.5.0 mcp", transport: "stdio", url: "", source: "user" },
+  { name: "rea-typo", enabled: true, state: "down", tools: null, schema_tokens: null, error: MCP_ERROR, command: "npx -y rea-agentz@6.5.0 mcp", transport: "stdio", url: "", source: "user" },
+  { name: "files", enabled: true, state: "idle", tools: 12, schema_tokens: 3_400, error: "", command: `python -m mcp_files --root ${LONG_PATH}`, transport: "stdio", url: "", source: "user" },
+  { name: "old", enabled: false, state: "off", tools: 4, schema_tokens: 900, error: "", command: "x", transport: "stdio", url: "", source: "user" },
+  { name: "deepwiki", enabled: true, state: "ok", tools: 3, schema_tokens: 1_180, error: "", command: "https://mcp.deepwiki.com/mcp", transport: "http", url: "https://mcp.deepwiki.com/mcp", source: "user" },
+  { name: "graphify", enabled: true, state: "ok", tools: 8, schema_tokens: 2_400, error: "", command: "graphify mcp", transport: "stdio", url: "", source: "plugin:graph-tools" }
+];
+
+export const MCP_CATALOG: McpCatalogRow[] = [
+  { id: "playwright", title: "Playwright (браузер)", description: "Управление браузером: открыть страницу, прочитать, нажать, заполнить форму.", transport: "stdio", requires: ["npx"], available: false, missing: ["npx"], secrets: [], homepage: "", note: "Нужен установленный Chrome.", added: false, added_as: "" },
+  { id: "deepwiki", title: "DeepWiki", description: "Вопросы по документации и коду открытых репозиториев GitHub.", transport: "http", requires: [], available: true, missing: [], secrets: [], homepage: "", note: "", added: true, added_as: "deepwiki" },
+  { id: "github", title: "GitHub", description: "Репозитории, issues и pull requests через официальный сервер GitHub.", transport: "http", requires: [], available: true, missing: [], secrets: [{ var: "GITHUB_TOKEN", hint: "персональный токен: github.com/settings/tokens", set: false }], homepage: "", note: "", added: false, added_as: "" }
 ];
 
 export const CTX_SETTINGS: ContextSettings = { window: 128_000, autoCompact: true, compactModel: "", saveChats: true };

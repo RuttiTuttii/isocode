@@ -191,7 +191,10 @@ export interface McpServerRow {
   // what the schemas of this server would cost if they were all in the context (they are not, tool_search loads them on demand)
   schema_tokens: number | null;
   error: string; // exit code and the tail of stderr
-  command: string; // "npx -y rea-agents@6.5.0 mcp"
+  command: string; // "npx -y rea-agents@6.5.0 mcp", for an http server its url
+  transport: "stdio" | "http";
+  url: string; // http only, without the query string
+  source: string; // "user", "project" or "plugin:NAME", only a "user" server is edited here
 }
 export interface McpServerSpecInput {
   name: string;
@@ -199,6 +202,37 @@ export interface McpServerSpecInput {
   args: string[];
   env: { key: string; value: string }[]; // value may be ${VAR}
   timeout: number; // seconds
+  transport: "stdio" | "http";
+  url: string; // http only
+  headers: { key: string; value: string }[]; // a secret value must be Bearer ${VAR}
+}
+
+export interface McpCatalogRow {
+  id: string;
+  title: string;
+  description: string;
+  transport: "stdio" | "http";
+  requires: string[]; // programs that must be on PATH, "npx"
+  available: boolean;
+  missing: string[]; // the part of requires that was not found
+  secrets: { var: string; hint: string; set: boolean }[];
+  homepage: string;
+  note: string;
+  added: boolean;
+  added_as: string;
+}
+
+export type McpImportOutcome = { ok: true; result: McpImportResult } | { ok: false; error: string };
+
+// the answer of `mcp import claude|codex [--dry-run]`: what was (or would be) copied, what was left and which secrets became ${VAR}
+export interface McpImportResult {
+  source: "claude" | "codex";
+  dry_run: boolean;
+  imported: string[];
+  replaced: string[];
+  skipped: { name: string; reason: string }[];
+  secrets: { server: string; field: string; var: string }[];
+  warnings: string[];
 }
 
 export interface ChatSummary {
