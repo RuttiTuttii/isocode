@@ -1,0 +1,121 @@
+# checks a published windows release the way a user gets it: the installer and the portable zip from the github release,
+# the portable zip must start its window and run its core; the installer, the upgrade and the update offer are informative.
+name: verify-windows-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: release tag to check, empty means the latest release
+        required: false
+      previous:
+        description: tag to upgrade from, empty means the release before it
+        required: false
+  push:
+    branches: [ci/verify-windows-release]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: pick the release and the one before it
+        shell: pwsh
+        run: |
+          $tags = gh release list -R $env:GITHUB_REPOSITORY -L 20 --json tagName,createdAt -q 'sort_by(.createdAt) | reverse | .[].tagName'
+          $tag = if ("${{ inputs.tag }}") { "${{ inputs.tag }}" } else { $tags[0] }
+          $prev = if ("${{ inputs.previous }}") { "${{ inputs.previous }}" } else { $tags[[array]::IndexOf($tags, $tag) + 1] }
+          if (-not $prev) { throw "no release before $tag" }
+          "TAG=$tag" >> $env:GITHUB_ENV
+          "PREV=$prev" >> $env:GITHUB_ENV
+          "VERSION=$($tag.TrimStart('v'))" >> $env:GITHUB_ENV
+          Write-Host "checking $tag, upgrade from $prev"
+      - name: download the published files
+        shell: pwsh
+        run: |
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -D rel -p '*x64-setup.exe' -p '*portable.zip'
+          gh release download $env:PREV -R $env:GITHUB_REPOSITORY -D prev -p '*x64-setup.exe'
+          Get-ChildItem rel, prev | Format-Table Name, Length
+      # newer webview2 builds ignore WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, the per-exe policy opens the debug port everywhere
+      - name: debug port for the app's webview
+        shell: pwsh
+        run: |
+          $key = "HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+          New-Item -Path $key -Force | Out-Null
+          foreach ($exe in "IsoCode.exe", "agent-git-harness-ui.exe") { New-ItemProperty -Path $key -Name $exe -Value "--remote-debugging-port=9333" -PropertyType String -Force | Out-Null }
+      - name: portable zip starts and runs its core
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-ChildItem rel/*portable.zip | Select-Object -First 1).FullName -DestinationPath port
+          foreach ($f in "IsoCode.exe", "harness.exe", "wasi", "portable.flag") { if (-not (Test-Path "port/IsoCode/$f")) { throw "$f is missing in the portable folder" } }
+          $env:HARNESS_WASI_DIR = (Resolve-Path "port/IsoCode/wasi").Path
+          python scripts/smoke_sidecar.py "port/IsoCode/harness.exe"
+          Remove-Item Env:HARNESS_WASI_DIR
+          $env:SHOTS_DIR = (New-Item -ItemType Directory -Force shots).FullName
+          node scripts/check_app.mjs (Resolve-Path "port/IsoCode/IsoCode.exe").Path $env:VERSION
+          if (Test-Path (Join-Path $env:LOCALAPPDATA "IsoCode/agent-git-harness-ui.exe")) { throw "the portable copy installed itself" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.os }}
+          path: shots/
+          if-no-files-found: ignore
+      # the app is started with a debug port on its webview, check_app.mjs reads the page and calls the core through it
+      - name: upgrade from the previous release
+        continue-on-error: true  # the portable zip is the supported way to run the app, the installer is informative
+        shell: pwsh
+        run: |
+          $old = Get-ChildItem prev/*-setup.exe | Select-Object -First 1
+          Start-Process $old.FullName -ArgumentList '/S' -Wait
+          $exe = Join-Path $env:LOCALAPPDATA "IsoCode/agent-git-harness-ui.exe"
+          if (-not (Test-Path $exe)) { throw "$($old.Name) did not install $exe" }
+          Write-Host "previous: $((Get-Item $exe).VersionInfo.ProductVersion)"
+          $new = Get-ChildItem rel/*-setup.exe | Select-Object -First 1
+          Start-Process $new.FullName -ArgumentList '/S' -Wait
+          $ver = (Get-Item $exe).VersionInfo.ProductVersion
+          Write-Host "after upgrade: $ver"
+          if (-not $ver.StartsWith($env:VERSION)) { throw "after upgrade the app is $ver, expected $env:VERSION" }
+          if (Test-Path (Join-Path $env:ProgramFiles "IsoCode")) { throw "installer wrote to Program Files" }
+      - name: installed app starts and runs its core
+        continue-on-error: true  # the portable zip is the supported way to run the app, the installer is informative
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA "IsoCode"
+          foreach ($f in "harness.exe", "wasi") { if (-not (Test-Path (Join-Path $dir $f))) { throw "$f is missing next to the app" } }
+          python scripts/smoke_sidecar.py (Join-Path $dir "harness.exe")
+          node scripts/check_app.mjs (Join-Path $dir "agent-git-harness-ui.exe") $env:VERSION
+      - name: clean install after uninstall
+        continue-on-error: true  # the portable zip is the supported way to run the app, the installer is informative
+        shell: pwsh
+        run: |
+          $un = Join-Path $env:LOCALAPPDATA "IsoCode/uninstall.exe"
+          if (Test-Path $un) { Start-Process $un -ArgumentList '/S' -Wait; Start-Sleep -Seconds 5 }
+          if (Test-Path (Join-Path $env:LOCALAPPDATA "IsoCode/agent-git-harness-ui.exe")) { throw "uninstall left the app in place" }
+          $new = Get-ChildItem rel/*-setup.exe | Select-Object -First 1
+          Start-Process $new.FullName -ArgumentList '/S' -Wait
+          node scripts/check_app.mjs (Join-Path $env:LOCALAPPDATA "IsoCode/agent-git-harness-ui.exe") $env:VERSION
+      - name: update server offers this release to the previous one
+        continue-on-error: true  # the portable zip is the supported way to run the app, the installer is informative
+        shell: pwsh
+        run: |
+          $api = "https://moscow.fragmentzal.store/isocode/api/v1/updates/windows/x86_64"
+          $offer = Invoke-RestMethod "$api/$($env:PREV.TrimStart('v'))"
+          if ($offer.version -ne $env:VERSION) { throw "the server offers $($offer.version) to $env:PREV, expected $env:VERSION" }
+          $code = (Invoke-WebRequest "$api/$env:VERSION" -SkipHttpErrorCheck).StatusCode
+          if ($code -ne 204) { throw "expected 204 for the current version, got $code" }
+          Write-Host "update offer ok: $env:PREV -> $($offer.version)"
