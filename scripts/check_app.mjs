@@ -46,10 +46,37 @@ async function page() {
     }
     await sleep(1000);
   }
-  fail("no webview page on the debug port within 60 s");
+  return null;
+}
+
+// some webview2 builds keep the debug port closed whatever the env and the policy say. then the check falls back to what
+// the window does by itself: its first screen runs the core through the shell plugin, so a harness.exe child of the app
+// proves the page loaded its scripts and reached the core. the version comes from the exe's own version resource.
+function processCheck() {
+  const ps = [
+    `$app = ${app.pid}`,
+    "$deadline = (Get-Date).AddSeconds(60)",
+    "while ((Get-Date) -lt $deadline) {",
+    "  $kids = Get-CimInstance Win32_Process -Filter \"Name='harness.exe'\" | Where-Object { $_.ParentProcessId -eq $app }",
+    "  if ($kids) { $k = $kids | Select-Object -First 1; Write-Output ('core child: pid ' + $k.ProcessId + ' ' + $k.CommandLine); exit 0 }",
+    "  Start-Sleep -Milliseconds 200",
+    "}",
+    "exit 1",
+  ].join("\n");
+  let out;
+  try { out = execFileSync("powershell", ["-NoProfile", "-Command", ps], { encoding: "utf8" }); } catch { fail("no debug port and the window started no core process within 60 s"); }
+  console.log(out.trim());
+  const ver = execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Item '${exe.replace(/'/g, "''")}').VersionInfo.ProductVersion`], { encoding: "utf8" }).trim();
+  console.log(`exe version: ${ver}`);
+  if (!ver.startsWith(expected)) fail(`the exe is ${ver}, expected ${expected}`);
+  if (exited !== null) fail(`the app exited with code ${exited}`);
+  try { execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {}
+  console.log("app check ok (no debug port: window alive, core started by the window)");
+  process.exit(0);
 }
 
 const target = await page();
+if (!target) processCheck();
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
 let seq = 0;
