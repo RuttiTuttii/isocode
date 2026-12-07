@@ -113,6 +113,14 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * openrouter (бесплатный ключ, free tier): из 14 бесплатных моделей с тулами 10 вызвали тул правильно, `stealth/tinsel-alpha` 403, `liquid/lfm-3-1.7b` и обе gemma 4 отказали 429 у апстрима. задачу «deepwiki по http, запись notes.md, чтение» целиком сделали `nvidia/nemotron-3-ultra-550b-a55b:free` (21 с, 4 вызова), `nvidia/nemotron-3.5-lightning:free` (28 с) и `openrouter/free` (52 с, роутер выбрал модель Nvidia). провайдер: `--protocol openai --base-url https://openrouter.ai/api/v1`
 * `mcp_call` принимает имя тула с префиксом своего сервера (`deepwiki.ask_wiki_question`): так его печатает `tool_search`, и модель за `openrouter/free` передала имя целиком
 
+### 2026-12-07
+
+* релиз **v0.2.0** (PR #10, тег на `ce717d8`): каталог готовых mcp-серверов (playwright для browser use, chrome-devtools, deepwiki, context7, github) в cli (`mcp catalog`, `mcp add --from-catalog ID`) и в настройках, http-форма и импорт из Claude Code и Codex в панели mcp, экран плагинов и маркетплейсов, сборка linux x64 (AppImage и deb на ubuntu-22.04) с апдейтами `linux-x86_64`
+* ошибка тула (mcp `isError`) больше не открывает breaker сервера, отказ провайдера (429 и т.п.) завершает ход без падения
+* release-прогон: ci и сборки на 4 платформах зелёные, релиз на GitHub (pre-release) с exe, portable zip, двумя dmg, AppImage и deb. шлюз на msk отдаёт 0.2.0 клиенту 0.1.8 для windows, darwin aarch64 и x86_64, linux x86_64
+* смоук AppImage из release-артефакта без gui: вшитый sidecar отвечает, `mcp add --from-catalog playwright` и `deepwiki`, `mcp check`: playwright 25 тулов через npx, deepwiki 3 тула по http
+* не проверено: живой чат на моделях после сборки (ключи AI Studio и OpenRouter лежали в /tmp и пропали после перезагрузки), запуск gui AppImage, установка deb, гостевой режим и регистрация (апстрим шлюза без денег до пополнения)
+
 ## как работаю с субагентами
 
 * бэкенд делают haiku 5.5 на xhigh, код и тесты пишут разные агенты: тестовый не читает реализацию, кодовый не читает тесты
