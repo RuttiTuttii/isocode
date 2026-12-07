@@ -20,6 +20,13 @@ app.on("exit", (code) => { exited = code; });
 
 function fail(msg) {
   console.error(`FAIL ${msg}`);
+  // what the machine says about the webview runtime and the app's processes, before they are killed
+  const ps = [
+    "$id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'",
+    "foreach ($k in \"HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\$id\", \"HKCU:\\Software\\Microsoft\\EdgeUpdate\\Clients\\$id\") { $v = (Get-ItemProperty $k -ErrorAction SilentlyContinue).pv; Write-Output \"webview2 runtime at $k : $v\" }",
+    "Get-Process | Where-Object { $_.Name -match 'webview|isocode|agent-git|harness' } | ForEach-Object { Write-Output (\"{0} pid {1} window '{2}' {3}\" -f $_.Name, $_.Id, $_.MainWindowTitle, $_.Path) }",
+  ].join("; ");
+  try { console.error(execFileSync("powershell", ["-NoProfile", "-Command", ps], { encoding: "utf8" })); } catch (e) { console.error(String(e)); }
   try { execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {}
   process.exit(1);
 }
