@@ -24,6 +24,8 @@ function fail(msg) {
   const ps = [
     "$id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'",
     "foreach ($k in \"HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\$id\", \"HKCU:\\Software\\Microsoft\\EdgeUpdate\\Clients\\$id\") { $v = (Get-ItemProperty $k -ErrorAction SilentlyContinue).pv; Write-Output \"webview2 runtime at $k : $v\" }",
+    "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { Write-Output ('webview2 browser: ' + $_.CommandLine) }",
+    "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -ge 9000 -and $_.LocalPort -lt 10000 } | ForEach-Object { Write-Output ('listen ' + $_.LocalAddress + ':' + $_.LocalPort + ' pid ' + $_.OwningProcess) }",
     "Get-Process | Where-Object { $_.Name -match 'webview|isocode|agent-git|harness' } | ForEach-Object { Write-Output (\"{0} pid {1} window '{2}' {3}\" -f $_.Name, $_.Id, $_.MainWindowTitle, $_.Path) }",
   ].join("; ");
   try { console.error(execFileSync("powershell", ["-NoProfile", "-Command", ps], { encoding: "utf8" })); } catch (e) { console.error(String(e)); }
@@ -34,11 +36,14 @@ function fail(msg) {
 async function page() {
   for (let i = 0; i < 60; i++) {
     if (exited !== null) fail(`the app exited with code ${exited} before its window opened`);
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-      const p = list.find((t) => t.type === "page");
-      if (p) return p;
-    } catch {}
+    // newer webview2 builds may listen on ::1 only
+    for (const host of ["127.0.0.1", "[::1]"]) {
+      try {
+        const list = await (await fetch(`http://${host}:${port}/json`)).json();
+        const p = list.find((t) => t.type === "page");
+        if (p) return p;
+      } catch {}
+    }
     await sleep(1000);
   }
   fail("no webview page on the debug port within 60 s");
