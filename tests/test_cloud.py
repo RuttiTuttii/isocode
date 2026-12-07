@@ -113,12 +113,18 @@ def test_forwarded_request_is_clamped_and_key_is_ours(env):
     assert sent["auth"] == "Bearer SECRET" and token not in json.dumps(sent)
 
 
-def test_unknown_model_and_bad_body(env):
-    url, store, _ = env
+def test_unknown_model_falls_back_and_bad_body_is_refused(env, capfd):
+    url, store, upstream = env
     token = store.issue("t", 1000)
-    assert chat(url, token, model="gpt-x").status_code == 400
+    # a model removed from ISOCODE_MODELS: the client's saved name goes up as the default model
+    assert chat(url, token, model="gpt-x").status_code == 200
+    assert upstream.seen[-1]["body"]["model"] == "model-a"
+    assert chat(url, token, model="model-b").status_code == 200 and upstream.seen[-1]["body"]["model"] == "model-b"
     bad = httpx.post(f"{url}/v1/chat/completions", json={"messages": []}, headers={"Authorization": f"Bearer {token}"})
     assert bad.status_code == 400
+    # the refusal reaches the journal with its code, without the token
+    err = capfd.readouterr().err
+    assert '"event": "rejected"' in err and '"code": "bad_request"' in err and token not in err
 
 
 def test_upstream_failure_is_not_charged_and_hides_details(env):

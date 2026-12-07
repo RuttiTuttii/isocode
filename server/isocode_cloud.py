@@ -861,7 +861,9 @@ class Gateway:
             return requested or "default"
         if requested in ("", "default"):
             return allowed[0]
-        return requested if requested in allowed else None
+        # a model the owner removed from the list falls back to the default one: clients that saved the old
+        # name keep working instead of getting 400 after every change of ISOCODE_MODELS
+        return requested if requested in allowed else allowed[0]
 
 
 CHAT_ROLES = ("system", "user", "assistant", "tool")
@@ -936,6 +938,9 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(raw)
 
         def _error(self, status: int, code: str, message: str) -> None:
+            if 400 <= status < 500 and status != 404:
+                # refusals were invisible in the journal; path and code only, never the body or the token
+                log("rejected", path=self.path.split("?")[0][:80], status=status, code=code, ip=self._client_ip())
             self._send(status, {"error": {"type": code, "message": message}})
 
         def _fail(self, code: str, message: str, **extra: object) -> None:
