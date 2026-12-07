@@ -92,6 +92,10 @@ class Hub:
         except Exception as exc:
             breaker.record_failure(str(exc))
             return self._degraded(provider_name, tool, args, str(exc))
+        if not result.ok and result.tool_error:
+            # a bad call (wrong args, a script that throws) is the model's problem, not an outage of the server
+            breaker.record_success()
+            return result
         if not result.ok:
             breaker.record_failure(result.error)
             return self._degraded(provider_name, tool, args, result.error)

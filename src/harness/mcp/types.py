@@ -14,6 +14,8 @@ class ToolResult(BaseModel):
     result: Any = None
     error: str = ""
     fallback_used: bool = False
+    # the server answered and the tool itself said no (mcp isError): the server is healthy, the breaker must not count it
+    tool_error: bool = False
 
 
 class ToolProvider(Protocol):

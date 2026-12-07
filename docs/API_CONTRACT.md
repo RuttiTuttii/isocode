@@ -298,7 +298,7 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 
 `harness plugin marketplace add SOURCE|list|update [NAME]|remove NAME [--json]`, `harness plugin list [--available] [--json]`, `harness plugin install PLUGIN@MARKETPLACE [--enable] [--json]`, `harness plugin uninstall|enable|disable|show PLUGIN@MARKETPLACE [--json]`, `harness plugin import claude [--with-plugins] [--enable] [--dry-run] [--json]`. formats, layout of `$HARNESS_HOME/plugins` and the security rules are in `docs/PLUGINS.md`. installing runs no code and leaves the plugin disabled unless `--enable`.
 
-- **marketplace add:** SOURCE is `owner/repo`, a git url (`url#ref` pins a branch or tag) or a local folder (registered in place). ok: `{"ok": true, "marketplace": {"name", "source", "kind": "github|git|directory", "path", "updated", "commit", "plugins": 5, "error": ""}}`. the same name from another source: error, exit 2.
+- **marketplace add:** SOURCE is `owner/repo`, a git url (`url#ref` pins a branch or tag) or a local folder (registered in place). ok: `{"ok": true, "marketplace": {"name", "source", "kind": "github|git|directory", "path", "updated", "commit", "plugins": 5, "error": "", "description": ""}}`. the same name from another source: error, exit 2.
 - **marketplace list:** `{"ok": true, "marketplaces": [<row as above>]}`.
 - **marketplace update:** `{"ok": true, "marketplaces": [{"name", "status": "updated|unchanged|local|error", "error", "commit"}]}`, exit 1 when a row is `error`, exit 2 for an unknown NAME.
 - **marketplace remove:** `{"ok": true, "name": "...", "installed_plugins": ["x@name"]}`, plugins already installed from it stay.
@@ -319,6 +319,16 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 - a value that starts with a dash needs the `=` form (`--arg=-y`).
 - **errors** (exit 2): bad name (letters, digits, `_`, `-`, 1 to 40), empty command, timeout outside 1..600, an `--env` value that looks like a secret (write `${VAR}` instead), a name that exists, an unknown name, a `mcp.json` that is not valid json (it is never overwritten).
 - `harness mcp check` rows also carry `source` (`user|project|plugin:NAME`), `transport`, `url`, `schema_tokens` (what the schemas of that server would cost if all were loaded, characters / 4) and `command`.
+
+---
+
+## mcp catalog / add --from-catalog
+
+`harness mcp catalog [--json]`, `harness mcp add --from-catalog ID [--name NAME] [--json]`. описание каталога: `docs/MCP.md`. ничего не запускается.
+
+- **catalog ok:** `{"ok": true, "catalog": [{"id", "title", "description", "transport": "stdio|http", "entry": {...as written to mcp.json}, "requires": ["npx"], "available": true, "missing": [], "secrets": [{"var", "hint", "set": false}], "homepage", "note", "added": false, "added_as": ""}]}`. `available` это результат `shutil.which` для каждого пункта `requires`, `set` говорит только, задана ли переменная в окружении ядра, значение не печатается. `added_as` это имя записи в mcp.json, совпавшей по пакету или url.
+- **add --from-catalog ok:** `{"ok": true, "added": {"id", "name"}, "warnings": [], "servers": [...as in mcp list]}`. предупреждения: нет инструмента из `requires`, не задана переменная секрета. запись пишется в любом случае.
+- **errors** (exit 2): неизвестный id (в тексте список известных), имя уже есть, плохое имя, `--from-catalog` вместе с `--command`, `--url`, `--header`, `--arg`, `--env` или `--type`, два разных имени (`NAME` и `--name`). `harness mcp add` без имени и без `--from-catalog`: exit 2.
 
 ---
 

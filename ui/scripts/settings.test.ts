@@ -117,7 +117,7 @@ test("the theme of the changed previews comes from the address", () => {
 });
 
 test("the seven sections in the order of the design", () => {
-  assert.deepEqual(SECTIONS.map((s) => s.title), ["Внешний вид", "Модель", "Git", "Проекты", "Обновления", "Песочница", "Память", "Скиллы", "MCP", "Контекст", "Чаты", "О программе"]);
+  assert.deepEqual(SECTIONS.map((s) => s.title), ["Внешний вид", "Модель", "Git", "Проекты", "Обновления", "Песочница", "Память", "Скиллы", "MCP", "Плагины", "Контекст", "Чаты", "О программе"]);
 });
 
 test("contents badges: git, a failed save, a new version", () => {

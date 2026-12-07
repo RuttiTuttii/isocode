@@ -2,7 +2,7 @@
 // shapes of uiTypes.ts, and the argument lists that ask for them. no runtime imports: node tests load it, chatApi.ts is the thin glue.
 
 import type {
-  AdminUser, ChatHit, ChatSummary, McpServerRow, MemoryEntry, MemoryScope, SkillRow, TicketCounts, TicketDetail, TicketKind, TicketRow, TicketStatus,
+  AdminUser, ChatHit, ChatSummary, ImportRow, ImportStatus, MarketplaceRow, MarketplaceUpdateRow, McpCatalogRow, McpImportResult, McpServerRow, MemoryEntry, MemoryScope, PluginImport, PluginRow, SkillRow, TicketCounts, TicketDetail, TicketKind, TicketRow, TicketStatus,
 } from "./uiTypes";
 
 export type Wire = { ok: boolean; [k: string]: unknown };
@@ -48,7 +48,7 @@ export const parseMemoryEntry = (wire: Wire): Result<{ entry: MemoryEntry | null
 export const skillRow = (raw: unknown): SkillRow => {
   const s = rec(raw);
   return {
-    name: str(s["name"]), status: oneOf(s["status"], ["on", "off", "invalid", "shadowed"] as const, "invalid"), source: s["source"] === "project" ? "project" : "user",
+    name: str(s["name"]), status: oneOf(s["status"], ["on", "off", "invalid", "shadowed"] as const, "invalid"), source: oneOf(s["source"], ["user", "project", "plugin"] as const, "user"),
     auto: s["auto"] !== false, description: str(s["description"]), path: str(s["path"]), error: str(s["error"]),
     listing_tokens: num(s["listing_tokens"]), body_tokens: num(s["body_tokens"]),
   };
@@ -64,6 +64,8 @@ export const mcpRow = (raw: unknown): McpServerRow => {
   return {
     name: str(r["name"]), enabled: r["enabled"] !== false, state: oneOf(r["state"], ["off", "idle", "ok", "down"] as const, "idle"),
     tools: typeof tools === "number" ? tools : null, schema_tokens: typeof tokens === "number" ? tokens : null, error: str(r["error"]), command: str(r["command"]),
+    // the contract says plugin:NAME, the core prints plain "plugin": both are plugin servers
+    transport: r["transport"] === "http" ? "http" : "stdio", url: str(r["url"]), source: str(r["source"], "user").startsWith("plugin") ? "plugin" : (str(r["source"], "user") || "user"),
   };
 };
 export interface McpConfigRow {
@@ -74,27 +76,60 @@ export interface McpConfigRow {
   env: { key: string; value: string }[];
   timeout: number;
   transport: "stdio" | "http";
+  url: string;
+  headers: { key: string; value: string }[];
 }
+const pairs = (v: unknown): { key: string; value: string }[] => arr(v).map((e) => ({ key: str(rec(e)["key"]), value: str(rec(e)["value"]) }));
 export const parseMcpConfig = (wire: Wire): Result<{ servers: McpConfigRow[] }> =>
   parsed(wire, () => ({
     servers: arr(wire["servers"]).map((raw) => {
       const r = rec(raw);
       return {
         name: str(r["name"]), enabled: r["enabled"] !== false, command: str(r["command"]), args: arr(r["args"]).map((a) => str(a)),
-        env: arr(r["env"]).map((e) => ({ key: str(rec(e)["key"]), value: str(rec(e)["value"]) })), timeout: num(r["timeout"], 30), transport: r["transport"] === "http" ? "http" as const : "stdio" as const,
+        env: pairs(r["env"]), timeout: num(r["timeout"], 30), transport: r["transport"] === "http" ? "http" as const : "stdio" as const,
+        url: str(r["url"]), headers: pairs(r["headers"]),
       };
     }),
   }));
 export const parseMcpCheck = (wire: Wire): Result<{ servers: McpServerRow[] }> => parsed(wire, () => ({ servers: arr(wire["servers"]).map(mcpRow) }));
 
-// the config says what is written, the check says what runs: one row per server for the settings screen
+export const parseMcpCatalog = (wire: Wire): Result<{ catalog: McpCatalogRow[] }> =>
+  parsed(wire, () => ({
+    catalog: arr(wire["catalog"]).map((raw) => {
+      const r = rec(raw);
+      return {
+        id: str(r["id"]), title: str(r["title"]), description: str(r["description"]), transport: r["transport"] === "http" ? "http" as const : "stdio" as const,
+        requires: arr(r["requires"]).map((x) => str(x)), available: r["available"] === true, missing: arr(r["missing"]).map((x) => str(x)),
+        secrets: arr(r["secrets"]).map((s) => ({ var: str(rec(s)["var"]), hint: str(rec(s)["hint"]), set: rec(s)["set"] === true })),
+        homepage: str(r["homepage"]), note: str(r["note"]), added: r["added"] === true, added_as: str(r["added_as"]),
+      };
+    }).filter((c) => c.id),
+  }));
+
+// no secret value is in the answer: `secrets` carries variable names only
+export const parseMcpImport = (wire: Wire): Result<{ result: McpImportResult }> =>
+  parsed(wire, () => ({
+    result: {
+      source: wire["source"] === "codex" ? "codex" as const : "claude" as const, dry_run: wire["dry_run"] === true,
+      imported: arr(wire["imported"]).map((x) => str(x)), replaced: arr(wire["replaced"]).map((x) => str(x)),
+      skipped: arr(wire["skipped"]).map((s) => ({ name: str(rec(s)["name"]), reason: str(rec(s)["reason"]) })),
+      secrets: arr(wire["secrets"]).map((s) => ({ server: str(rec(s)["server"]), field: str(rec(s)["field"]), var: str(rec(s)["var"]) })),
+      warnings: arr(wire["warnings"]).map((x) => str(x)),
+    },
+  }));
+
+// the config says what is written, the check says what runs: one row per server for the settings screen. servers that come from a project or a
+// plugin are not in the user's mcp.json, the check is the only place that knows them
 export function mergeMcp(config: McpConfigRow[], check: McpServerRow[]): McpServerRow[] {
   const byName = new Map(check.map((r) => [r.name, r]));
-  return config.map((c) => {
+  const rows = config.map((c): McpServerRow => {
+    const where = c.transport === "http" ? c.url : [c.command, ...c.args].join(" ");
     const probed = byName.get(c.name);
-    if (probed) return { ...probed, command: probed.command || [c.command, ...c.args].join(" ") };
-    return { name: c.name, enabled: c.enabled, state: c.enabled ? "idle" : "off", tools: null, schema_tokens: null, error: "", command: [c.command, ...c.args].join(" ") };
+    if (probed) return { ...probed, command: probed.command || where, transport: c.transport, url: probed.url || c.url, source: "user" };
+    return { name: c.name, enabled: c.enabled, state: c.enabled ? "idle" : "off", tools: null, schema_tokens: null, error: "", command: where, transport: c.transport, url: c.url, source: "user" };
   });
+  const known = new Set(config.map((c) => c.name));
+  return [...rows, ...check.filter((r) => !known.has(r.name) && r.source !== "user")];
 }
 
 // ---- chats
@@ -156,6 +191,62 @@ export const parseTickets = (wire: Wire): Result<{ tickets: TicketRow[]; counts:
   });
 export const parseTicket = (wire: Wire): Result<{ ticket: TicketDetail }> => parsed(wire, () => ({ ticket: ticketDetail(wire["ticket"]) }));
 
+// ---- plugins and marketplaces
+export const marketplaceRow = (raw: unknown): MarketplaceRow => {
+  const m = rec(raw);
+  return {
+    name: str(m["name"]), source: str(m["source"]), kind: oneOf(m["kind"], ["github", "git", "directory"] as const, "git"), path: str(m["path"]),
+    updated: str(m["updated"]), commit: str(m["commit"]), plugins: num(m["plugins"]), error: str(m["error"]), description: str(m["description"]),
+  };
+};
+export const parseMarketplaces = (wire: Wire): Result<{ marketplaces: MarketplaceRow[] }> => parsed(wire, () => ({ marketplaces: arr(wire["marketplaces"]).map(marketplaceRow) }));
+export const parseMarketplaceOne = (wire: Wire): Result<{ marketplace: MarketplaceRow }> => parsed(wire, () => ({ marketplace: marketplaceRow(wire["marketplace"]) }));
+export const parseMarketplaceUpdate = (wire: Wire): Result<{ rows: MarketplaceUpdateRow[] }> =>
+  parsed(wire, () => ({
+    rows: arr(wire["marketplaces"]).map((raw) => {
+      const u = rec(raw);
+      return { name: str(u["name"]), status: oneOf(u["status"], ["updated", "unchanged", "local", "error"] as const, "error"), error: str(u["error"]), commit: str(u["commit"]) };
+    }),
+  }));
+
+// a row of "plugin list", a marketplace entry of "plugin list --available" or the answer of "plugin show": one shape
+export const pluginRow = (raw: unknown): PluginRow => {
+  const p = rec(raw);
+  const un = rec(p["unsupported"]);
+  const cmds: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rec(p["mcp_commands"]))) cmds[k] = str(v);
+  const strs = (v: unknown) => arr(v).filter((x): x is string => typeof x === "string");
+  return {
+    plugin: str(p["plugin"]), name: str(p["name"]), marketplace: str(p["marketplace"]), version: str(p["version"]), description: str(p["description"]),
+    author: str(p["author"]), installed: p["installed"] === true, enabled: p["enabled"] === true, missing: p["missing"] === true, supported: p["supported"] !== false,
+    reason: str(p["reason"]), source: str(p["source"]), skills: strs(p["skills"]), commands: strs(p["commands"]), mcp_servers: strs(p["mcp_servers"]), mcp_commands: cmds,
+    hooks: un["hooks"] === true, agents: num(un["agents"]), warnings: strs(p["warnings"]),
+  };
+};
+export const parsePluginList = (wire: Wire): Result<{ plugins: PluginRow[] }> => parsed(wire, () => ({ plugins: arr(wire["plugins"]).map(pluginRow) }));
+export const parsePluginOne = (wire: Wire): Result<{ plugin: PluginRow }> => parsed(wire, () => ({ plugin: pluginRow(wire["plugin"]) }));
+
+const IMPORT_STATUS = ["added", "exists", "would_add", "installed", "would_install", "skipped", "error"] as const;
+export const parsePluginImport = (wire: Wire): Result<{ result: PluginImport }> =>
+  parsed(wire, () => {
+    const row = (kind: ImportRow["kind"], key: string) => (raw: unknown): ImportRow => {
+      const r = rec(raw);
+      return { kind, name: str(r[key]), source: str(r["source"]), status: oneOf<ImportStatus>(r["status"], IMPORT_STATUS, "skipped"), reason: str(r["reason"]) };
+    };
+    return {
+      result: {
+        dry_run: wire["dry_run"] === true,
+        rows: [...arr(wire["marketplaces"]).map(row("marketplace", "marketplace")), ...arr(wire["plugins"]).map(row("plugin", "plugin"))],
+      },
+    };
+  });
+
+// the core's own words, cut for a notice: the first lines, at most n characters, the full text stays in a tooltip
+export function shortError(text: string, n = 260): string {
+  const flat = text.trim().split(/\r?\n/).filter(Boolean).slice(0, 3).join(" / ");
+  return flat.length > n ? `${flat.slice(0, n - 1)}…` : flat;
+}
+
 // ---- argument lists
 const R = (root: string) => ["--root", root];
 export const args = {
@@ -173,8 +264,26 @@ export const args = {
   mcpAdd: (name: string, command: string, cmdArgs: string[], env: { key: string; value: string }[], timeout: number): string[] => [
     "mcp", "add", name, eq("--command", command), ...cmdArgs.map((a) => eq("--arg", a)), ...env.map((e) => eq("--env", `${e.key}=${e.value}`)), eq("--timeout", String(timeout)), "--json",
   ],
+  // an http server: a url and headers instead of a command, the core refuses a secret-looking header value that is not ${VAR}
+  mcpAddHttp: (name: string, url: string, headers: { key: string; value: string }[], timeout: number): string[] => [
+    "mcp", "add", name, eq("--type", "http"), eq("--url", url), ...headers.map((h) => eq("--header", `${h.key}=${h.value}`)), eq("--timeout", String(timeout)), "--json",
+  ],
+  mcpCatalog: (): string[] => ["mcp", "catalog", "--json"],
+  mcpAddCatalog: (id: string): string[] => ["mcp", "add", eq("--from-catalog", id), "--json"],
+  mcpImport: (source: "claude" | "codex", dryRun: boolean): string[] => ["mcp", "import", source, ...(dryRun ? ["--dry-run"] : []), "--json"],
   mcpRemove: (name: string): string[] => ["mcp", "remove", name, "--json"],
   mcpToggle: (name: string, on: boolean): string[] => ["mcp", on ? "on" : "off", name, "--json"],
+  // free text goes after "--", so a source that starts with a dash is never read as a flag
+  pluginMarketAdd: (source: string): string[] => ["plugin", "marketplace", "add", "--json", "--", source],
+  pluginMarketList: (): string[] => ["plugin", "marketplace", "list", "--json"],
+  pluginMarketUpdate: (name: string | null): string[] => ["plugin", "marketplace", "update", "--json", ...(name ? ["--", name] : [])],
+  pluginMarketRemove: (name: string): string[] => ["plugin", "marketplace", "remove", "--json", "--", name],
+  pluginList: (available: boolean): string[] => ["plugin", "list", ...(available ? ["--available"] : []), "--json"],
+  pluginInstall: (plugin: string, enable: boolean): string[] => ["plugin", "install", ...(enable ? ["--enable"] : []), "--json", "--", plugin],
+  pluginSwitch: (plugin: string, on: boolean): string[] => ["plugin", on ? "enable" : "disable", "--json", "--", plugin],
+  pluginUninstall: (plugin: string): string[] => ["plugin", "uninstall", "--json", "--", plugin],
+  pluginShow: (plugin: string): string[] => ["plugin", "show", "--json", "--", plugin],
+  pluginImport: (withPlugins: boolean, dryRun: boolean): string[] => ["plugin", "import", "claude", ...(withPlugins ? ["--with-plugins"] : []), ...(dryRun ? ["--dry-run"] : []), "--json"],
   chatsList: (root: string): string[] => ["chats", "list", ...R(root), "--json"],
   chatsSearch: (root: string, query: string): string[] => ["chats", "search", ...R(root), "--json", "--", query],
   chatsShow: (root: string, id: string, from: number, to: number): string[] => ["chats", "show", id, ...R(root), eq("--lines", `${from}-${to}`), "--json"],

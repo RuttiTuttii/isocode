@@ -1,8 +1,10 @@
 <script lang="ts">
   // settings > MCP: a card per server with its state dot, tool count and what its schemas would cost, the error of a
-  // fallen server, check, switch and delete. "Добавить сервер" opens a sheet with a live "будет запущено" line
-  import type { Failure, McpServerRow, McpServerSpecInput } from "../../../lib/uiTypes";
+  // fallen server, check, switch and delete. "Добавить сервер" opens a sheet (stdio or http) with a live "будет запущено" line.
+  // below the list: ready-made servers (McpCatalog) and the import from Claude Code and Codex (McpImport)
+  import type { Failure, McpCatalogRow, McpImportOutcome, McpServerRow, McpServerSpecInput } from "../../../lib/uiTypes";
   import Button from "../../kit/Button.svelte";
+  import Chip from "../../kit/Chip.svelte";
   import Confirm from "../../kit/Confirm.svelte";
   import CopyButton from "../../kit/CopyButton.svelte";
   import EmptyState from "../../kit/EmptyState.svelte";
@@ -14,6 +16,9 @@
   import Toggle from "../../kit/Toggle.svelte";
   import { fmtInt, fmtK, plural } from "../../kit/format";
   import { enter, fold } from "../../kit/motion";
+  import Segmented from "../../kit/Segmented.svelte";
+  import McpCatalog from "./McpCatalog.svelte";
+  import McpImport from "./McpImport.svelte";
   import Section from "./Section.svelte";
   import { joinArgs, splitArgs } from "./shell";
 
@@ -28,9 +33,21 @@
     oncheck: (name: string | null) => void;
     onremove: (name: string) => void;
     onadd: (spec: McpServerSpecInput) => Result; // false keeps the sheet open
+    catalog?: McpCatalogRow[];
+    catalogLoading?: boolean;
+    catalogError?: string | null;
+    catalogAdding?: string | null;
+    oncatalogadd?: (id: string) => void;
+    onimport?: (source: "claude" | "codex", dryRun: boolean) => Promise<McpImportOutcome>;
   }
-  let { servers, loading = false, error = null, checking = null, saveError = null, ontoggle, oncheck, onremove, onadd }: Props = $props();
+  let {
+    servers, loading = false, error = null, checking = null, saveError = null, ontoggle, oncheck, onremove, onadd,
+    catalog = [], catalogLoading = false, catalogError = null, catalogAdding = null, oncatalogadd = () => {}, onimport,
+  }: Props = $props();
 
+  // source of a server: "user" is this app's mcp.json, the rest comes from outside and is edited there
+  const sourceLabel = (s: string) => (s === "user" ? "свой" : s === "project" ? "проект" : s.startsWith("plugin:") ? `плагин ${s.slice(7)}` : s);
+  let importing = $state<"claude" | "codex" | null>(null);
   const STATE: Record<McpServerRow["state"], string> = { ok: "работает", down: "упал", idle: "не запущен", off: "выключен" };
 
   // the deferred schemas of all servers set the scale for the mini bars
@@ -44,6 +61,9 @@
   let adding = $state(false);
   let name = $state("");
   let command = $state("");
+  let transport = $state<"stdio" | "http">("stdio");
+  let url = $state("");
+  let headers = $state<{ key: string; value: string; id: number }[]>([]);
   let argLine = $state("");
   let env = $state<{ key: string; value: string; id: number }[]>([]);
   let timeout = $state("30");
@@ -56,27 +76,34 @@
   const nameError = $derived(
     !tried && !name ? null : !name ? "Нужно имя" : !NAME_RE.test(name) ? "Только латиница, цифры, _ и -, до 40 символов" : servers.some((s) => s.name === name) ? "Сервер с таким именем уже есть" : null
   );
-  const cmdError = $derived(tried && !command.trim() ? "Нужна команда запуска" : null);
+  const cmdError = $derived(tried && transport === "stdio" && !command.trim() ? "Нужна команда запуска" : null);
+  const urlError = $derived(tried && transport === "http" && !/^https?:\/\/[^/\s]+/.test(url.trim()) ? "Адрес должен начинаться с http:// или https://" : null);
   const timeoutN = $derived(Number(timeout));
   const timeoutError = $derived(!Number.isInteger(timeoutN) || timeoutN < 1 || timeoutN > 600 ? "От 1 до 600 секунд" : null);
-  const preview = $derived(joinArgs([command.trim() || "…", ...args]));
+  const preview = $derived(transport === "http" ? url.trim() || "…" : joinArgs([command.trim() || "…", ...args]));
 
   function openAdd() {
-    name = command = argLine = "";
+    name = command = argLine = url = "";
+    transport = "stdio";
     env = [];
+    headers = [];
     timeout = "30";
     tried = false;
     adding = true;
   }
   async function submit() {
     tried = true;
-    if (nameError || cmdError || timeoutError || !name) return;
+    if (nameError || cmdError || urlError || timeoutError || !name) return;
+    if (transport === "http" && !url.trim()) return;
     saving = true;
     const ok = await onadd({
       name,
-      command: command.trim(),
-      args,
-      env: env.filter((e) => e.key.trim()).map((e) => ({ key: e.key.trim(), value: e.value })),
+      transport,
+      command: transport === "stdio" ? command.trim() : "",
+      args: transport === "stdio" ? args : [],
+      env: transport === "stdio" ? env.filter((e) => e.key.trim()).map((e) => ({ key: e.key.trim(), value: e.value })) : [],
+      url: transport === "http" ? url.trim() : "",
+      headers: transport === "http" ? headers.filter((h) => h.key.trim()).map((h) => ({ key: h.key.trim(), value: h.value })) : [],
       timeout: timeoutN
     });
     saving = false;
@@ -86,6 +113,8 @@
 
 <Section title="MCP" subtitle="Внешние серверы инструментов. Схемы не лежат в контексте, агент ищет их по запросу">
   {#snippet actions()}
+    <Button icon="plus" disabled={!onimport} onclick={() => (importing = "claude")}>Из Claude Code</Button>
+    <Button icon="plus" disabled={!onimport} onclick={() => (importing = "codex")}>Из Codex</Button>
     <Button icon="refresh" loading={checking === "*"} disabled={servers.length === 0} onclick={() => oncheck(null)}>Проверить все</Button>
     <Button variant="primary" icon="plus" onclick={openAdd}>Добавить сервер</Button>
   {/snippet}
@@ -110,9 +139,10 @@
             <header class="top">
               <span class="dot ms-{s.state}" class:m-live={s.state === "ok"} title={STATE[s.state]}></span>
               <div class="id">
-                <h3 class="name">{s.name}</h3>
+                <h3 class="name">{s.name}{#if s.source === "plugin"} <Chip size="sm">плагин</Chip>{/if}</h3>
                 <p class="cmd" title={s.command}>{s.command}</p>
               </div>
+              <span class="tags"><Chip mono>{s.transport}</Chip><Chip tone={s.source === "user" ? "neutral" : "info"} title="Откуда сервер">{sourceLabel(s.source)}</Chip></span>
               <span class="st ms-{s.state}">{STATE[s.state]}</span>
             </header>
             <div class="nums">
@@ -130,16 +160,28 @@
             {/if}
             <footer class="acts">
               <Button size="sm" icon="refresh" loading={checking === s.name} disabled={!s.enabled} onclick={() => oncheck(s.name)}>Проверить</Button>
-              <span class="sw"><Toggle label="Сервер {s.name}" checked={s.enabled} onchange={(v) => ontoggle(s.name, v)} /><span>{s.enabled ? "включён" : "выключен"}</span></span>
-              <span class="sp"></span>
-              <IconButton bind:el={trash[s.name]} icon="trash" label="Удалить сервер" tone="danger" aria-expanded={confirmFor === s.name} onclick={() => (confirmFor = confirmFor === s.name ? null : s.name)} />
+              {#if s.source === "user"}
+                <span class="sw"><Toggle label="Сервер {s.name}" checked={s.enabled} onchange={(v) => ontoggle(s.name, v)} /><span>{s.enabled ? "включён" : "выключен"}</span></span>
+                <span class="sp"></span>
+                <IconButton bind:el={trash[s.name]} icon="trash" label="Удалить сервер" tone="danger" aria-expanded={confirmFor === s.name} onclick={() => (confirmFor = confirmFor === s.name ? null : s.name)} />
+              {:else if s.source === "plugin"}
+                <span class="sp"></span>
+                <span class="ext">Включается вместе с плагином, раздел «Плагины»</span>
+              {:else}
+                <span class="sp"></span>
+                <span class="ext">Правится в источнике, здесь только проверка</span>
+              {/if}
             </footer>
           </article>
         </div>
       </div>
     {/each}
   {/if}
+
+  <McpCatalog {catalog} loading={catalogLoading} error={catalogError} adding={catalogAdding} onadd={oncatalogadd} />
 </Section>
+
+{#if onimport}<McpImport source={importing} run={onimport} onclose={() => (importing = null)} />{/if}
 
 <Confirm
   open={confirmFor !== null}
@@ -150,11 +192,31 @@
   onclose={() => (confirmFor = null)}
 />
 
-<Sheet open={adding} title="Новый сервер" subtitle="Только stdio: приложение запустит команду и будет говорить с ней по MCP" width={600} onclose={() => (adding = false)}>
+<Sheet open={adding} title="Новый сервер" subtitle={transport === "stdio" ? "Приложение запустит команду и будет говорить с ней по MCP" : "Приложение подключится по адресу, секреты берутся из оболочки"} width={600} onclose={() => (adding = false)}>
+  <Segmented label="Тип сервера" options={[{ value: "stdio", label: "Команда (stdio)" }, { value: "http", label: "Адрес (http)" }]} bind:value={transport} />
   <div class="two">
     <Field label="Имя" mono placeholder="rea" bind:value={name} error={nameError} autofocus />
     <Field label="Таймаут, с" mono type="number" bind:value={timeout} error={tried ? timeoutError : null} />
   </div>
+  {#if transport === "http"}
+    <Field label="Адрес" mono placeholder="https://example.com/mcp" bind:value={url} error={urlError} />
+    <div class="env">
+      <div class="envhead">
+        <span class="x-lbl">Заголовки</span>
+        <Button size="sm" variant="ghost" icon="plus" onclick={() => (headers = [...headers, { key: "", value: "", id: ++envId }])}>Добавить</Button>
+      </div>
+      {#each headers as h, i (h.id)}
+        <div class="x-kv k-fold" in:fold out:fold>
+          <div class="kvin">
+            <input class="k" placeholder="Authorization" aria-label="Имя заголовка {i + 1}" bind:value={h.key} />
+            <input class="v" placeholder={"Bearer ${TOKEN}"} aria-label="Значение заголовка {i + 1}" bind:value={h.value} />
+            <IconButton icon="x" label="Убрать заголовок" tip="none" onclick={() => (headers = headers.filter((x) => x.id !== h.id))} />
+          </div>
+        </div>
+      {/each}
+      <p class="x-hint">Секрет пиши как <code>{"Bearer ${VAR}"}</code>: значение придёт из оболочки. Ключ прямо в значении ядро не примет.</p>
+    </div>
+  {:else}
   <Field label="Команда" mono placeholder="npx" bind:value={command} error={cmdError} />
   <Field label="Аргументы" mono placeholder="-y rea-agents@6.5.0 mcp" hint="Одной строкой, пробелы разделяют, кавычки группируют" bind:value={argLine} />
   <div class="env">
@@ -173,8 +235,9 @@
     {/each}
     <p class="x-hint">Пиши <code>{"${VAR}"}</code>: значение подставится из оболочки, секрет останется там, а не в файле.</p>
   </div>
+  {/if}
   <div class="x-preview" aria-live="polite">
-    <span class="x-lbl">будет запущено:</span>
+    <span class="x-lbl">{transport === "http" ? "будет подключено:" : "будет запущено:"}</span>
     <code>{preview}</code>
   </div>
   {#if saveError}<Notice tone="danger">{saveError}</Notice>{/if}
@@ -199,6 +262,8 @@
   .id { flex: 1; min-width: 0; }
   .name { margin: 0; font: 600 14px / 1.4 var(--font-sans); }
   .cmd { margin: 2px 0 0; color: var(--text-muted); font: 400 var(--fs-xs) / 1.4 var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tags { flex: none; display: inline-flex; gap: var(--space-1); }
+  .ext { color: var(--text-muted); font-size: var(--fs-xs); }
   .st { flex: none; font-size: var(--fs-xs); color: var(--text-muted); }
   .st.ms-ok { color: var(--success); }
   .st.ms-down { color: var(--danger); }

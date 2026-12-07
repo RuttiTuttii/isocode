@@ -172,7 +172,7 @@ export type SkillStatus = "on" | "off" | "invalid" | "shadowed";
 export interface SkillRow {
   name: string;
   status: SkillStatus;
-  source: "user" | "project";
+  source: "user" | "project" | "plugin";
   // false: only the person starts it with /skill:name
   auto: boolean;
   description: string;
@@ -180,6 +180,61 @@ export interface SkillRow {
   error: string;
   listing_tokens: number; // paid in every request while the skill is on
   body_tokens: number; // paid once when it is loaded
+}
+
+// ---------------------------------------------------------------- settings: plugins (docs/PLUGINS.md)
+
+export interface MarketplaceRow {
+  name: string;
+  source: string; // owner/repo, a git url or a folder
+  kind: "github" | "git" | "directory";
+  path: string;
+  updated: string; // ISO time of the last fetch
+  commit: string;
+  plugins: number;
+  error: string;
+  description: string;
+}
+export type MarketplaceUpdateStatus = "updated" | "unchanged" | "local" | "error";
+export interface MarketplaceUpdateRow {
+  name: string;
+  status: MarketplaceUpdateStatus;
+  error: string;
+  commit: string;
+}
+// one shape for installed rows, marketplace entries and the answer of "plugin show"; what a source does not tell stays empty
+export interface PluginRow {
+  plugin: string; // name@marketplace
+  name: string;
+  marketplace: string;
+  version: string;
+  description: string;
+  author: string;
+  installed: boolean;
+  enabled: boolean;
+  missing: boolean; // installed, but the copy in the cache is gone
+  supported: boolean; // false: the marketplace entry cannot be installed here
+  reason: string;
+  source: string; // path, github, git, git-subdir or something we do not install
+  skills: string[];
+  commands: string[];
+  mcp_servers: string[];
+  mcp_commands: Record<string, string>; // only "plugin show" fills it: server -> command line
+  hooks: boolean; // the plugin has hooks, which are not used yet
+  agents: number; // agents in the plugin, not used yet
+  warnings: string[];
+}
+export type ImportStatus = "added" | "exists" | "would_add" | "installed" | "would_install" | "skipped" | "error";
+export interface ImportRow {
+  kind: "marketplace" | "plugin";
+  name: string;
+  source: string;
+  status: ImportStatus;
+  reason: string;
+}
+export interface PluginImport {
+  dry_run: boolean;
+  rows: ImportRow[];
 }
 
 export type McpState = "off" | "idle" | "ok" | "down";
@@ -191,7 +246,10 @@ export interface McpServerRow {
   // what the schemas of this server would cost if they were all in the context (they are not, tool_search loads them on demand)
   schema_tokens: number | null;
   error: string; // exit code and the tail of stderr
-  command: string; // "npx -y rea-agents@6.5.0 mcp"
+  command: string; // "npx -y rea-agents@6.5.0 mcp", for an http server its url
+  transport: "stdio" | "http";
+  url: string; // http only, without the query string
+  source: string; // "user", "project" or "plugin" (switched by its plugin), only a "user" server is edited here
 }
 export interface McpServerSpecInput {
   name: string;
@@ -199,6 +257,37 @@ export interface McpServerSpecInput {
   args: string[];
   env: { key: string; value: string }[]; // value may be ${VAR}
   timeout: number; // seconds
+  transport: "stdio" | "http";
+  url: string; // http only
+  headers: { key: string; value: string }[]; // a secret value must be Bearer ${VAR}
+}
+
+export interface McpCatalogRow {
+  id: string;
+  title: string;
+  description: string;
+  transport: "stdio" | "http";
+  requires: string[]; // programs that must be on PATH, "npx"
+  available: boolean;
+  missing: string[]; // the part of requires that was not found
+  secrets: { var: string; hint: string; set: boolean }[];
+  homepage: string;
+  note: string;
+  added: boolean;
+  added_as: string;
+}
+
+export type McpImportOutcome = { ok: true; result: McpImportResult } | { ok: false; error: string };
+
+// the answer of `mcp import claude|codex [--dry-run]`: what was (or would be) copied, what was left and which secrets became ${VAR}
+export interface McpImportResult {
+  source: "claude" | "codex";
+  dry_run: boolean;
+  imported: string[];
+  replaced: string[];
+  skipped: { name: string; reason: string }[];
+  secrets: { server: string; field: string; var: string }[];
+  warnings: string[];
 }
 
 export interface ChatSummary {

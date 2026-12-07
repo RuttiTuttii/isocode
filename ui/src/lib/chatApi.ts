@@ -5,16 +5,16 @@
 import { execSidecar } from "./api";
 import { inTauri } from "./env";
 import {
-  args, mergeMcp, parseChatHits, parseChatList, parseChatShow, parseCompactModel, parseMcpCheck, parseMcpConfig, parseMemoryEntry, parseMemoryList,
+  args, mergeMcp, parseChatHits, parseChatList, parseChatShow, parseCompactModel, parseMcpCatalog, parseMcpCheck, parseMcpConfig, parseMcpImport, parseMemoryEntry, parseMemoryList,
   parseSkillList, parseSkillShow, parseTempPassword, parseTicket, parseTickets, parseUsers, type Failed, type Result, type Wire,
 } from "./coreWire";
 import type { MemoryScope, McpServerRow, TicketStatus } from "./uiTypes";
 
-async function exec(argv: string[]): Promise<Wire> {
+export async function exec(argv: string[], waitMs = 260): Promise<Wire> {
   if (!inTauri()) {
     const { mockCore } = await import("../mocks/core-stub");
     // a real call takes a moment, the screens must show their waiting state in the preview too
-    await new Promise((resolve) => setTimeout(resolve, 260));
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
     return mockCore(argv);
   }
   try {
@@ -53,6 +53,12 @@ export async function mcpServers(probe: boolean): Promise<Result<{ servers: McpS
 }
 export const mcpAdd = async (name: string, command: string, cmdArgs: string[], env: { key: string; value: string }[], timeout: number) =>
   done(await exec(args.mcpAdd(name, command, cmdArgs, env, timeout)));
+export const mcpAddHttp = async (name: string, url: string, headers: { key: string; value: string }[], timeout: number) =>
+  done(await exec(args.mcpAddHttp(name, url, headers, timeout)));
+export const mcpCatalog = async () => parseMcpCatalog(await exec(args.mcpCatalog()));
+export const mcpAddCatalog = async (id: string) => done(await exec(args.mcpAddCatalog(id)));
+// a dry run writes nothing; the real run is the same call without it
+export const mcpImport = async (source: "claude" | "codex", dryRun: boolean) => parseMcpImport(await exec(args.mcpImport(source, dryRun)));
 export const mcpRemove = async (name: string) => done(await exec(args.mcpRemove(name)));
 export const mcpToggle = async (name: string, on: boolean) => done(await exec(args.mcpToggle(name, on)));
 

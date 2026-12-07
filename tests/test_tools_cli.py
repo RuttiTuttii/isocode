@@ -9,7 +9,7 @@ import pytest
 
 from harness import cli
 from harness.cli import main
-from harness.providers.base import ChatRequest, ChatResponse
+from harness.providers.base import ChatRequest, ChatResponse, ProviderError
 from harness.tools import cli as chat_cli
 
 
@@ -85,6 +85,24 @@ def test_loop_failure_becomes_a_clean_exit_code(tmp_path: Path, monkeypatch, cap
     monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Script(*[_tool("list_dir")] * 5))
     assert main(["chat", "go", "--root", str(root), "--mode", "direct", "--tools", "text", "--max-steps", "2"]) == 1
     assert "step limit" in capsys.readouterr().out
+
+
+class _Refused:
+    def chat(self, provider: str, request: ChatRequest, timeout_s: float = 60.0) -> ChatResponse:
+        raise ProviderError("fake", "http 429: free-models-per-day", 429)
+
+
+def test_a_refused_request_is_a_clean_error_not_a_traceback(tmp_path: Path, monkeypatch, capsys) -> None:
+    # live: openrouter's daily free limit came back as a python traceback
+    root = _project(tmp_path)
+    monkeypatch.setattr(chat_cli, "build_gateway", lambda config, root: _Refused())
+    assert main(["chat", "go", "--root", str(root), "--mode", "direct"]) == 1
+    assert "http 429" in capsys.readouterr().out
+    # in the repl the turn fails and the chat goes on
+    lines = iter(["first", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(lines))
+    assert main(["chat", "--root", str(root), "--mode", "direct"]) == 0
+    assert "http 429" in capsys.readouterr().out
 
 
 def test_chat_is_registered_in_the_main_parser() -> None:

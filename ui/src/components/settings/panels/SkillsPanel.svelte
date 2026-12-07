@@ -103,7 +103,7 @@
             <div class="x-main">
               <div class="x-line">
                 <button type="button" class="name" onclick={() => open(s.name)}>{s.name}</button>
-                <Chip>{s.source === "user" ? "пользовательский" : "проектный"}</Chip>
+                <Chip>{s.source === "plugin" ? "плагин" : s.source === "user" ? "пользовательский" : "проектный"}</Chip>
                 {#if !s.auto}<Chip tone="warn" dashed>только вручную</Chip>{/if}
               </div>
               <p class="x-desc">{s.description}</p>

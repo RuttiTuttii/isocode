@@ -315,4 +315,4 @@ class McpProvider:
     def call(self, tool: str, args: dict[str, Any]) -> ToolResult:
         # transport failures raise so the breaker counts them, a tool that answered isError is a normal result
         ok, text = result_text(self.client.call_tool(tool, args))
-        return ToolResult(tool=tool, ok=ok, result=text if ok else None, error="" if ok else text)
+        return ToolResult(tool=tool, ok=ok, result=text if ok else None, error="" if ok else text, tool_error=not ok)

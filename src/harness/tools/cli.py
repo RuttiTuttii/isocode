@@ -12,6 +12,7 @@ from typing import Any
 from harness.config import HarnessConfig, default_config_path, load_config, resolve_model
 from harness.jsonout import emit_ok, fail, is_json, tell
 from harness.mcp.servers import McpManager, add_server, list_raw, load_all_specs, remove_server, set_server_enabled
+from harness.providers.base import ProviderError
 from harness.providers.gateway import build_gateway
 from harness.skills import SkillManager
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
@@ -314,11 +315,12 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 if text:
                     try:
                         turn(text)
-                    except InputError as exc:
+                    except (InputError, ProviderError) as exc:
+                        # a refused request (limit, key, outage) ends this turn, not the chat
                         tell(args, str(exc))
     except InputError as exc:
         return fail(args, str(exc), 2)
-    except ChatLoopError as exc:
+    except (ChatLoopError, ProviderError) as exc:
         return fail(args, str(exc), 1)
     finally:
         session.close()
@@ -452,7 +454,11 @@ def cmd_mcp_check(args: argparse.Namespace) -> int:
 def cmd_mcp_edit(args: argparse.Namespace) -> int:
     # list, add, remove, on and off all work on the user-level mcp.json and never start a server
     try:
+        if args.mcp_action == "add" and args.from_catalog:
+            return _mcp_add_catalog(args)
         if args.mcp_action == "add":
+            if not args.name:
+                return fail(args, "give a server NAME or use --from-catalog ID", 2)
             env = _pairs(args, "--env", args.env)
             headers = _pairs(args, "--header", args.header)
             if env is None or headers is None:
@@ -479,6 +485,44 @@ def cmd_mcp_edit(args: argparse.Namespace) -> int:
             tell(args, "no mcp servers configured")
         if project:
             tell(args, f"project {project['path']}: {project['state']}, servers {', '.join(project['servers']) or 'none'}")
+    return 0
+
+
+def _mcp_add_catalog(args: argparse.Namespace) -> int:
+    # a catalog entry is written as is; a missing tool or secret only warns, the file is still valid
+    from harness.mcp.catalog import add_from_catalog
+
+    if args.name and args.name_flag and args.name != args.name_flag:
+        return fail(args, "give the name once: NAME or --name", 2)
+    if args.command or args.url or args.header or args.arg or args.env or args.type:
+        return fail(args, "--from-catalog takes no --command, --url, --header, --arg, --env or --type", 2)
+    try:
+        result = add_from_catalog(args.from_catalog, args.name_flag or args.name)
+    except (ValueError, KeyError) as exc:
+        return fail(args, str(exc.args[0]), 2)
+    rows = list_raw()
+    if is_json(args):
+        emit_ok({"added": {"id": result["id"], "name": result["name"]}, "warnings": result["warnings"], "servers": rows})
+    else:
+        tell(args, f"added {result['name']} from the catalog ({result['id']})")
+        for warning in result["warnings"]:
+            tell(args, f"warning: {warning}")
+    return 0
+
+
+def cmd_mcp_catalog(args: argparse.Namespace) -> int:
+    # nothing is started: the catalog, what this machine has for it and what mcp.json already holds
+    from harness.mcp.catalog import catalog_rows
+
+    rows = catalog_rows()
+    if is_json(args):
+        emit_ok({"catalog": rows})
+        return 0
+    for row in rows:
+        state = "added" if row["added"] else "ready" if row["available"] else f"needs {', '.join(row['missing'])}"
+        tell(args, f"{row['id']}: {state} ({row['transport']}), {row['description']}")
+        for secret in row["secrets"]:
+            tell(args, f"  {secret['var']}: {'set' if secret['set'] else 'not set'}, {secret['hint']}")
     return 0
 
 
@@ -605,7 +649,9 @@ def register_mcp_commands(sub, json_parent=None) -> None:
     list_p.add_argument("--root", default=".", help="project folder whose .mcp.json trust state is shown")
     list_p.set_defaults(func=cmd_mcp_edit, mcp_action="list")
     add_p = mcp_sub.add_parser("add", help="add a stdio or http server to mcp.json", parents=parents)
-    add_p.add_argument("name")
+    add_p.add_argument("name", nargs="?", default="")
+    add_p.add_argument("--from-catalog", default="", metavar="ID", help="add a ready-made server, see: harness mcp catalog")
+    add_p.add_argument("--name", dest="name_flag", default="", help="name in mcp.json for --from-catalog, default is the catalog id")
     add_p.add_argument("--command", default="", help="program to start, for example npx (stdio)")
     add_p.add_argument("--url", default="", help="streamable http endpoint, instead of --command")
     add_p.add_argument("--header", action="append", default=[], help="KEY=VALUE for --url, a secret must be written like Bearer ${TOKEN}")
@@ -614,6 +660,8 @@ def register_mcp_commands(sub, json_parent=None) -> None:
     add_p.add_argument("--env", action="append", default=[], help="KEY=VALUE, a value like ${VAR} reads your shell")
     add_p.add_argument("--timeout", type=float, default=30)
     add_p.set_defaults(func=cmd_mcp_edit, mcp_action="add")
+    catalog_p = mcp_sub.add_parser("catalog", help="ready-made servers and what this machine needs for them", parents=parents)
+    catalog_p.set_defaults(func=cmd_mcp_catalog)
     import_p = mcp_sub.add_parser("import", help="copy servers from Claude Code or Codex into mcp.json", parents=parents)
     import_p.add_argument("source", choices=["claude", "codex"])
     import_p.add_argument("--project", default="", help="also take the servers of this project (claude only)")

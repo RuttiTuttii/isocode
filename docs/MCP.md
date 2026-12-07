@@ -2,6 +2,42 @@
 
 > статус: stdio и streamable http работают, проверены на тестовых серверах (`tests/fake_mcp_server.py`, `tests/fake_mcp_http.py`). на настоящем `rea` проверен листинг по stdio (207 инструментов), настоящий удалённый http-сервер не пробовался. legacy sse не поддерживается: запись с `type: sse` пропускается с предупреждением. ресурсы, промпты и sampling тоже не поддерживаются.
 
+## готовые серверы
+
+в коде лежит каталог проверенных серверов (`src/harness/mcp/catalog.py`). имена пакетов и адреса проверены 2026-12-06: `npm view` для npx-пакетов, живой `initialize` для http, у github ответ 401 без токена.
+
+| id | транспорт | что делает | что нужно |
+|---|---|---|---|
+| `playwright` | stdio, `npx -y @playwright/mcp@latest --headless --isolated` | управление браузером | `npx`, установленный Chrome |
+| `chrome-devtools` | stdio, `npx -y chrome-devtools-mcp@latest --headless --isolated` | консоль, сеть, производительность | `npx`, Chrome или Chromium |
+| `deepwiki` | http, `https://mcp.deepwiki.com/mcp` | вопросы по открытым репозиториям | ничего |
+| `context7` | http, `https://mcp.context7.com/mcp` | документация библиотек | ничего |
+| `github` | http, `https://api.githubcopilot.com/mcp/` | репозитории, issues, pull requests | `GITHUB_TOKEN` в оболочке |
+
+```bash
+# что есть, что доступно на этой машине и что уже добавлено
+harness mcp catalog
+# записать запись из каталога в mcp.json, имя по умолчанию равно id
+harness mcp add --from-catalog playwright
+# под своим именем
+harness mcp add --from-catalog github --name gh
+```
+
+* нет `npx` в PATH или не задан секрет: `add` пишет запись и выводит предупреждение, ошибки нет. секрет в файл не попадает, только `${GITHUB_TOKEN}`
+* `added` в `catalog` определяется по пакету (первый аргумент без дефиса) или по url, а не по имени записи
+* playwright стартует с `--headless --isolated`: окна нет, профиль живёт в памяти, параллельные клиенты не мешают друг другу. без флага `--browser` он ищет Chrome (`/opt/google/chrome/chrome` на linux). проверено на машине без Chrome: `browser_navigate` на https://example.com отработал с аргументами `--browser chromium --executable-path /usr/bin/chromium`; без них ответ `Chromium distribution 'chrome' is not found`. `--browser chromium` без `--executable-path` требует загрузки своей сборки (`npx @playwright/mcp install-browser chrome-for-testing`)
+* что проверено вживую 2026-12-06 с чистым `HARNESS_HOME`: `mcp check` перечислил 25 инструментов playwright, 33 chrome-devtools, 3 deepwiki, 2 context7. github без токена даёт `down` с http 401. вызов инструмента проверен только у playwright (https://example.com)
+
+## в приложении
+
+настройки, раздел MCP (`ui/src/components/settings/panels/McpPanel.svelte`):
+
+* блок «Готовые серверы»: карточка на запись каталога, данные из `harness mcp catalog --json`. кнопка «Добавить» выключена с причиной, если нет нужной программы («нужен Node.js: npx не найден»). если нужен секрет, под карточкой написано имя переменной и задана ли она в окружении ядра. добавление идёт через `mcp add --from-catalog ID`, после него список серверов и каталог читаются заново
+* форма «Добавить сервер» переключается между stdio (команда, аргументы, env) и http (адрес, заголовки). отказ ядра на заголовок с литеральным секретом показывается его же текстом
+* «Из Claude Code» и «Из Codex»: окно сначала показывает результат `mcp import ИСТОЧНИК --dry-run --json` (что добавится, что пропущено, какие секреты стали `${VAR}`), настоящий импорт запускается кнопкой подтверждения
+* строки серверов показывают транспорт и источник (`user`, `project`, `plugin:NAME`) из `mcp check --json`. серверы проекта и плагинов в `mcp.json` пользователя не лежат, поэтому у них только «Проверить», без переключателя и удаления
+* в браузерном превью (без ядра) данные дают заглушки `ui/src/mocks/core-stub.ts`; `#/...?nonode` в адресе имитирует машину без Node.js
+
 ## как подключить сервер
 
 файл `$HARNESS_HOME/mcp.json` (по умолчанию `~/.harness/mcp.json`). формат как у Claude Code:
