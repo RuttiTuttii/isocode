@@ -121,6 +121,12 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * смоук AppImage из release-артефакта без gui: вшитый sidecar отвечает, `mcp add --from-catalog playwright` и `deepwiki`, `mcp check`: playwright 25 тулов через npx, deepwiki 3 тула по http
 * не проверено: живой чат на моделях после сборки (ключи AI Studio и OpenRouter лежали в /tmp и пропали после перезагрузки), запуск gui AppImage, установка deb, гостевой режим и регистрация (апстрим шлюза без денег до пополнения)
 
+### 2026-12-07, проверка windows-релиза
+
+* `.github/workflows/verify-windows-release.yml` и `scripts/check_app.mjs`: опубликованный релиз (по умолчанию последний) скачивается с GitHub и гоняется на чистых windows-2022 и windows-2025. решает portable zip (пользователь: «нужно чтобы работала именно portable сборка»), установщик, апгрейд с прошлого релиза и предложение обновления на шлюзе информационные (`continue-on-error`). запуск: `gh workflow run verify-windows-release -f tag=v0.2.0`
+* проверка окна: webview2 открывается с портом отладки (переменная окружения и политика `HKCU\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`), через порт читается первый экран, `plugin:app|version` и вызов ядра через `plugin:shell|execute` (`--help`, `init`). на windows-2025 (webview2 158) порт не открывается ни так, ни так: там проверка смотрит, что окно само запустило `harness.exe` дочерним процессом, а версию берёт из exe
+* v0.2.0: portable на обоих раннерах поднимается, версия 0.2.0, ядро отвечает; апгрейд 0.1.8 -> 0.2.0 установщиком и чистая установка проходят, шлюз предлагает 0.2.0 клиенту 0.1.8. на настоящей windows 10 и без webview2 не проверялось (раннеров windows 10 нет)
+
 ## как работаю с субагентами
 
 * бэкенд делают haiku 5.5 на xhigh, код и тесты пишут разные агенты: тестовый не читает реализацию, кодовый не читает тесты
