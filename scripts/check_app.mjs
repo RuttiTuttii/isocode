@@ -1,0 +1,92 @@
+// starts the desktop app with a debug port on its webview and checks it from the inside:
+// the page rendered, the app reports the expected version, the bundled core runs through the shell plugin.
+//   node scripts/check_app.mjs <path to app exe> <expected version>
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const [exe, expected] = process.argv.slice(2);
+if (!exe || !expected) throw new Error("usage: check_app.mjs <app exe> <expected version>");
+const port = 9333;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const app = spawn(exe, [], {
+  env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
+  stdio: "ignore",
+});
+let exited = null;
+app.on("exit", (code) => { exited = code; });
+
+function fail(msg) {
+  console.error(`FAIL ${msg}`);
+  try { execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {}
+  process.exit(1);
+}
+
+async function page() {
+  for (let i = 0; i < 60; i++) {
+    if (exited !== null) fail(`the app exited with code ${exited} before its window opened`);
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+      const p = list.find((t) => t.type === "page");
+      if (p) return p;
+    } catch {}
+    await sleep(1000);
+  }
+  fail("no webview page on the debug port within 60 s");
+}
+
+const target = await page();
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+let seq = 0;
+const waiting = new Map();
+ws.onmessage = (e) => {
+  const m = JSON.parse(e.data);
+  if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); }
+};
+async function evaluate(expression) {
+  const id = ++seq;
+  const reply = await new Promise((res) => {
+    waiting.set(id, res);
+    ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+  });
+  if (reply.result?.exceptionDetails) throw new Error(JSON.stringify(reply.result.exceptionDetails).slice(0, 400));
+  return reply.result?.result?.value;
+}
+
+// the page has rendered something a user can read
+let text = "";
+for (let i = 0; i < 30 && !text.trim(); i++) {
+  text = (await evaluate("document.body ? document.body.innerText : ''")) ?? "";
+  if (!text.trim()) await sleep(1000);
+}
+if (!text.trim()) fail("the window stayed empty for 30 s");
+console.log(`url: ${target.url}`);
+console.log(`first screen: ${text.replace(/\s+/g, " ").slice(0, 200)}`);
+
+const version = await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|version')");
+console.log(`app version: ${version}`);
+if (version !== expected) fail(`the app reports ${version}, expected ${expected}`);
+
+// the same call path the app uses for every core command (lib/sidecar.ts)
+const run = (args) => evaluate(
+  `window.__TAURI_INTERNALS__.invoke('plugin:shell|execute', { program: 'binaries/harness', args: ${JSON.stringify(args)}, options: { sidecar: true } })`,
+);
+const help = await run(["--help"]);
+if (help?.code !== 0) fail(`core --help through the app: ${JSON.stringify(help).slice(0, 400)}`);
+const root = mkdtempSync(join(tmpdir(), "isocode-check-"));
+const init = await run(["init", "--root", root]);
+if (init?.code !== 0) fail(`core init through the app: ${JSON.stringify(init).slice(0, 400)}`);
+for (const rel of ["config.yaml", ".harness/harness.db"]) {
+  if (!existsSync(join(root, rel))) fail(`core init through the app did not create ${rel}`);
+}
+console.log("core through the app: --help and init ok");
+
+ws.close();
+try { execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {}
+await sleep(2000);
+rmSync(root, { recursive: true, force: true });
+console.log("app check ok");
+process.exit(0);
