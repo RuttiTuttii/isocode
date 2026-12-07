@@ -51,6 +51,13 @@ jobs:
           gh release download $env:TAG -R $env:GITHUB_REPOSITORY -D rel -p '*x64-setup.exe' -p '*portable.zip'
           gh release download $env:PREV -R $env:GITHUB_REPOSITORY -D prev -p '*x64-setup.exe'
           Get-ChildItem rel, prev | Format-Table Name, Length
+      # newer webview2 builds ignore WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, the per-exe policy opens the debug port everywhere
+      - name: debug port for the app's webview
+        shell: pwsh
+        run: |
+          $key = "HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+          New-Item -Path $key -Force | Out-Null
+          foreach ($exe in "IsoCode.exe", "agent-git-harness-ui.exe") { New-ItemProperty -Path $key -Name $exe -Value "--remote-debugging-port=9333" -PropertyType String -Force | Out-Null }
       - name: portable zip starts and runs its core
         shell: pwsh
         run: |
