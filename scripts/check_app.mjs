@@ -18,6 +18,18 @@ const app = spawn(exe, [], {
 let exited = null;
 app.on("exit", (code) => { exited = code; });
 
+// records the first core process the window starts (the first screen calls the core right away, the call can be short)
+const coreLog = join(tmpdir(), `isocode-core-${app.pid}.txt`);
+const watcher = spawn("powershell", ["-NoProfile", "-Command", [
+  `$app = ${app.pid}`,
+  "$deadline = (Get-Date).AddSeconds(120)",
+  "while ((Get-Date) -lt $deadline) {",
+  "  $k = Get-CimInstance Win32_Process -Filter \"Name='harness.exe'\" | Where-Object { $_.ParentProcessId -eq $app } | Select-Object -First 1",
+  `  if ($k) { Set-Content -Path '${coreLog.replace(/'/g, "''")}' -Value ('core child: pid ' + $k.ProcessId + ' ' + $k.CommandLine); exit 0 }`,
+  "  Start-Sleep -Milliseconds 100",
+  "}",
+].join("\n")], { stdio: "ignore" });
+
 function fail(msg) {
   console.error(`FAIL ${msg}`);
   // what the machine says about the webview runtime and the app's processes, before they are killed
@@ -30,11 +42,12 @@ function fail(msg) {
   ].join("; ");
   try { console.error(execFileSync("powershell", ["-NoProfile", "-Command", ps], { encoding: "utf8" })); } catch (e) { console.error(String(e)); }
   try { execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {}
+  watcher.kill();
   process.exit(1);
 }
 
 async function page() {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 30; i++) {
     if (exited !== null) fail(`the app exited with code ${exited} before its window opened`);
     // newer webview2 builds may listen on ::1 only
     for (const host of ["127.0.0.1", "[::1]"]) {
@@ -52,20 +65,15 @@ async function page() {
 // some webview2 builds keep the debug port closed whatever the env and the policy say. then the check falls back to what
 // the window does by itself: its first screen runs the core through the shell plugin, so a harness.exe child of the app
 // proves the page loaded its scripts and reached the core. the version comes from the exe's own version resource.
-function processCheck() {
-  const ps = [
-    `$app = ${app.pid}`,
-    "$deadline = (Get-Date).AddSeconds(60)",
-    "while ((Get-Date) -lt $deadline) {",
-    "  $kids = Get-CimInstance Win32_Process -Filter \"Name='harness.exe'\" | Where-Object { $_.ParentProcessId -eq $app }",
-    "  if ($kids) { $k = $kids | Select-Object -First 1; Write-Output ('core child: pid ' + $k.ProcessId + ' ' + $k.CommandLine); exit 0 }",
-    "  Start-Sleep -Milliseconds 200",
-    "}",
-    "exit 1",
-  ].join("\n");
-  let out;
-  try { out = execFileSync("powershell", ["-NoProfile", "-Command", ps], { encoding: "utf8" }); } catch { fail("no debug port and the window started no core process within 60 s"); }
-  console.log(out.trim());
+async function processCheck() {
+  const { readFileSync } = await import("node:fs");
+  let line = "";
+  for (let i = 0; i < 60 && !line; i++) {
+    if (existsSync(coreLog)) line = readFileSync(coreLog, "utf8").trim();
+    else await sleep(1000);
+  }
+  if (!line) fail("no debug port and the window started no core process");
+  console.log(line);
   const ver = execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Item '${exe.replace(/'/g, "''")}').VersionInfo.ProductVersion`], { encoding: "utf8" }).trim();
   console.log(`exe version: ${ver}`);
   if (!ver.startsWith(expected)) fail(`the exe is ${ver}, expected ${expected}`);
@@ -76,7 +84,7 @@ function processCheck() {
 }
 
 const target = await page();
-if (!target) processCheck();
+if (!target) await processCheck();
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
 let seq = 0;
