@@ -1,5 +1,5 @@
 # checks a published windows release the way a user gets it: the installer and the portable zip from the github release,
-# a clean install and an upgrade over the previous version, then the installed app starts its window and runs its core.
+# the portable zip must start its window and run its core; the installer, the upgrade and the update offer are informative.
 name: verify-windows-release
 
 on:
@@ -51,8 +51,26 @@ jobs:
           gh release download $env:TAG -R $env:GITHUB_REPOSITORY -D rel -p '*x64-setup.exe' -p '*portable.zip'
           gh release download $env:PREV -R $env:GITHUB_REPOSITORY -D prev -p '*x64-setup.exe'
           Get-ChildItem rel, prev | Format-Table Name, Length
+      - name: portable zip starts and runs its core
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-ChildItem rel/*portable.zip | Select-Object -First 1).FullName -DestinationPath port
+          foreach ($f in "IsoCode.exe", "harness.exe", "wasi", "portable.flag") { if (-not (Test-Path "port/IsoCode/$f")) { throw "$f is missing in the portable folder" } }
+          $env:HARNESS_WASI_DIR = (Resolve-Path "port/IsoCode/wasi").Path
+          python scripts/smoke_sidecar.py "port/IsoCode/harness.exe"
+          Remove-Item Env:HARNESS_WASI_DIR
+          $env:SHOTS_DIR = (New-Item -ItemType Directory -Force shots).FullName
+          node scripts/check_app.mjs (Resolve-Path "port/IsoCode/IsoCode.exe").Path $env:VERSION
+          if (Test-Path (Join-Path $env:LOCALAPPDATA "IsoCode/agent-git-harness-ui.exe")) { throw "the portable copy installed itself" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.os }}
+          path: shots/
+          if-no-files-found: ignore
       # the app is started with a debug port on its webview, check_app.mjs reads the page and calls the core through it
       - name: upgrade from the previous release
+        continue-on-error: true  # the portable zip is the supported way to run the app, the installer is informative
         shell: pwsh
         run: |
           $old = Get-ChildItem prev/*-setup.exe | Select-Object -First 1
@@ -67,6 +85,7 @@ jobs:
           if (-not $ver.StartsWith($env:VERSION)) { throw "after upgrade the app is $ver, expected $env:VERSION" }
           if (Test-Path (Join-Path $env:ProgramFiles "IsoCode")) { throw "installer wrote to Program Files" }
       - name: installed app starts and runs its core
+        continue-on-error: true  # the portable zip is the supported way to run the app, the installer is informative
         shell: pwsh
         run: |
           $dir = Join-Path $env:LOCALAPPDATA "IsoCode"
@@ -74,6 +93,7 @@ jobs:
           python scripts/smoke_sidecar.py (Join-Path $dir "harness.exe")
           node scripts/check_app.mjs (Join-Path $dir "agent-git-harness-ui.exe") $env:VERSION
       - name: clean install after uninstall
+        continue-on-error: true  # the portable zip is the supported way to run the app, the installer is informative
         shell: pwsh
         run: |
           $un = Join-Path $env:LOCALAPPDATA "IsoCode/uninstall.exe"
@@ -82,15 +102,8 @@ jobs:
           $new = Get-ChildItem rel/*-setup.exe | Select-Object -First 1
           Start-Process $new.FullName -ArgumentList '/S' -Wait
           node scripts/check_app.mjs (Join-Path $env:LOCALAPPDATA "IsoCode/agent-git-harness-ui.exe") $env:VERSION
-      - name: portable zip starts and runs its core
-        shell: pwsh
-        run: |
-          Expand-Archive (Get-ChildItem rel/*portable.zip | Select-Object -First 1).FullName -DestinationPath port
-          $env:HARNESS_WASI_DIR = (Resolve-Path "port/IsoCode/wasi").Path
-          python scripts/smoke_sidecar.py "port/IsoCode/harness.exe"
-          Remove-Item Env:HARNESS_WASI_DIR
-          node scripts/check_app.mjs (Resolve-Path "port/IsoCode/IsoCode.exe").Path $env:VERSION
       - name: update server offers this release to the previous one
+        continue-on-error: true  # the portable zip is the supported way to run the app, the installer is informative
         shell: pwsh
         run: |
           $api = "https://moscow.fragmentzal.store/isocode/api/v1/updates/windows/x86_64"

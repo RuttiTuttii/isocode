@@ -84,6 +84,25 @@ for (const rel of ["config.yaml", ".harness/harness.db"]) {
 }
 console.log("core through the app: --help and init ok");
 
+// screenshots of the screens a user meets first, with the text each one shows (SHOTS_DIR set)
+if (process.env.SHOTS_DIR) {
+  const { writeFileSync } = await import("node:fs");
+  const call = (method, params = {}) => new Promise((res) => {
+    const id = ++seq; waiting.set(id, res); ws.send(JSON.stringify({ id, method, params }));
+  });
+  await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+  const routes = [["first", null], ["setup", "#/setup"], ["login", "#/login"], ["register", "#/login?page=register"], ["settings", "#/settings"]];
+  for (const [name, hash] of routes) {
+    if (hash) await evaluate(`location.hash = ${JSON.stringify(hash)}`);
+    await sleep(4000);
+    const shot = await call("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(process.env.SHOTS_DIR, `${name}.png`), Buffer.from(shot.result.data, "base64"));
+    const seen = (await evaluate("document.body.innerText")) ?? "";
+    writeFileSync(join(process.env.SHOTS_DIR, `${name}.txt`), seen);
+    console.log(`shot ${name}: ${seen.replace(/\s+/g, " ").slice(0, 160)}`);
+  }
+}
+
 ws.close();
 try { execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {}
 await sleep(2000);
