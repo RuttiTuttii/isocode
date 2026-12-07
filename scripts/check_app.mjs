@@ -80,6 +80,7 @@ async function processCheck() {
   if (exited !== null) fail(`the app exited with code ${exited}`);
   try { execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {}
   console.log("app check ok (no debug port: window alive, core started by the window)");
+  watcher.kill();
   process.exit(0);
 }
 
@@ -155,4 +156,5 @@ try { execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {
 await sleep(2000);
 rmSync(root, { recursive: true, force: true });
 console.log("app check ok");
+watcher.kill();
 process.exit(0);
