@@ -26,7 +26,7 @@ python server/isocode_cloud.py serve                       # 127.0.0.1:8787
 python server/isocode_cloud.py usage
 ```
 
-прочие переменные: `ISOCODE_DB`, `ISOCODE_PORT`, `ISOCODE_MAX_TOKENS`, `ISOCODE_CONCURRENCY` (одновременных запросов к апстриму, по умолчанию 4), `ISOCODE_OPEN_SIGNUP=1` (самовыдача токена через `POST /v1/guest`, по умолчанию выключена, не более 3 токенов с адреса в сутки), `ISOCODE_TRUST_PROXY=1` (только за nginx).
+прочие переменные: `ISOCODE_DB`, `ISOCODE_PORT`, `ISOCODE_MAX_TOKENS`, `ISOCODE_CONCURRENCY` (одновременных запросов к апстриму, по умолчанию 4), `ISOCODE_OPEN_SIGNUP=1` (самовыдача токена через `POST /v1/guest`, по умолчанию выключена, не более 30 токенов с адреса в сутки, `ISOCODE_SIGNUPS_PER_IP_DAY`), `ISOCODE_TRUST_PROXY=1` (только за nginx).
 
 в приложении:
 
