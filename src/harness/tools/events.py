@@ -16,6 +16,7 @@ from typing import Any, TextIO
 
 from harness.providers.base import ProviderError
 from harness.tools import attachments as att
+from harness.tools.codemode import code_mode_blocker
 from harness.tools.files import complete_files
 from harness.tools.inputs import InputError, expand_input
 from harness.tools.loop import ChatLoopError, ChatStopped
@@ -28,6 +29,7 @@ BUILTINS = (
     ("compact", "summarize the older messages"),
     ("compact-model", "choose the model that writes the summary"),
     ("skills", "list the skills"),
+    ("code-mode", "let the model work through python scripts, on or off"),
 )
 
 
@@ -159,7 +161,7 @@ def run_events(
             elif name == "files":
                 query = str(cmd.get("query", ""))
                 writer.emit("files", query=query, items=complete_files(Path(holder["s"].registry.ctx.root), query))
-            elif name in ("send", "compact", "set_mode", "quit"):
+            elif name in ("send", "compact", "set_mode", "set_code_mode", "quit"):
                 commands.put(cmd)
             else:
                 writer.emit("notice", level="error", message=f"unknown command: {name}")
@@ -196,7 +198,10 @@ def run_events(
 
     writer.emit("chat_started", chat=session.session_id, mode=session.mode, tools="native" if loop.native else "text",
                 provider=session.provider, model=loop.model, window=loop.window, history=session.chats is not None,
-                mcp=len(session.manager.specs), skills=sum(1 for s in session.skills.skills if s.status == "on"))
+                mcp=len(session.manager.specs), skills=sum(1 for s in session.skills.skills if s.status == "on"),
+                code_mode=loop.code_mode)
+    for note in session.notices:
+        writer.emit("notice", level="warn", message=note)
     writer.emit("slash", items=slash_items(session))
     context()
     threading.Thread(target=reader, daemon=True).start()
@@ -209,6 +214,16 @@ def run_events(
                 break
             if name == "send":
                 text = str(cmd.get("text", "")).strip()
+                if m := re.fullmatch(r"/code-mode(?:\s+(on|off))?", text):
+                    # a built-in of the palette: no model turn, but the ui waits for a closed one
+                    on = (not loop.code_mode) if m.group(1) is None else m.group(1) == "on"
+                    reason = loop.set_code_mode(on)
+                    writer.emit("turn_started", text=text)
+                    writer.emit("code_mode_changed", on=loop.code_mode, reason=reason)
+                    writer.emit("notice", level="warn" if reason else "info",
+                                message=reason or f"code mode {'on' if loop.code_mode else 'off'}")
+                    writer.emit("turn_finished", status="ok", error="", seconds=0.0, tokens_in=0, tokens_out=0, model=loop.model)
+                    continue
                 try:
                     # limits are checked before anything is saved or sent, a refused message never reaches the model
                     prepared = att.prepare(Path(session.registry.ctx.root), session.session_id, cmd.get("attachments"))
@@ -247,6 +262,17 @@ def run_events(
                     pass
                 session.runner, session.registry.ctx.runner, session.mode = runner, runner, mode
                 writer.emit("mode_changed", mode=mode)
+                if loop.code_mode and (why := code_mode_blocker(runner)):
+                    # scripts need a channel the new sandbox cannot give: back to plain tool calls, said out loud
+                    loop.set_code_mode(False)
+                    writer.emit("code_mode_changed", on=False, reason=why)
+            elif name == "set_code_mode":
+                want = cmd.get("on")
+                if not isinstance(want, bool):
+                    writer.emit("notice", level="error", message="set_code_mode needs on: true or false")
+                    continue
+                reason = loop.set_code_mode(want)
+                writer.emit("code_mode_changed", on=loop.code_mode, reason=reason)
     finally:
         session.close()
     return 0

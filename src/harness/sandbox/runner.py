@@ -7,6 +7,8 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -178,6 +180,66 @@ class LocalSandbox:
         )
         return SpawnedProcess(proc)
 
+    def spawn_stdio(self, bootstrap: str) -> StdioProcess:
+        # no isolation here, so the script is as trusted as `run`: a bare interpreter (-I ignores PYTHONPATH and the
+        # user site), an empty environment and an empty temp folder as cwd. the tools reach the project only over the bridge
+        tmp = tempfile.mkdtemp(prefix="isocode-script-")
+        try:
+            proc = subprocess.Popen(
+                [_host_python(), "-I", "-c", bootstrap], cwd=tmp, env=_script_env(),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=os.name != "nt",
+            )
+        except Exception:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        return StdioProcess(proc, cleanup=lambda: shutil.rmtree(tmp, ignore_errors=True))
+
+class StdioProcess(SpawnedProcess):
+    # a child with all three pipes open, used by code mode: the script talks json lines over stdin and stdout
+    def __init__(self, proc: subprocess.Popen[bytes], on_stop=None, cleanup=None):
+        super().__init__(proc, on_stop)
+        self.stdin = proc.stdin
+        self.stderr = proc.stderr
+        self._cleanup = cleanup
+
+    def close(self) -> None:
+        # kill what is left, close the pipes, drop the temp folder; safe to call twice
+        # always: a script that ended on its own can have left children behind, and they hold the pipes open
+        self.kill()
+        for pipe in (self.stdin, self.stdout, self.stderr):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except (OSError, ValueError):
+                pass
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        if self._cleanup is not None:
+            self._cleanup()
+            self._cleanup = None
+
+
+def _script_env() -> dict[str, str]:
+    # nothing from the core's environment: no keys, no tokens, no PATH to pick binaries from
+    env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    if os.name == "nt":
+        # python on windows does not start without these
+        env.update({k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "WINDIR")})
+    return env
+
+
+def _host_python() -> str:
+    # a packaged sidecar is not a python interpreter, so there the system one is looked up
+    if not getattr(sys, "frozen", False) and sys.executable:
+        return sys.executable
+    found = shutil.which("python3") or shutil.which("python")
+    if not found:
+        raise RuntimeError("no python interpreter found on this machine, code mode needs one to run scripts")
+    return found
+
 
 def _image_present(runtime: str, ref: str) -> bool:
     from harness.sandbox.image import image_present
@@ -314,6 +376,33 @@ class DockerSandbox:
             subprocess.run([self.runtime, "exec", self.container, "sh", "-c", tree_kill], capture_output=True, timeout=15)
 
         return SpawnedProcess(proc, on_stop=stop_inside)
+
+    def spawn_stdio(self, bootstrap: str) -> StdioProcess:
+        # the script runs inside the session container: same mounts, limits and network as `run`, so the bridge is its
+        # only extra door. empty environment (env -i), temp cwd, a marker in the environment so a timeout can find the whole tree
+        job = uuid.uuid4().hex[:8]
+        marker = f"HS_SCRIPT={job}"
+        script = f'exec env -i PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 {marker} "$@"'
+        proc = subprocess.Popen(
+            [self.runtime, "exec", "-i", "-w", "/tmp", self.container, "sh", "-c", script, "sh",
+             "python3", "-I", "-c", bootstrap],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=os.name != "nt",
+        )
+        # every process of the script (children, grandchildren, orphans) carries the marker in its environment, which
+        # nothing but an explicit env -i inside the script can drop: they are found there and killed. pure sh over /proc
+        tree_kill = (
+            "for p in /proc/[0-9]*; do "
+            f'if tr "\\0" "\\n" < $p/environ 2>/dev/null | grep -qx {marker}; then kill -KILL "${{p#/proc/}}" 2>/dev/null; fi; done'
+        )
+
+        def stop_inside() -> None:
+            try:
+                subprocess.run([self.runtime, "exec", self.container, "sh", "-c", tree_kill], capture_output=True, timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        return StdioProcess(proc, on_stop=stop_inside)
 
 
 def build_runner(

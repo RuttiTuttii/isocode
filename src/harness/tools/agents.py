@@ -17,7 +17,8 @@ KINDS = ("explore", "general")
 # explore reads only: files, git history and the web when it is switched on
 EXPLORE_TOOLS = ("read_file", "grep", "glob", "list_dir", "git_status", "git_diff", "git_log", "web_fetch")
 # a child never talks to the person, keeps no memory or todo list and cannot start children: depth is one
-CHILD_DENIED = ("ask_user", "show_user", "remember", "recall", "todo_write", "agent_run")
+# (run_script belongs to the parent's code mode: a child works with plain tool calls)
+CHILD_DENIED = ("ask_user", "show_user", "remember", "recall", "todo_write", "agent_run", "run_script")
 # events of a child that reach the ui, tagged with its agent_id
 FORWARDED = ("tool_call_started", "tool_call_finished", "text_delta")
 # a report longer than this goes to the output store, the parent gets a preview and a ref
