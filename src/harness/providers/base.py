@@ -28,12 +28,26 @@ class ToolSpec(BaseModel):
     parameters: dict
 
 
+class ImagePart(BaseModel):
+    # one picture riding with a user message, base64 so the history stays plain json
+    mime: str
+    data: str
+    # the file name the person gave it, only for notes and error texts
+    name: str = ""
+
+    @property
+    def data_url(self) -> str:
+        return f"data:{self.mime};base64,{self.data}"
+
+
 class ChatMessage(BaseModel):
     # one message in a chat; assistant messages may carry tool calls, role "tool" answers one by id
     role: Role
     content: str
     tool_calls: list[ToolCallRequest] = Field(default_factory=list)
     tool_call_id: str = ""
+    # pictures the person attached, only user messages carry them
+    images: list[ImagePart] = Field(default_factory=list)
     # the person typed this one: compaction cuts only at such messages or at assistant messages, never inside a tool exchange
     typed: bool = False
 

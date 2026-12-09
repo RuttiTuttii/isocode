@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from harness.mcp.types import ToolResult
-from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError
+from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ImagePart, ProviderError
 from harness.skills import SkillManager
 from harness.stream import clip_lines, redact
 from harness.tools import compact as cmp
@@ -54,6 +54,11 @@ NATIVE_PROMPT = (
 
 class ChatLoopError(RuntimeError):
     # the loop gave up, the message says why and how far it got
+    pass
+
+
+class ImagesRejected(ChatLoopError):
+    # the provider refused a request that carried pictures: the person is told, nothing is dropped silently
     pass
 
 
@@ -183,6 +188,21 @@ class ChatLoop:
     def _is_overflow(exc: ProviderError) -> bool:
         return exc.status in (400, 413) and bool(re.search(r"context|too many tokens|maximum.*length|token limit|too long", str(exc), re.I))
 
+    @staticmethod
+    def _is_image_refusal(exc: ProviderError) -> bool:
+        # decided by what the provider says about the request, never by the model name
+        return exc.status in (400, 415, 422) and bool(re.search(r"image|vision|multimodal|modalit|media", str(exc), re.IGNORECASE))
+
+    def _drop_images(self) -> int:
+        # after a refusal the pictures stay out of the history, otherwise every next turn would fail the same way
+        dropped = 0
+        for i, m in enumerate(self.history):
+            if m.images:
+                dropped += len(m.images)
+                note = f"[{len(m.images)} image(s) were not sent: the model does not accept images]"
+                self.history[i] = m.model_copy(update={"images": [], "content": f"{m.content}\n\n{note}".strip()})
+        return dropped
+
     def _chat(self) -> ChatResponse:
         request = ChatRequest(
             messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
@@ -191,6 +211,12 @@ class ChatLoop:
         try:
             return self.gateway.chat(self.provider, request)
         except ProviderError as exc:
+            if any(m.images for m in self.history) and self._is_image_refusal(exc):
+                count = self._drop_images()
+                raise ImagesRejected(
+                    f"the model or provider does not accept images ({count} attached), the message was not answered. "
+                    f"send it again without pictures or pick a model that sees them. provider said: {str(exc)[:300]}"
+                ) from exc
             if not (self.auto_compact and self._is_overflow(exc)):
                 raise
             overflow = exc
@@ -277,13 +303,17 @@ class ChatLoop:
         if shown.strip():
             self._notify("text_delta", {"text": shown.strip(), "final": final})
 
-    def send(self, text: str, expanded: str | None = None) -> str:
+    def send(self, text: str, expanded: str | None = None, images: list[ImagePart] | None = None) -> str:
         # one user turn: loops until the model answers without a tool call. `text` is what the person typed,
         # `expanded` is what the model gets (a skill, a command or attached files): quotes are checked against
         # the typed text only, otherwise the content of an attached file could pass as the person's words
         self.typed.append(text)
-        self.history.append(ChatMessage(role="user", content=expanded if expanded is not None else text, typed=True))
-        self._log("user", text)
+        images = images or []
+        self.history.append(ChatMessage(
+            role="user", content=expanded if expanded is not None else text, typed=True, images=list(images),
+        ))
+        names = ", ".join(i.name or i.mime for i in images)
+        self._log("user", f"{text}\n[images: {names}]" if images else text)
         entries = self._memory_entries()
         if entries:
             self._notify("memory_used", {"entries": entries})

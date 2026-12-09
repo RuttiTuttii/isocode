@@ -42,10 +42,13 @@ def _rel(ctx: ToolContext, target: Path) -> str:
     return target.relative_to(ctx.root.resolve()).as_posix()
 
 
-def _guarded(ctx: ToolContext, arg: str) -> tuple[Path, str]:
-    # secrets and control state are closed for reads too, a key read once lands in the provider's logs
+def _guarded(ctx: ToolContext, arg: str, read: bool = False) -> tuple[Path, str]:
+    # secrets and control state are closed for reads too, a key read once lands in the provider's logs;
+    # the one exception is what the person attached (.harness/uploads), which tools may read but not change
     target = _inside(ctx, arg)
     rel = _rel(ctx, target)
+    if read and rel.startswith(".harness/uploads/") and not _is_protected_path(rel):
+        return target, rel
     if rel != "." and (_is_protected_path(rel) or rel.startswith(".harness/")):
         raise ValueError(f"protected path: {rel}")
     return target, rel
@@ -64,7 +67,7 @@ def _lines(data: bytes) -> list[str]:
 
 
 def _read_file(ctx: ToolContext, args: dict[str, Any]) -> str:
-    target, rel = _guarded(ctx, args["path"])
+    target, rel = _guarded(ctx, args["path"], read=True)
     if not target.is_file():
         raise ValueError(f"not a file: {rel}")
     data = target.read_bytes()
@@ -211,7 +214,7 @@ def _glob(ctx: ToolContext, args: dict[str, Any]) -> str:
 
 
 def _list_dir(ctx: ToolContext, args: dict[str, Any]) -> str:
-    target, rel = _guarded(ctx, args.get("path", "."))
+    target, rel = _guarded(ctx, args.get("path", "."), read=True)
     if not target.is_dir():
         raise ValueError(f"not a directory: {rel}")
     entries = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name))

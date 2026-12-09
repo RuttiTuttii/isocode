@@ -110,7 +110,9 @@ def wire_input(messages: list[ChatMessage]) -> tuple[str, list[dict]]:
             else:
                 instructions.append(m.content)
         elif m.role == "user":
-            items.append({"type": "message", "role": "user", "content": [{"type": "input_text", "text": m.content}]})
+            content = [{"type": "input_text", "text": m.content}]
+            content += [{"type": "input_image", "image_url": img.data_url} for img in m.images]
+            items.append({"type": "message", "role": "user", "content": content})
         elif m.role == "assistant":
             if m.content:
                 items.append({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": m.content}]})

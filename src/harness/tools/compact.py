@@ -66,7 +66,9 @@ def serialize(messages: list[ChatMessage]) -> str:
             calls = "; ".join(f"{c.name}({c.args})" for c in m.tool_calls)
             parts.append(f"[assistant] {m.content}\n[tool calls] {calls}".strip())
         else:
-            parts.append(f"[{m.role}] {m.content}")
+            # the summarizer never gets the pictures themselves, only a note that they were there
+            seen = "".join(f" [image: {i.name or i.mime}]" for i in m.images)
+            parts.append(f"[{m.role}] {m.content}{seen}")
     text = "\n\n".join(parts)
     if len(text) > MAX_TRANSCRIPT_CHARS:
         # keep the start (the goal) and the end (the state), drop the middle

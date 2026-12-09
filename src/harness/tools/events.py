@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from harness.providers.base import ProviderError
+from harness.tools import attachments as att
 from harness.tools.files import complete_files
 from harness.tools.inputs import InputError, expand_input
 from harness.tools.loop import ChatLoopError, ChatStopped
@@ -164,17 +165,22 @@ def run_events(
                 writer.emit("notice", level="error", message=f"unknown command: {name}")
         commands.put({"cmd": "quit"})
 
-    def turn(text: str) -> None:
+    def turn(text: str, prepared: att.Prepared | None = None) -> None:
         cancel.clear()
         started = time.monotonic()
         tin, tout = loop.prompt_tokens, loop.completion_tokens
         status, error = "ok", ""
-        writer.emit("turn_started", text=text)
+        prepared = prepared or att.Prepared()
+        extra = {"attachments": prepared.saved} if prepared.saved else {}
+        writer.emit("turn_started", text=text, **extra)
         try:
             expanded, notes = expand_input(text, session.registry.ctx, session.skills, session.commands)
             for note in notes:
                 _note_event(writer, note)
-            loop.send(text, expanded if expanded != text else None)
+            # attached files go to the model after the typed text, the typed text itself stays what was typed
+            if prepared.extra_text:
+                expanded = f"{expanded}\n\n{prepared.extra_text}".strip()
+            loop.send(text, expanded if expanded != text else None, images=prepared.images)
         except InputError as exc:
             status, error = "error", str(exc)
             writer.emit("notice", level="error", message=error)
@@ -203,8 +209,17 @@ def run_events(
                 break
             if name == "send":
                 text = str(cmd.get("text", "")).strip()
-                if text:
-                    turn(text)
+                try:
+                    # limits are checked before anything is saved or sent, a refused message never reaches the model
+                    prepared = att.prepare(Path(session.registry.ctx.root), session.session_id, cmd.get("attachments"))
+                except (InputError, OSError) as exc:
+                    # a closed turn, so the ui stops waiting; the loop never saw the message
+                    writer.emit("turn_started", text=text)
+                    writer.emit("turn_finished", status="error", error=f"message not sent: {exc}", seconds=0.0,
+                                tokens_in=0, tokens_out=0, model=loop.model)
+                    continue
+                if text or prepared.saved:
+                    turn(text, prepared)
                 else:
                     writer.emit("notice", level="error", message="empty message")
             elif name == "compact":
