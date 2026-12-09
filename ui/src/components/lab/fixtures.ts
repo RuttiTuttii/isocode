@@ -443,7 +443,7 @@ export const MCP_CATALOG: McpCatalogRow[] = [
   { id: "github", title: "GitHub", description: "Репозитории, issues и pull requests через официальный сервер GitHub.", transport: "http", requires: [], available: true, missing: [], secrets: [{ var: "GITHUB_TOKEN", hint: "персональный токен: github.com/settings/tokens", set: false }], homepage: "", note: "", added: false, added_as: "" }
 ];
 
-export const CTX_SETTINGS: ContextSettings = { window: 128_000, autoCompact: true, compactModel: "", saveChats: true };
+export const CTX_SETTINGS: ContextSettings = { window: 128_000, autoCompact: true, compactModel: "", saveChats: true, maxAgents: 3 };
 
 // ---------------------------------------------------------------- chats
 

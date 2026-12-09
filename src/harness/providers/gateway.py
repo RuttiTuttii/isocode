@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +51,7 @@ class Gateway:
     slots_dir: Path | None = None
     _adapters: dict[str, ProviderAdapter] = field(default_factory=dict, init=False, repr=False)
     _health: dict[str, ProviderHealth] = field(default_factory=dict, init=False, repr=False)
+    _health_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
         # build adapters only for active providers, inactive stay ignored
@@ -152,18 +154,20 @@ class Gateway:
             try:
                 resp = self.adapter(provider_name).chat(request, timeout_s=timeout_s)
             except ProviderError as exc:
-                # count failures for the breaker, then re-raise untouched
-                health.consecutive_failures += 1
-                health.last_error = str(exc)
-                if health.consecutive_failures >= 3:
-                    if health.alive:
-                        health.opened_at = time.monotonic()
-                    health.alive = False
+                # count failures for the breaker, then re-raise untouched; the lock keeps parallel agents' counts whole
+                with self._health_lock:
+                    health.consecutive_failures += 1
+                    health.last_error = str(exc)
+                    if health.consecutive_failures >= 3:
+                        if health.alive:
+                            health.opened_at = time.monotonic()
+                        health.alive = False
                 raise
             # success resets the breaker, we are healthy again
-            health.consecutive_failures = 0
-            health.alive = True
-            health.opened_at = 0.0
+            with self._health_lock:
+                health.consecutive_failures = 0
+                health.alive = True
+                health.opened_at = 0.0
             return resp
 
         slots = FileSlots(self.slots_dir) if self.slots_dir is not None else None

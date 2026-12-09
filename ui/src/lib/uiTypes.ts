@@ -311,6 +311,7 @@ export interface ContextSettings {
   autoCompact: boolean;
   compactModel: string; // provider/model, empty = same as the chat
   saveChats: boolean;
+  maxAgents: number; // sub-agents running at once, 1..16
 }
 
 // ---------------------------------------------------------------- tasks list
