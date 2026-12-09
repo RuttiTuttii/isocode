@@ -133,7 +133,7 @@
 второй источник событий рядом с конвейером задач. приложение держит **один долгоживущий процесс на открытый проект**: события идут из его stdout, команды в stdin. вся реализация в `src/harness/tools/events.py`, на стороне ui это `ui/src/lib/chatCore.ts` (процесс), `chatReducer.ts` (события в блоки), `mocks/chat-stub.ts` (тот же протокол для браузерного превью).
 
 ```
-запуск: harness chat --events --root R --mode=strict|direct [--provider=P --model=M] [--context-window=N --auto-compact=off --history=off]
+запуск: harness chat --events --root R --mode=strict|direct [--provider=P --model=M] [--context-window=N --auto-compact=off --history=off --max-agents=N]
 
 ядро ──stdout──► {"v":1,"seq":N,"ts":"...","type":"...",...}\n   по одному объекту в строке, как у `harness stream`
 ядро ◄──stdin─── {"cmd":"send","text":"..."}\n
@@ -149,9 +149,9 @@
 | `slash` | `items`: `{kind: skill\|command\|builtin, name, description, tokens?, disabled?}` | палитра по `/` |
 | `files` | `query`, `items`: `{path, kind: file\|dir, bytes}` | подсказки по `@` |
 | `turn_started` | `text` | открывает ход агента |
-| `text_delta` | `text`, `final` | блок текста (целиком, потока по символам пока нет) |
-| `tool_call_started` | `call_id`, `server` (`builtin`), `tool`, `args` (до 200 символов) | строка вызова, для `mcp_call` блок mcp с настоящими именами из аргументов |
-| `tool_call_finished` | `call_id`, `ok`, `fallback`, `error`, `result` (до 8 строк), `duration_ms` | статус строки |
+| `text_delta` | `text`, `final`, у субагента ещё `agent_id` | блок текста (целиком, потока по символам пока нет); с `agent_id` текст идёт внутрь блока агента |
+| `tool_call_started` | `call_id`, `server` (`builtin`), `tool`, `args` (до 200 символов), у вызова субагента ещё `agent_id` | строка вызова, для `mcp_call` блок mcp с настоящими именами из аргументов; с `agent_id` строка уходит внутрь блока агента |
+| `tool_call_finished` | `call_id`, `ok`, `fallback`, `error`, `result` (до 8 строк), `duration_ms`, у субагента ещё `agent_id` | статус строки |
 | `snippet` | `kind`, `title`, `source`, `sha`, `numbers`, `lines`, `truncated` | сворачиваемый сниппет, строки содержат ANSI |
 | `todo` | `items`: `{content, status}` | один список на ход, обновляется на месте |
 | `ask_requested` | `id`, `questions` | форма вопросов, **ядро ждёт** команду `answer` |
@@ -162,7 +162,9 @@
 | `command_used` | `name` | сработала команда `/имя` |
 | `checkpoint_saved`, `checkpoint_restored` | `checkpoint`, `files` (+ `removed`, `safety`) | чип точки отката |
 | `job_started`, `job_output`, `job_finished` | `job`, `ref`, `cmd` / `text` / `code`, `killed`, `seconds` | живой терминал фоновой задачи |
-| `usage` | `input`, `output`, `model`, `kind` (`chat` или `compaction`), `window`, `used` | счётчик токенов и кольцо, сжатие кольцо не двигает |
+| `agent_started` | `agent_id`, `description`, `kind` (`explore` или `general`), `model` | вложенный блок субагента, приходит, когда агент реально стартовал (ожидающие в очереди не видны) |
+| `agent_finished` | `agent_id`, `ok`, `summary` (до 200 символов), `tool_calls`, `tokens` (вход плюс выход), `tokens_in`, `tokens_out`, `seconds`, `error` | закрывает блок: статус, счётчики |
+| `usage` | `input`, `output`, `model`, `kind` (`chat`, `compaction` или `agent`), `window`, `used`, у `agent` ещё `agent_id` | счётчик токенов и кольцо, сжатие и агенты кольцо не двигают |
 | `context` | `report` (поля как в `docs/CONTEXT.md`) | поповер кольца, приходит после каждого хода и по команде |
 | `compact_choice_requested` | `provider`, `current`, `models` | плашка выбора модели, **ядро ждёт** команду `compact_choice` |
 | `compaction`, `compaction_failed` | `auto`, `before`, `after`, `model` / `error` | строка в потоке |
@@ -172,6 +174,10 @@
 | `turn_finished` | `status` (`ok`, `error`, `stopped`), `error`, `seconds`, `tokens_in`, `tokens_out`, `model` | подпись под ответом, метка агента |
 
 неизвестные типы ui игнорирует: так новые версии ядра не ломают старые сборки.
+
+### субагенты
+
+тул `agent_run` запускает дочерний цикл, описание в [AGENTS.md](AGENTS.md). порядок событий одного агента: собственный `tool_call_started` родителя для `agent_run` (без `agent_id`, ui его не рисует, строку заменяет блок агента), `agent_started`, события дочернего с тем же `agent_id` (`tool_call_started`, `tool_call_finished`, `text_delta`, `usage` с `kind: agent`), `agent_finished`, `tool_call_finished` родителя для `agent_run`. агенты одного ответа идут параллельно, их события перемешаны, `agent_id` (`a1`, `a2` ... в пределах чата) разводит их. `agent_finished` приходит всегда, и после ошибки, и после `stop` (тогда `ok: false`, `error: "stopped by the person"`). события дочернего вне этого списка (`snippet`, `compaction`, `memory_*`) наружу не идут. фоновые задачи дочернего (`job_*`) приходят без `agent_id`.
 
 ### команды ui -> ядро
 
@@ -184,7 +190,7 @@
 | `context` | | прислать отчёт |
 | `slash` | | прислать палитру |
 | `files` | `query` | прислать подсказки файлов |
-| `stop` | | закончить ход на ближайшем безопасном шаге (между вызовами модели и тулов, идущий вызов не прерывается), освобождает ожидание ответа |
+| `stop` | | закончить ход на ближайшем безопасном шаге (между вызовами модели и тулов, идущий вызов не прерывается), освобождает ожидание ответа. то же событие останавливает всех дочерних агентов |
 | `set_mode` | `mode` | сменить `strict` и `direct` на лету, фоновые задачи старой песочницы завершаются |
 | `quit` | | завершить процесс. конец stdin делает то же |
 
