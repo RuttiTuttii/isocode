@@ -139,6 +139,15 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * ветка `feat/chat-subagents`: тул `agent_run` (`explore` и `general`), параллельный запуск нескольких вызовов из одного ответа с лимитом `agents.max_parallel` / `--max-agents` (1..16, по умолчанию 3), токены дочерних в `usage_log` видом `agent`, события `agent_started` и `agent_finished` и `agent_id` у событий дочернего, блок агента в ui, настройка «Агенты одновременно». описание: [docs/AGENTS.md](docs/AGENTS.md)
 * проверено только на скриптовом шлюзе, живых прогонов на моделях не было. лимит агентов сверху ограничен пулом шлюза (`concurrency.default_limit`, `max_concurrency` провайдера)
 
+### 2026-12-09, код-режим чата
+
+* ветка от `feat/demo-ready`: `run_script` (python-скрипт зовёт тулы как функции), включается только переключателем (`chat.code_mode`, `--code-mode on|off`, `/code-mode`, настройки -> Контекст), по умолчанию выключен и ничего не меняет в тулах и промпте. описание и модель угроз: [docs/CODE_MODE.md](docs/CODE_MODE.md)
+* скрипт идёт в отдельном `python -I` с пустым окружением, мост json-строк по stdin и stdout, каждый вызов тула возвращается в ядро через тот же `Registry`. в strict это `docker exec -i` в контейнере сессии, в direct локальный подпроцесс. wasi и vm канал держать не умеют: режим там отказывает с причиной, однопроходной схемы нет
+* код: `tools/codemode.py`, `StdioProcess` и `spawn_stdio` в `sandbox/runner.py`, `ChatLoop.set_code_mode`, `observed_call`, события `script_started`, `script_finished`, `code_mode_changed`, `script_id` у вызовов; ui: `ScriptBlock`, метка «код» в композере, демо по слову «скрипт»
+* проверено: тесты моста, ошибок, таймаута, потолка вызовов, стопа, пустого окружения, выключенного режима, docker (файл вне проекта недоступен, нет сети, после таймаута в контейнере не остаётся дочерних процессов); ui check и test:events
+* не проверено: живые модели (native и text), `--mode strict` с настоящим образом isocode, подтверждение direct в собранном приложении, поведение `stop` во время долгого `run` внутри скрипта
+* в слэш-палитру событий добавлен builtin `code-mode`, тест списка builtin обновлён
+
 ## как работаю с субагентами
 
 * бэкенд делают haiku 5.5 на xhigh, код и тесты пишут разные агенты: тестовый не читает реализацию, кодовый не читает тесты
