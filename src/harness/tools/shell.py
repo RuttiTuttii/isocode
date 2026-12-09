@@ -56,7 +56,10 @@ def _read_output(ctx: ToolContext, args: dict[str, Any]) -> str:
 
 
 def register_shell(registry: Registry) -> None:
-    registry.add(Tool("run", "run a shell command in the worktree, returns a short stub with exit code and an out#N ref",
+    # a sandbox with limits (the built-in one) says what it can run, so the model plans commands that work
+    caps = getattr(registry.ctx.runner, "capabilities", "")
+    doc = "run a shell command in the worktree, returns a short stub with exit code and an out#N ref"
+    registry.add(Tool("run", f"{doc}. {caps}" if caps else doc,
                       {"cmd": Param(str, "shell command"), "timeout": Param(int, "seconds, default 120", False)}, _run))
     registry.add(Tool("read_output", "read stored command output: lines=a-b, tail=N or grep=regex",
                       {"ref": Param(str, "out#N"), "lines": Param(str, "range a-b", False),

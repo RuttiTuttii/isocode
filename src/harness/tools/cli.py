@@ -15,7 +15,7 @@ from harness.mcp.servers import McpManager, add_server, list_raw, load_all_specs
 from harness.providers.base import ProviderError
 from harness.providers.gateway import build_gateway
 from harness.skills import SkillManager
-from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
+from harness.sandbox.runner import LocalSandbox, build_runner, limits_from, resolve_backend
 from harness.tools.chats import ChatStore, normalize, register_chats
 from harness.tools.context import DEFAULT_WINDOW
 from harness.tools.fs import register_fs
@@ -174,7 +174,9 @@ def _make_runner(args: argparse.Namespace, config: HarnessConfig, root: Path):
     if args.mode == "direct":
         return LocalSandbox(root)
     backend = args.backend or config.sandbox.backend
-    return build_runner(resolve_backend(backend), root, image=config.sandbox.image, network=config.sandbox.network)
+    return build_runner(
+        resolve_backend(backend), root, image=config.sandbox.image, network=config.sandbox.network, limits=limits_from(config),
+    )
 
 
 def resolve_native(choice: str, config: HarnessConfig, provider: str) -> bool:
