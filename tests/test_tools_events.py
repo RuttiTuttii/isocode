@@ -138,7 +138,7 @@ def test_startup_events_a_plain_turn_and_a_clean_exit(tmp_path: Path, monkeypatc
     assert started["v"] == 1 and started["mode"] == "direct" and started["tools"] == "native" and started["window"] == 20000
     assert started["chat"].startswith("chat:") and started["history"] is True and started["provider"] == "fake"
     slash = out.wait("slash")
-    assert {i["name"] for i in slash["items"] if i["kind"] == "builtin"} == {"context", "compact", "compact-model", "skills"}
+    assert {i["name"] for i in slash["items"] if i["kind"] == "builtin"} == {"context", "compact", "compact-model", "skills", "code-mode"}
     ctx = out.wait("context")
     assert ctx["report"]["window"] == 20000 and ctx["report"]["estimate"] is True
     mark = out.pos()

@@ -133,7 +133,7 @@
 второй источник событий рядом с конвейером задач. приложение держит **один долгоживущий процесс на открытый проект**: события идут из его stdout, команды в stdin. вся реализация в `src/harness/tools/events.py`, на стороне ui это `ui/src/lib/chatCore.ts` (процесс), `chatReducer.ts` (события в блоки), `mocks/chat-stub.ts` (тот же протокол для браузерного превью).
 
 ```
-запуск: harness chat --events --root R --mode=strict|direct [--provider=P --model=M] [--context-window=N --auto-compact=off --history=off --max-agents=N]
+запуск: harness chat --events --root R --mode=strict|direct [--provider=P --model=M] [--context-window=N --auto-compact=off --history=off --max-agents=N --code-mode=on|off]
 
 ядро ──stdout──► {"v":1,"seq":N,"ts":"...","type":"...",...}\n   по одному объекту в строке, как у `harness stream`
 ядро ◄──stdin─── {"cmd":"send","text":"..."}\n
@@ -145,7 +145,7 @@
 
 | type | поля | что делает ui |
 |---|---|---|
-| `chat_started` | `chat`, `mode`, `tools` (`native` или `text`), `provider`, `model`, `window`, `history`, `mcp`, `skills` | заголовок, режим, окно для кольца контекста |
+| `chat_started` | `chat`, `mode`, `tools` (`native` или `text`), `provider`, `model`, `window`, `history`, `mcp`, `skills`, `code_mode` (bool, старые ядра поля не шлют) | заголовок, режим, окно для кольца контекста |
 | `slash` | `items`: `{kind: skill\|command\|builtin, name, description, tokens?, disabled?}` | палитра по `/` |
 | `files` | `query`, `items`: `{path, kind: file\|dir, bytes}` | подсказки по `@` |
 | `turn_started` | `text`, `attachments?`: `{name, path, size, kind: image\|text\|binary, mime}` | открывает ход агента. `attachments` есть, если к сообщению приложены файлы (без содержимого), см. [ATTACHMENTS.md](ATTACHMENTS.md) |
@@ -165,6 +165,9 @@
 | `job_started`, `job_output`, `job_finished` | `job`, `ref`, `cmd` / `text` / `code`, `killed`, `seconds` | живой терминал фоновой задачи |
 | `agent_started` | `agent_id`, `description`, `kind` (`explore` или `general`), `model` | вложенный блок субагента, приходит, когда агент реально стартовал (ожидающие в очереди не видны) |
 | `agent_finished` | `agent_id`, `ok`, `summary` (до 200 символов), `tool_calls`, `tokens` (вход плюс выход), `tokens_in`, `tokens_out`, `seconds`, `error` | закрывает блок: статус, счётчики |
+| `script_started` | `script_id` (`s1`, `s2` ... в пределах чата), `code` (до 20 000 символов, секреты вычищены), `tools` (сколько функций доступно), `timeout_s`, `max_calls` | блок скрипта: сворачиваемый код с подсветкой, внутри строки вызовов |
+| `script_finished` | `script_id`, `ok`, `tool_calls`, `seconds`, `error` (до 300 символов), `summary` (до 200 символов) | закрывает блок: статус, счётчики. напечатанное приходит строками в `tool_call_finished` родительского `run_script` |
+| `code_mode_changed` | `on`, `reason` (пусто или почему включить не вышло) | метка «код» в композере, настройка возвращается в положение ядра |
 | `usage` | `input`, `output`, `model`, `kind` (`chat`, `compaction` или `agent`), `window`, `used`, у `agent` ещё `agent_id` | счётчик токенов и кольцо, сжатие и агенты кольцо не двигают |
 | `context` | `report` (поля как в `docs/CONTEXT.md`) | поповер кольца, приходит после каждого хода и по команде |
 | `compact_choice_requested` | `provider`, `current`, `models` | плашка выбора модели, **ядро ждёт** команду `compact_choice` |
@@ -188,6 +191,10 @@
 
 тул `agent_run` запускает дочерний цикл, описание в [AGENTS.md](AGENTS.md). порядок событий одного агента: собственный `tool_call_started` родителя для `agent_run` (без `agent_id`, ui его не рисует, строку заменяет блок агента), `agent_started`, события дочернего с тем же `agent_id` (`tool_call_started`, `tool_call_finished`, `text_delta`, `usage` с `kind: agent`), `agent_finished`, `tool_call_finished` родителя для `agent_run`. агенты одного ответа идут параллельно, их события перемешаны, `agent_id` (`a1`, `a2` ... в пределах чата) разводит их. `agent_finished` приходит всегда, и после ошибки, и после `stop` (тогда `ok: false`, `error: "stopped by the person"`). события дочернего вне этого списка (`snippet`, `compaction`, `memory_*`) наружу не идут. фоновые задачи дочернего (`job_*`) приходят без `agent_id`.
 
+### код-режим
+
+тул `run_script` пишет python-скрипт, который зовёт остальные тулы как функции, описание и модель угроз в [CODE_MODE.md](CODE_MODE.md). порядок событий одного скрипта: `tool_call_started` родителя для `run_script` (без `script_id`, ui его не рисует), `script_started`, вызовы тулов скрипта с тем же `script_id` (`tool_call_started`, `tool_call_finished`, часть вызовов идёт параллельно, события перемешаны), `script_finished`, `tool_call_finished` родителя (его `result` это первые 8 строк того, что напечатал скрипт, приложение кладёт их в итог блока). если скрипт не стартовал (песочница без канала, пустой код), `script_started` нет и ошибка приходит только в `tool_call_finished` родителя с `ok: false`, приложение показывает её строкой-уведомлением. `script_finished` приходит всегда, и после таймаута, и после `stop`. вызов тула, которому скрипт обязан отказать (потолок вызовов), событий не порождает.
+
 ### команды ui -> ядро
 
 | cmd | поля | что делает |
@@ -200,8 +207,11 @@
 | `slash` | | прислать палитру |
 | `files` | `query` | прислать подсказки файлов |
 | `stop` | | закончить ход на ближайшем безопасном шаге (между вызовами модели и тулов, идущий вызов не прерывается), освобождает ожидание ответа. то же событие останавливает всех дочерних агентов |
-| `set_mode` | `mode` | сменить `strict` и `direct` на лету, фоновые задачи старой песочницы завершаются |
+| `set_mode` | `mode` | сменить `strict` и `direct` на лету, фоновые задачи старой песочницы завершаются. если включён код-режим, а новая песочница не умеет держать канал к процессу, ядро выключает режим и шлёт `code_mode_changed` с причиной |
+| `set_code_mode` | `on` (bool) | включить или выключить код-режим на лету, ответ `code_mode_changed`. не bool это `notice` с ошибкой |
 | `quit` | | завершить процесс. конец stdin делает то же |
+
+текст `/code-mode [on|off]` в `send` ядро обрабатывает само, без запроса к модели: `turn_started`, `code_mode_changed`, `notice`, `turn_finished`.
 
 команды, которые только читают (`context`, `slash`, `files`, `stop`, `answer`, `compact_choice`), ядро обрабатывает сразу, даже во время хода. остальные идут по очереди.
 

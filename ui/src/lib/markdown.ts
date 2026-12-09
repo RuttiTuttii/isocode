@@ -55,7 +55,7 @@ function anchor(target: LinkTarget, inner: string, title?: string | null): strin
   return inner;
 }
 
-function highlight(code: string, lang: string): string {
+export function highlight(code: string, lang: string): string {
   if (lang && hljs.getLanguage(lang)) {
     try {
       return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;

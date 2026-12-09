@@ -113,6 +113,9 @@
         <span class="unit">от 1 до 16</span>
       </div>
     </Row>
+    <Row title="Код-режим" hint="Модель пишет короткий Python-скрипт, который вызывает инструменты как функции, вместо одного вызова за ход. Скрипт идёт в песочнице чата" id="ctx-code">
+      <Toggle label="Код-режим" checked={value.codeMode} onchange={(v) => set({ codeMode: v })} />
+    </Row>
     <Row title="Модель для резюме" hint="Кто пишет краткое резюме старых сообщений" id="ctx-model">
       <div class="sel">
         <Field id="ctx-model" kind="select" mono={value.compactModel !== ""} value={value.compactModel} {options} onchange={(v) => set({ compactModel: v })} />

@@ -325,6 +325,7 @@ export interface ContextSettings {
   compactModel: string; // provider/model, empty = same as the chat
   saveChats: boolean;
   maxAgents: number; // sub-agents running at once, 1..16
+  codeMode: boolean; // the model works through python scripts (run_script)
 }
 
 // ---------------------------------------------------------------- tasks list

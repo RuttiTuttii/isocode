@@ -158,12 +158,22 @@ class AgentsConfig(BaseModel):
     max_parallel: int = Field(default=3, ge=1, le=16)
 
 
+class ChatConfig(BaseModel):
+    # code mode: the model writes one python script per step instead of one tool call (harness chat --code-mode overrides)
+    code_mode: bool = False
+    # wall-clock limit of one script, the process is killed after it
+    code_mode_timeout_s: float = Field(default=120.0, gt=0, le=3600)
+    # tool calls one script may make, the next ones fail inside the script
+    code_mode_max_calls: int = Field(default=200, ge=1, le=10_000)
+
+
 class HarnessConfig(BaseModel):
     # this is the whole validated config, pass me around, not dicts
     project: ProjectConfig = ProjectConfig()
     providers: list[ProviderConfig] = Field(default_factory=list)
     concurrency: ConcurrencyConfig = ConcurrencyConfig()
     agents: AgentsConfig = AgentsConfig()
+    chat: ChatConfig = ChatConfig()
     database: DatabaseConfig = DatabaseConfig()
     sandbox: SandboxConfig = SandboxConfig()
     mcp: McpConfig = McpConfig()

@@ -53,6 +53,7 @@ export async function startChatCore(options: ChatCoreOptions): Promise<ChatCore>
     files: (query) => write({ cmd: "files", query }),
     stop: () => write({ cmd: "stop" }),
     setMode: (mode) => write({ cmd: "set_mode", mode }),
+    setCodeMode: (on) => write({ cmd: "set_code_mode", on }),
     async close() {
       closed = true;
       write({ cmd: "quit" });

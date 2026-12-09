@@ -18,6 +18,11 @@ from harness.tools.store import OutputStore
 _JSON_TYPES = {str: "string", int: "integer", bool: "boolean", list: "array", dict: "object"}
 
 
+class ToolFailure(Exception):
+    # a tool failure whose text is already the whole message: the registry does not prefix it with the class name
+    pass
+
+
 @dataclass
 class ToolContext:
     # what every tool may touch: the worktree jail, the output store and the files already read
@@ -68,6 +73,8 @@ class Registry:
         self._tools: dict[str, Tool] = {}
         # set by register_agents: the sub-agent runner the loop binds itself to
         self.agents: Any = None
+        # set by register_codemode: the script runner behind run_script, which is added to the tools only in code mode
+        self.scripts: Any = None
 
     def derive(self, ctx: ToolContext, allow: Iterable[str] | None = None, deny: Iterable[str] = ()) -> Registry:
         # a registry over the same tool objects with another context, for sub-agents: allow is a whitelist
@@ -87,18 +94,34 @@ class Registry:
     def names(self) -> list[str]:
         return sorted(self._tools)
 
-    def prompt(self) -> str:
-        # short on purpose: name, one line, params, this text rides in every request
+    def has(self, name: str) -> bool:
+        return name in self._tools
+
+    def get(self, name: str) -> Tool:
+        return self._tools[name]
+
+    def remove(self, name: str) -> None:
+        self._tools.pop(name, None)
+
+    def prompt(self, only: Iterable[str] | None = None) -> str:
+        # short on purpose: name, one line, params, this text rides in every request. `only` limits it to some tools
         lines = ["tools (answer with a ```tool block holding {\"tool\": name, \"args\": {...}}):"]
+        keep = None if only is None else set(only)
         for tool in self._tools.values():
+            if keep is not None and tool.name not in keep:
+                continue
             params = ", ".join(f"{k}{'' if p.required else '?'}" for k, p in tool.params.items())
-            lines.append(f"- {tool.name}({params}): {tool.doc}")
+            # a doc of several lines (run_script lists the functions) keeps its lines under the tool's own
+            lines.append(f"- {tool.name}({params}): " + tool.doc.replace("\n", "\n  "))
         return "\n".join(lines)
 
-    def specs(self) -> list[ToolSpec]:
+    def specs(self, only: Iterable[str] | None = None) -> list[ToolSpec]:
         # json schemas for native tool calling, built from the same Param table the checker uses
         out = []
+        keep = None if only is None else set(only)
         for tool in self._tools.values():
+            if keep is not None and tool.name not in keep:
+                continue
             props: dict[str, dict[str, Any]] = {}
             for key, param in tool.params.items():
                 kind = param.type[0] if isinstance(param.type, tuple) else param.type
@@ -120,6 +143,8 @@ class Registry:
             return ToolResult(tool=call.name, ok=False, error=error)
         try:
             return ToolResult(tool=call.name, ok=True, result=tool.fn(self.ctx, call.args))
+        except ToolFailure as exc:
+            return ToolResult(tool=call.name, ok=False, error=str(exc))
         except Exception as exc:
             # a failing tool is information for the model, not a reason to kill the chat
             return ToolResult(tool=call.name, ok=False, error=f"{type(exc).__name__}: {exc}")

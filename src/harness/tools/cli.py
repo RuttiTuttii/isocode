@@ -20,6 +20,8 @@ from harness.tools.chats import ChatStore, normalize, register_chats
 from harness.tools.context import DEFAULT_WINDOW
 from harness.tools.agents import register_agents
 from harness.tools.diagnostics import register_diagnostics
+
+from harness.tools.codemode import register_codemode
 from harness.tools.fs import register_fs
 from harness.tools.git import register_git
 from harness.tools.inputs import InputError, expand_input, load_commands
@@ -217,6 +219,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
     max_agents = args.max_agents if args.max_agents is not None else config.agents.max_parallel
     if not 1 <= max_agents <= 16:
         return fail(args, "--max-agents must be 1..16", 2)
+    # --code-mode beats the config value; off unless somebody asked for it
+    code_mode = config.chat.code_mode if args.code_mode is None else args.code_mode == "on"
 
     def make_runner(mode: str):
         return _make_runner(argparse.Namespace(**{**vars(args), "mode": mode}), config, root)
@@ -239,6 +243,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
             register_web(registry)
         register_interact(registry)
         register_agents(registry)
+        # run_script itself is added only when code mode is switched on, so a chat without it keeps its tools and prompt
+        register_codemode(registry, config.chat.code_mode_timeout_s, config.chat.code_mode_max_calls)
 
         register_share(registry)
         # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
@@ -271,7 +277,12 @@ def cmd_chat(args: argparse.Namespace) -> int:
             mcp=manager, compact_target=load_compact_target(), save_compact_target=save_compact_target,
             chats=chats, session=session_id, choose_compact_target=choose, max_agents=max_agents,
         )
-        return ChatSession(loop, registry, runner, jobs, manager, skills, commands, chats, session_id, provider, args.mode)
+        session = ChatSession(loop, registry, runner, jobs, manager, skills, commands, chats, session_id, provider, args.mode)
+        if code_mode:
+            reason = loop.set_code_mode(True)
+            if reason:
+                session.notices.append(reason)
+        return session
 
     no_isolation = "; or pass --mode direct to run commands without isolation"
     if args.events:
@@ -286,6 +297,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
     except RuntimeError as exc:
         return fail(args, f"{exc}{no_isolation}", 2)
     loop, registry, skills, commands = session.loop, session.registry, session.skills, session.commands
+    for note in session.notices:
+        tell(args, f"[{note}]")
     if interactive:
         loop.choose_compact_target = make_compact_chooser(loop.gateway, provider, loop.model)
     if args.mode == "direct":
@@ -312,6 +325,14 @@ def cmd_chat(args: argparse.Namespace) -> int:
                     break
                 if text == "/exit":
                     break
+                if text == "/code-mode" or text.startswith("/code-mode "):
+                    want = text[len("/code-mode"):].strip() or ("off" if loop.code_mode else "on")
+                    if want not in ("on", "off"):
+                        tell(args, "usage: /code-mode on|off")
+                        continue
+                    reason = loop.set_code_mode(want == "on")
+                    tell(args, f"[{reason}]" if reason else f"code mode {want}")
+                    continue
                 if text == "/skills":
                     _print_skills(args, skills)
                     continue
@@ -367,6 +388,8 @@ def register_chat_command(sub, json_parent=None) -> None:
     chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)
     chat_p.add_argument("--max-agents", default=None, type=int, metavar="N",
                         help="sub-agents running at once, 1..16, default from agents.max_parallel in the config (3)")
+    chat_p.add_argument("--code-mode", choices=("on", "off"), default=None, dest="code_mode",
+                        help="code mode: the model writes python scripts that call the tools, default from chat.code_mode in the config (off)")
     chat_p.add_argument("--events", action="store_true",
                         help="ndjson events on stdout and json commands on stdin, for the desktop ui (docs/UI_EVENTS.md)")
     chat_p.set_defaults(func=cmd_chat)

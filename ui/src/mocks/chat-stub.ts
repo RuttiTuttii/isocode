@@ -4,6 +4,7 @@
 //   "сжать"           a compaction: the plaque asks for the summary model first
 //   "задач"           a longer run: todo list, a background job, a checkpoint, a memory note, colored command output
 //   "агент"           two or three sub-agents in parallel (agent_run), one of them fails
+//   "скрипт"          a code mode script (run_script): code, the calls it makes, what it printed; also works with code mode off
 //   files attached    the stub says what it saw; "вложен" without files explains how to attach
 //   anything else     a short answer with a file excerpt, and the memory chip
 
@@ -57,6 +58,7 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
   let stopped = false;
   let closed = false;
   let mode: RunMode = options.mode;
+  let codeMode = options.flags?.codeMode ?? false;
   let used = 4200;
   let spent = 0;
   const waiters = new Map<string, (value: unknown) => void>();
@@ -88,9 +90,9 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
 
   let call = 0;
   // agentId set: the call belongs to a sub-agent, as the core tags it
-  async function tool(name: string, args: string, result: string[], ms = 350, ok = true, agentId?: string) {
+  async function tool(name: string, args: string, result: string[], ms = 350, ok = true, agentId?: string, scriptId?: string) {
     const id = `call${++call}`;
-    const tag = agentId ? { agent_id: agentId } : {};
+    const tag = agentId ? { agent_id: agentId } : scriptId ? { script_id: scriptId } : {};
     emit("tool_call_started", { call_id: id, server: "builtin", tool: name, args, ...tag });
     await sleep(ms);
     emit("tool_call_finished", { call_id: id, server: "builtin", tool: name, ok, fallback: false, error: ok ? "" : "ошибка", result, duration_ms: ms, ...tag });
@@ -112,6 +114,26 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
       agent_id: id, ok: !fail, summary: fail ? "" : `Готово: ${description.toLowerCase()}`, tool_calls: steps.length, tokens: 2040, tokens_in: 1800, tokens_out: 240, seconds, error: fail,
     });
     emit("tool_call_finished", { call_id: parentCall, server: "builtin", tool: "agent_run", ok: !fail, fallback: false, error: fail, result: [], duration_ms: Math.round(seconds * 1000) });
+  }
+
+  // run_script as the core emits it: the parent's call first, then the script, its calls tagged with script_id, the verdict
+  async function script(id: string, code: string, steps: [string, string, string[]][], printed: string[], fail = "") {
+    const parentCall = `call${++call}`;
+    emit("tool_call_started", { call_id: parentCall, server: "builtin", tool: "run_script", args: JSON.stringify({ code }).slice(0, 200) });
+    emit("script_started", { script_id: id, code, tools: 31, timeout_s: 120, max_calls: 200 });
+    const started = Date.now();
+    for (const [name, args, result] of steps) {
+      if (stopped) break;
+      await tool(name, args, result, 300, true, undefined, id);
+    }
+    await sleep(300);
+    const seconds = Math.round((Date.now() - started) / 100) / 10;
+    emit("script_finished", {
+      script_id: id, ok: !fail, tool_calls: steps.length, seconds, error: fail, summary: fail || printed.join(" ").slice(0, 200),
+    });
+    emit("tool_call_finished", {
+      call_id: parentCall, server: "builtin", tool: "run_script", ok: !fail, fallback: false, error: fail, result: fail ? [] : printed, duration_ms: Math.round(seconds * 1000),
+    });
   }
 
   async function turn(text: string, files: Attached[] = []) {
@@ -146,6 +168,29 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
         used = Math.round(used * 0.32);
         emit("compaction", { auto: false, before, after: used, model: `isocode/${choice.model ?? "isocode-auto"}` });
         emit("text_delta", { text: "Готово, контекст сжат.", final: true });
+      } else if (lower.includes("скрипт") || lower.includes("script")) {
+        emit("text_delta", { text: "Посчитаю TODO по всем python-файлам одним скриптом, без пяти отдельных вызовов.", final: false });
+        const code = [
+          "# найти TODO в python-файлах ядра и сгруппировать по файлам",
+          "files = glob(pattern='src/harness/tools/*.py').split()",
+          "hits = {}",
+          "for path in files:",
+          "    text = plain(read_file(path=path))",
+          "    found = [l for l in text.splitlines() if 'TODO' in l]",
+          "    if found:",
+          "        hits[path] = len(found)",
+          "print(f'файлов: {len(files)}, с TODO: {len(hits)}')",
+          "for path, n in sorted(hits.items(), key=lambda kv: -kv[1]):",
+          "    print(f'{n:3d}  {path}')",
+          "return sum(hits.values())",
+        ].join("\n");
+        await script("s1", code, [
+          ["glob", '{"pattern": "src/harness/tools/*.py"}', ["src/harness/tools/cli.py", "src/harness/tools/loop.py", "src/harness/tools/store.py"]],
+          ["read_file", '{"path": "src/harness/tools/cli.py"}', ["cli.py (846 lines)"]],
+          ["read_file", '{"path": "src/harness/tools/loop.py"}', ["loop.py (361 lines)"]],
+          ["read_file", '{"path": "src/harness/tools/store.py"}', ["store.py (182 lines)"]],
+        ], ["файлов: 3, с TODO: 2", "  3  src/harness/tools/cli.py", "  1  src/harness/tools/loop.py", "[return] 4", "[script s1: 4 tool calls, 1.4 s]"]);
+        emit("text_delta", { text: "Четыре TODO в двух файлах: три в `cli.py`, один в `loop.py`.", final: true });
       } else if (lower.includes("агент") || lower.includes("agent")) {
         emit("text_delta", { text: "Запускаю три независимые разведки параллельно.", final: false });
         await Promise.all([
@@ -227,11 +272,12 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
     { kind: "builtin", name: "compact", description: "summarize the older messages" },
     { kind: "builtin", name: "compact-model", description: "choose the model that writes the summary" },
     { kind: "builtin", name: "skills", description: "list the skills" },
+    { kind: "builtin", name: "code-mode", description: "let the model work through python scripts, on or off" },
   ] });
 
   const boot = (async () => {
     await sleep(250);
-    emit("chat_started", { chat: "chat:3a91c0de", mode, tools: "native", provider: options.provider || "isocode", model: options.model || "isocode-auto", window: WINDOW, history: true, mcp: 1, skills: 2 });
+    emit("chat_started", { chat: "chat:3a91c0de", mode, tools: "native", provider: options.provider || "isocode", model: options.model || "isocode-auto", window: WINDOW, history: true, mcp: 1, skills: 2, code_mode: codeMode });
     slash();
     emit("context", { report: report() });
   })();
@@ -255,6 +301,10 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
     setMode: (next) => {
       mode = next;
       emit("mode_changed", { mode });
+    },
+    setCodeMode: (on) => {
+      codeMode = on;
+      emit("code_mode_changed", { on, reason: "" });
     },
     async close() {
       closed = true;

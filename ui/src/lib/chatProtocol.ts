@@ -17,6 +17,8 @@ export interface ChatCore {
   files(query: string): void;
   stop(): void;
   setMode(mode: RunMode): void;
+  // code mode on the fly, the core answers with code_mode_changed (and says why when it cannot)
+  setCodeMode(on: boolean): void;
   // ends the process, resolves when it is gone
   close(): Promise<void>;
   // resolves when the process ended, for any reason
@@ -46,9 +48,11 @@ export interface ChatFlags {
   history: boolean;
   // sub-agents running at once, 1..16
   maxAgents: number;
+  // the model works through python scripts (run_script), off by default
+  codeMode: boolean;
 }
 export const DEFAULT_MAX_AGENTS = 3;
-export const DEFAULT_FLAGS: ChatFlags = { window: 0, autoCompact: true, history: true, maxAgents: DEFAULT_MAX_AGENTS };
+export const DEFAULT_FLAGS: ChatFlags = { window: 0, autoCompact: true, history: true, maxAgents: DEFAULT_MAX_AGENTS, codeMode: false };
 
 export function flagArgs(flags: ChatFlags): string[] {
   return [
@@ -57,6 +61,8 @@ export function flagArgs(flags: ChatFlags): string[] {
     ...(flags.history ? [] : [eq("--history", "off")]),
     // always sent: the setting here wins over agents.max_parallel of the project config
     eq("--max-agents", String(Math.min(16, Math.max(1, Math.round(flags.maxAgents))))),
+    // always sent too: the setting wins over chat.code_mode of the project config
+    eq("--code-mode", flags.codeMode ? "on" : "off"),
   ];
 }
 
