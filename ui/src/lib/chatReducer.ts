@@ -4,7 +4,7 @@
 
 import type { ChatHost, StreamEvent } from "./events";
 import type {
-  AgentBlock, Block, FileBlock, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, SnippetBlock, TextBlock, ToolCallBlock,
+  AgentBlock, Block, FileBlock, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, ScriptBlock, SnippetBlock, TextBlock, ToolCallBlock,
 } from "./chat";
 import type { ContextReportData, FilePreview, MentionItem, RunMode, SlashItem } from "./uiTypes";
 
@@ -18,6 +18,8 @@ export interface ChatStarted {
   history: boolean;
   mcp: number;
   skills: number;
+  // code mode is on in the core (older cores do not say: false)
+  codeMode: boolean;
 }
 
 export interface CompactChoiceRequest {
@@ -33,6 +35,8 @@ export interface ChatReducerHost extends ChatHost {
   context?(report: ContextReportData): void;
   compactChoice?(request: CompactChoiceRequest): void;
   mode?(mode: RunMode): void;
+  // the core switched code mode, on false with a reason it refused to switch it on
+  codeMode?(on: boolean, reason: string): void;
 }
 
 export interface ChatReducer {
@@ -49,6 +53,8 @@ const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : [
 const asRecord = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
 
 export const JOB_LINES = 200;
+// marks the pending run_script call in the calls map, it has no row of its own
+const SCRIPT_CALL = Symbol("run_script");
 const READING = new Set(["read_file", "grep", "glob", "list_dir", "git_status", "git_diff", "git_log", "read_output", "chat_search", "chat_open", "recall", "skill_load"]);
 
 // a push that returns the reactive proxy, so later mutations of the block render (same trick as events.ts)
@@ -87,23 +93,30 @@ export function filePreview(raw: unknown): FilePreview | null {
 export function createChatReducer(host: ChatReducerHost): ChatReducer {
   let seq = 0;
   const nextId = (prefix: string) => `${prefix}c${++seq}`;
-  const calls = new Map<string, ToolCallBlock | McpBlock>();
+  const calls = new Map<string, ToolCallBlock | McpBlock | typeof SCRIPT_CALL>();
   const jobs = new Map<string, JobBlock>();
   // the unfinished last line of each job: output chunks may end in the middle of a line
   const partial = new Map<string, string>();
   let todo: Extract<Block, { kind: "todo" }> | null = null;
   // sub-agents of the open turn by agent_id: their own text and tool calls nest inside the block
   const agents = new Map<string, AgentBlock>();
+  // scripts of the open turn by script_id: their tool calls nest inside the block
+  const scripts = new Map<string, ScriptBlock>();
+  // the script block that the parent's run_script call belongs to, and whether its block has appeared yet
+  let lastScript: ScriptBlock | null = null;
+  let scriptPending = false;
 
   function open(): Block[] {
     if (!host.live()) host.agent();
     return host.list();
   }
 
-  // where an event goes: into its sub-agent's block when it carries an agent_id, else into the turn
+  // where an event goes: into its sub-agent's or script's block when it carries an agent_id or script_id, else into the turn
   function target(event: StreamEvent): Block[] {
     const agent = agents.get(asString(event["agent_id"]));
-    return agent ? agent.blocks : open();
+    if (agent) return agent.blocks;
+    const script = scripts.get(asString(event["script_id"]));
+    return script ? script.blocks : open();
   }
 
   const note = (level: NoticeBlock["level"], text: string) => void put<NoticeBlock>(open(), { id: nextId("n"), kind: "notice", level, text });
@@ -139,8 +152,11 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         host.started?.({
           chat: asString(event["chat"]), mode: event["mode"] === "direct" ? "direct" : "strict", tools: event["tools"] === "text" ? "text" : "native",
           provider: asString(event["provider"]), model: asString(event["model"]), window: asNumber(event["window"]), history: event["history"] === true,
-          mcp: asNumber(event["mcp"]), skills: asNumber(event["skills"]),
+          mcp: asNumber(event["mcp"]), skills: asNumber(event["skills"]), codeMode: event["code_mode"] === true,
         });
+        return;
+      case "code_mode_changed":
+        host.codeMode?.(event["on"] === true, asString(event["reason"]));
         return;
       case "slash":
         host.slash?.(asArray(event["items"]).map((raw): SlashItem => {
@@ -169,6 +185,9 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         if (!host.live()) host.agent();
         todo = null;
         agents.clear();
+        scripts.clear();
+        lastScript = null;
+        scriptPending = false;
         host.mark("thinking");
         return;
       case "text_delta": {
@@ -194,6 +213,14 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
           host.mark("running");
           return;
         }
+        // the same for run_script: its block (script_started) shows the code, the calls and the result
+        if (tool === "run_script") {
+          scriptPending = true;
+          lastScript = null;
+          calls.set(asString(event["call_id"]), SCRIPT_CALL);
+          host.mark("running");
+          return;
+        }
         const mcp = tool === "mcp_call" ? mcpTarget(args) : null;
         const list = target(event);
         const block = mcp
@@ -209,6 +236,15 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         if (!block) return;
         calls.delete(id);
         const result = asArray(event["result"]).map((l) => asString(l));
+        if (block === SCRIPT_CALL) {
+          // the call that started a script: its output is the result line of the script block; no block means
+          // the script never started (a refusal), then the error is a note
+          if (lastScript) lastScript.result = result;
+          else if (scriptPending && event["ok"] === false) note("error", asString(event["error"], "скрипт не запустился"));
+          scriptPending = false;
+          host.mark("thinking");
+          return;
+        }
         const seconds = asNumber(event["duration_ms"]) / 1000;
         const failed = event["ok"] === false;
         block.seconds = seconds;
@@ -242,6 +278,29 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         block.seconds = asNumber(event["seconds"]);
         block.toolCalls = asNumber(event["tool_calls"]);
         block.tokens = asNumber(event["tokens"]);
+        block.summary = asString(event["summary"]);
+        block.error = asString(event["error"]);
+        host.mark("thinking");
+        return;
+      }
+      case "script_started": {
+        const scriptId = asString(event["script_id"]);
+        scriptPending = false;
+        lastScript = put<ScriptBlock>(open(), {
+          id: nextId("sc"), kind: "script", scriptId, code: asString(event["code"]), status: "running", startedAt: host.now(),
+          seconds: 0, toolCalls: 0, result: [], summary: "", error: "", blocks: [],
+        });
+        scripts.set(scriptId, lastScript);
+        host.mark("running");
+        return;
+      }
+      case "script_finished": {
+        const block = scripts.get(asString(event["script_id"]));
+        if (!block) return;
+        scripts.delete(asString(event["script_id"]));
+        block.status = event["ok"] === false ? "error" : "done";
+        block.seconds = asNumber(event["seconds"]);
+        block.toolCalls = asNumber(event["tool_calls"]);
         block.summary = asString(event["summary"]);
         block.error = asString(event["error"]);
         host.mark("thinking");
@@ -356,8 +415,14 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         if (status === "stopped") note("info", "Остановлено");
         host.finish({ seconds: asNumber(event["seconds"]), tokensIn: asNumber(event["tokens_in"]), tokensOut: asNumber(event["tokens_out"]), model: asString(event["model"]) });
         host.mark(status === "error" ? "error" : "idle");
+        // a script cut off by a stop or a crash must not keep spinning
+        for (const block of scripts.values()) {
+          block.status = "error";
+          block.error = block.error || "прервано";
+        }
         calls.clear();
         agents.clear();
+        scripts.clear();
         return;
       }
       default:

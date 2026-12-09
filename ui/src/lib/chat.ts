@@ -145,6 +145,22 @@ export interface AgentBlock {
   error: string;
   blocks: Block[];
 }
+// a python script of code mode (run_script): its own tool calls nest inside, the result is what it printed (docs/CODE_MODE.md)
+export interface ScriptBlock {
+  id: string;
+  kind: "script";
+  scriptId: string;
+  code: string;
+  status: "running" | "done" | "error";
+  startedAt: number;
+  seconds: number;
+  toolCalls: number;
+  // what the script printed and returned, the first lines the core sends with the finished call
+  result: string[];
+  summary: string;
+  error: string;
+  blocks: Block[];
+}
 export type ToolCallBlock = ToolCallData & { kind: "toolcall" };
 // snippet and memory data carry their own `kind` (what the snippet is, used or saved), so these two wrap it instead of merging
 export interface SnippetBlock {
@@ -177,6 +193,7 @@ export interface NoticeBlock {
 
 export type Block =
   | AgentBlock
+  | ScriptBlock
   | ToolCallBlock
   | SnippetBlock
   | FileBlock
