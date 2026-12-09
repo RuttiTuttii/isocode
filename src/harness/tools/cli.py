@@ -18,6 +18,7 @@ from harness.skills import SkillManager
 from harness.sandbox.runner import LocalSandbox, build_runner, resolve_backend
 from harness.tools.chats import ChatStore, normalize, register_chats
 from harness.tools.context import DEFAULT_WINDOW
+from harness.tools.agents import register_agents
 from harness.tools.fs import register_fs
 from harness.tools.git import register_git
 from harness.tools.inputs import InputError, expand_input, load_commands
@@ -206,6 +207,10 @@ def cmd_chat(args: argparse.Namespace) -> int:
         return fail(args, "no active providers, add one with `harness provider set`", 1)
     provider = args.provider or active[0].name
     interactive = sys.stdin.isatty() and not is_json(args)
+    # --max-agents beats the config value
+    max_agents = args.max_agents if args.max_agents is not None else config.agents.max_parallel
+    if not 1 <= max_agents <= 16:
+        return fail(args, "--max-agents must be 1..16", 2)
 
     def make_runner(mode: str):
         return _make_runner(argparse.Namespace(**{**vars(args), "mode": mode}), config, root)
@@ -224,6 +229,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
         if web_enabled(args.web, args.mode, config):
             register_web(registry)
         register_interact(registry)
+        register_agents(registry)
         # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
         specs, mcp_warnings = load_all_specs(project_root=root)
         for warning in mcp_warnings:
@@ -252,7 +258,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             observer=observer, native=resolve_native(args.tools, config, provider), skills=skills,
             window=resolve_window(args.context_window, config, provider), auto_compact=args.auto_compact == "on",
             mcp=manager, compact_target=load_compact_target(), save_compact_target=save_compact_target,
-            chats=chats, session=session_id, choose_compact_target=choose,
+            chats=chats, session=session_id, choose_compact_target=choose, max_agents=max_agents,
         )
         return ChatSession(loop, registry, runner, jobs, manager, skills, commands, chats, session_id, provider, args.mode)
 
@@ -348,6 +354,8 @@ def register_chat_command(sub, json_parent=None) -> None:
     chat_p.add_argument("--auto-compact", choices=("on", "off"), default="on")
     chat_p.add_argument("--history", choices=("on", "off"), default="on", help="save this chat in the project database for chat_search")
     chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)
+    chat_p.add_argument("--max-agents", default=None, type=int, metavar="N",
+                        help="sub-agents running at once, 1..16, default from agents.max_parallel in the config (3)")
     chat_p.add_argument("--events", action="store_true",
                         help="ndjson events on stdout and json commands on stdin, for the desktop ui (docs/UI_EVENTS.md)")
     chat_p.set_defaults(func=cmd_chat)

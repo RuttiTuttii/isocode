@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -64,6 +64,18 @@ class Registry:
     def __init__(self, ctx: ToolContext):
         self.ctx = ctx
         self._tools: dict[str, Tool] = {}
+        # set by register_agents: the sub-agent runner the loop binds itself to
+        self.agents: Any = None
+
+    def derive(self, ctx: ToolContext, allow: Iterable[str] | None = None, deny: Iterable[str] = ()) -> Registry:
+        # a registry over the same tool objects with another context, for sub-agents: allow is a whitelist
+        # (None keeps everything), deny always wins
+        child = Registry(ctx)
+        allowed = None if allow is None else set(allow)
+        for name, tool in self._tools.items():
+            if (allowed is None or name in allowed) and name not in set(deny):
+                child._tools[name] = tool
+        return child
 
     def add(self, tool: Tool) -> None:
         if tool.name in self._tools:

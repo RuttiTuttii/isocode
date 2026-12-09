@@ -36,6 +36,8 @@ class JobManager:
         self.max_jobs = max_jobs
         self.jobs: dict[str, Job] = {}
         self._seq = 0
+        # sub-agents may start jobs from their own threads
+        self._lock = threading.Lock()
 
     def _running(self) -> int:
         return sum(1 for j in self.jobs.values() if j.proc.poll() is None)
@@ -47,17 +49,18 @@ class JobManager:
         cmd = cmd.strip()
         if not cmd or "\0" in cmd or len(cmd) > MAX_CMD_CHARS:
             raise ValueError(f"cmd must be 1..{MAX_CMD_CHARS} chars without NUL")
-        if self._running() >= self.max_jobs:
-            raise ValueError(f"{self.max_jobs} jobs are already running, kill one with job_kill first")
-        entry = self.ctx.store.open(cmd)
-        try:
-            proc = runner.spawn(cmd)
-        except OSError as exc:
-            self.ctx.store.finish(entry.id, 127, 0)
-            raise ValueError(f"cannot start the command: {exc}") from exc
-        self._seq += 1
-        job = Job(f"job{self._seq}", cmd, entry.id, proc)
-        self.jobs[job.id] = job
+        with self._lock:
+            if self._running() >= self.max_jobs:
+                raise ValueError(f"{self.max_jobs} jobs are already running, kill one with job_kill first")
+            entry = self.ctx.store.open(cmd)
+            try:
+                proc = runner.spawn(cmd)
+            except OSError as exc:
+                self.ctx.store.finish(entry.id, 127, 0)
+                raise ValueError(f"cannot start the command: {exc}") from exc
+            self._seq += 1
+            job = Job(f"job{self._seq}", cmd, entry.id, proc)
+            self.jobs[job.id] = job
         self.ctx.notify("job_started", {"job": job.id, "ref": entry.id, "cmd": cmd})
         threading.Thread(target=self._pump, args=(job,), daemon=True).start()
         return job

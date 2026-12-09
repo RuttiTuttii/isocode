@@ -146,11 +146,17 @@ class McpConfig(BaseModel):
     ida_command: list[str] = Field(default_factory=list)
 
 
+class AgentsConfig(BaseModel):
+    # sub-agents of one chat that run at once, the rest wait in a queue (harness chat --max-agents overrides)
+    max_parallel: int = Field(default=3, ge=1, le=16)
+
+
 class HarnessConfig(BaseModel):
     # this is the whole validated config, pass me around, not dicts
     project: ProjectConfig = ProjectConfig()
     providers: list[ProviderConfig] = Field(default_factory=list)
     concurrency: ConcurrencyConfig = ConcurrencyConfig()
+    agents: AgentsConfig = AgentsConfig()
     database: DatabaseConfig = DatabaseConfig()
     sandbox: SandboxConfig = SandboxConfig()
     mcp: McpConfig = McpConfig()

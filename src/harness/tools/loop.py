@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,6 +25,8 @@ from harness.tools.registry import Registry
 
 MAX_STEPS = 20
 MAX_FORMAT_ERRORS = 3
+# sub-agents running at once when nothing else is configured
+DEFAULT_MAX_AGENTS = 3
 # one result in the history, bigger ones are cut, the full text stays in the output store
 MAX_RESULT_CHARS = 30_000
 
@@ -31,6 +34,13 @@ _RULES = """- read a file before you edit or overwrite it. edit_file takes one e
 - run returns only a short stub. use read_output(ref, lines|tail|grep) when you need details.
 - to show the person output or code, call show_user with a reference (out#N or a file path and lines). never retype it.
 - ask_user for choices only you cannot make. remember only lasting facts, and pass quote only with their exact words.
+"""
+
+# added to the prompt only when agent_run is registered, sub-agents never see it
+AGENT_HINT = """- agent_run starts a sub-agent with a clean context on a separate task. use it for independent subtasks and for code
+  exploration that would fill your context, not for steps that depend on each other. every call needs the full task in
+  prompt, the agent knows nothing else. kind explore only reads, general has all your tools.
+- several agent_run calls in one answer run in parallel, so put independent subtasks into one answer. you get only the final report of each.
 """
 
 # text mode: the model asks for tools in fenced blocks, works with any model
@@ -103,6 +113,10 @@ class ChatLoop:
     history_failed: bool = False
     # set from another thread to end the running turn at the next step or tool call
     cancel: threading.Event | None = None
+    # sub-agents of one answer that run at once, the rest wait in a queue
+    max_agents: int = DEFAULT_MAX_AGENTS
+    # sub-agent threads hand their tokens over while the loop records its own
+    _usage_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def _notify(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.observer is None:
@@ -120,9 +134,13 @@ class ChatLoop:
             ctx.emit = self._notify
         ctx.user_texts = lambda: list(self.typed)
         ctx.chat = self.session
+        if self.registry.agents is not None:
+            self.registry.agents.parent = self
 
     def _parts(self) -> dict[str, str]:
         prompt = self.system_prompt or (NATIVE_PROMPT if self.native else SYSTEM_PROMPT)
+        if self.registry.agents is not None:
+            prompt += AGENT_HINT
         # in native mode the schemas already describe the tools, listing them again would only cost tokens
         return {
             "prompt": prompt,
@@ -171,13 +189,29 @@ class ChatLoop:
                 self._notify("history_failed", {"error": f"{type(exc).__name__}: {exc}"})
 
     def _record_usage(self, resp: ChatResponse, kind: str) -> None:
-        self.prompt_tokens += resp.prompt_tokens
-        self.completion_tokens += resp.completion_tokens
-        self.usage_log.append({"kind": kind, "model": resp.model, "input": resp.prompt_tokens, "output": resp.completion_tokens})
-        if kind == "chat":
-            self.measured = resp.prompt_tokens
+        with self._usage_lock:
+            self.prompt_tokens += resp.prompt_tokens
+            self.completion_tokens += resp.completion_tokens
+            self.usage_log.append({"kind": kind, "model": resp.model, "input": resp.prompt_tokens, "output": resp.completion_tokens})
+            if kind == "chat":
+                self.measured = resp.prompt_tokens
         self._notify("usage", {"input": resp.prompt_tokens, "output": resp.completion_tokens, "model": resp.model,
                                "kind": kind, "window": self.window, "used": self.measured})
+
+    def record_agent_usage(self, rows: list[dict[str, Any]], agent_id: str) -> int:
+        # every call of a sub-agent is billed to this chat as kind "agent"; returns the tokens of that agent
+        total = 0
+        for row in rows:
+            with self._usage_lock:
+                self.prompt_tokens += row["input"]
+                self.completion_tokens += row["output"]
+                self.usage_log.append({"kind": "agent", "model": row["model"], "input": row["input"], "output": row["output"],
+                                       "agent_id": agent_id})
+                used = self.measured
+            total += row["input"] + row["output"]
+            self._notify("usage", {"input": row["input"], "output": row["output"], "model": row["model"], "kind": "agent",
+                                   "window": self.window, "used": used, "agent_id": agent_id})
+        return total
 
     @staticmethod
     def _is_overflow(exc: ProviderError) -> bool:
@@ -302,11 +336,12 @@ class ChatLoop:
                     return resp.text
                 # every call gets exactly one answer by id, a provider rejects a history with a dangling call
                 for call in resp.tool_calls:
-                    self._check_cancel()
                     self._log("tool", f"call {json.dumps(call.args, ensure_ascii=False, default=str)}", call.name)
-                    body = self._run(ToolCall(call.name, call.args), bad_args=call.error)
+                bodies = self._run_calls([ToolCall(c.name, c.args) for c in resp.tool_calls], [c.error for c in resp.tool_calls])
+                for call, body in zip(resp.tool_calls, bodies):
                     self._log("tool", body, call.name)
                     self.history.append(ChatMessage(role="tool", content=body, tool_call_id=call.id))
+                # a stop during the calls leaves no dangling call: the unfinished ones were answered above
                 continue
             self.history.append(ChatMessage(role="assistant", content=resp.text))
             self._log("assistant", resp.text)
@@ -322,13 +357,37 @@ class ChatLoop:
             self._say(resp.text, final=not calls)
             if not calls:
                 return resp.text
-            results = []
-            for call in calls:
-                self._check_cancel()
-                results.append(self._run(call))
-                self._log("tool", results[-1], call.name)
+            results = self._run_calls(calls)
+            for call, body in zip(calls, results):
+                self._log("tool", body, call.name)
             self.history.append(ChatMessage(role="user", content="\n\n".join(results)))
         raise ChatLoopError(f"step limit reached ({self.max_steps}) without a final answer")
+
+    def _run_calls(self, calls: list[ToolCall], bad: list[str] | None = None) -> list[str]:
+        # results in call order. agent_run calls of one answer run in threads, at most max_agents at once and the rest
+        # queue; every other tool runs in order in this thread meanwhile. a stop answers the unrun calls with a note
+        bad = bad or [""] * len(calls)
+        agent_ids = [i for i, c in enumerate(calls) if c.name == "agent_run" and self.registry.agents is not None]
+        results: list[str] = [""] * len(calls)
+        futures: dict[int, Future[str]] = {}
+        pool = ThreadPoolExecutor(max_workers=max(1, min(self.max_agents, len(agent_ids)))) if len(agent_ids) > 1 else None
+        try:
+            if pool is not None:
+                for i in agent_ids:
+                    futures[i] = pool.submit(self._run, calls[i], bad[i])
+            for i, call in enumerate(calls):
+                if i in futures:
+                    continue
+                if self.cancel is not None and self.cancel.is_set():
+                    results[i] = format_result(call.name, False, "skipped: stopped by the person")
+                    continue
+                results[i] = self._run(call, bad[i])
+            for i, future in futures.items():
+                results[i] = future.result()
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
+        return results
 
     def _run(self, call: ToolCall, bad_args: str = "") -> str:
         # observed wrapper around one tool call, the registry itself never raises
