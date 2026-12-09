@@ -28,6 +28,7 @@ from harness.tools.mcp_tools import register_mcp
 from harness.tools.memory import SCOPES, MemoryStore
 from harness.tools.registry import Registry, ToolContext
 from harness.tools.session import ChatSession
+from harness.tools.share import register_share
 from harness.tools.shell import register_shell
 from harness.tools.skill_tools import register_skills
 from harness.tools.store import OutputStore
@@ -224,6 +225,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
         if web_enabled(args.web, args.mode, config):
             register_web(registry)
         register_interact(registry)
+        register_share(registry)
         # external servers are optional: no mcp.json means no mcp tools, a broken entry only warns
         specs, mcp_warnings = load_all_specs(project_root=root)
         for warning in mcp_warnings:
@@ -609,7 +611,19 @@ def cmd_compact_model(args: argparse.Namespace) -> int:
 
 
 def cmd_files(args: argparse.Namespace) -> int:
-    from harness.tools.files import complete_files
+    from harness.tools.files import FileOpenError, complete_files, open_project_file
+
+    action = getattr(args, "files_action", None)
+    if action:
+        try:
+            info = open_project_file(Path(args.root), args.path, action)
+        except FileOpenError as exc:
+            return fail(args, str(exc), 2)
+        if is_json(args):
+            emit_ok(info)
+        else:
+            tell(args, f"{info['action']}: {info['path']} ({info['opener']})")
+        return 0
 
     items = complete_files(Path(args.root), args.query, args.limit)
     if is_json(args):
@@ -636,6 +650,13 @@ def register_misc_commands(sub, json_parent=None) -> None:
     files_p.add_argument("--query", default="")
     files_p.add_argument("--limit", type=int, default=20)
     files_p.set_defaults(func=cmd_files)
+    # open and reveal reuse --root: SUPPRESS keeps a --root given before the action from being reset
+    files_sub = files_p.add_subparsers(dest="files_action", metavar="{open,reveal}")
+    for name, text in (("open", "open a project file in the system app"), ("reveal", "show a project file in the file manager")):
+        p = files_sub.add_parser(name, help=text, parents=parents)
+        p.add_argument("path", metavar="PATH", help="path relative to the project root")
+        p.add_argument("--root", default=argparse.SUPPRESS)
+        p.set_defaults(func=cmd_files)
 
 
 def register_mcp_commands(sub, json_parent=None) -> None:
