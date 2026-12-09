@@ -178,6 +178,12 @@
 
 неизвестные типы ui игнорирует: так новые версии ядра не ломают старые сборки.
 
+### встроенные тулы в потоке
+
+каждый вызов встроенного тула приходит парой `tool_call_started` и `tool_call_finished` (`server: builtin`), отдельных событий у новых тулов нет: `multi_edit`, `apply_patch`, `move_path`, `delete_path`, `diagnostics`, `web_search`, `todo_read`. ui рисует их общей строкой вызова, иконка выбирается по имени (`toolIcon` в `ui/src/components/kit/icons.ts`): `multi_edit` и `edit_file` карандаш, `apply_patch` diff, `delete_path` корзина, `move_path` стрелка, `diagnostics` жук, `web_search` лупа, `todo_*` галочка, остальное по прежним правилам. метка «читает» (`reading`) у `read_file`, `grep`, `glob`, `list_dir`, git-чтения, `web_search`, `web_fetch` и `todo_read`, у остальных «работает».
+
+`read_file` картинки в `result` отдаёт одной строкой (`shot.png: picture (image/png, 800x600, 12 KB). it is attached to the next message, look at it there`), само изображение уходит только модели и в поток событий не попадает. если провайдер не принимает изображения, ход не падает: в историю вместо картинки идёт текстовая заглушка с размером. поток при этом не меняется.
+
 ### субагенты
 
 тул `agent_run` запускает дочерний цикл, описание в [AGENTS.md](AGENTS.md). порядок событий одного агента: собственный `tool_call_started` родителя для `agent_run` (без `agent_id`, ui его не рисует, строку заменяет блок агента), `agent_started`, события дочернего с тем же `agent_id` (`tool_call_started`, `tool_call_finished`, `text_delta`, `usage` с `kind: agent`), `agent_finished`, `tool_call_finished` родителя для `agent_run`. агенты одного ответа идут параллельно, их события перемешаны, `agent_id` (`a1`, `a2` ... в пределах чата) разводит их. `agent_finished` приходит всегда, и после ошибки, и после `stop` (тогда `ok: false`, `error: "stopped by the person"`). события дочернего вне этого списка (`snippet`, `compaction`, `memory_*`) наружу не идут. фоновые задачи дочернего (`job_*`) приходят без `agent_id`.
