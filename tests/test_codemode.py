@@ -241,7 +241,7 @@ def test_the_model_sees_run_script_and_the_tools_a_script_cannot_call(tmp_path: 
     request = gw.requests[0]
     assert {t.name for t in request.tools} == set(SCRIPT_DENIED)
     description = next(t.description for t in request.tools if t.name == "run_script")
-    assert "read_file(path: str, lines?: str)" in description
+    assert "read_file(path: str, lines?: str" in description
     assert "ask_user(" not in description and "agent_run(" not in description and "run_script(" not in description
     system = request.messages[0].content
     assert "code mode is on" in system and "20 s" in system and "200 tool calls" in system

@@ -533,7 +533,10 @@ def describe(registry: Registry, timeout_s: float, max_calls: int) -> str:
     # the whole description of run_script: how it works and the function list, this is what the model reads
     return (
         "run a short python script (python 3, standard library only). it calls the tools below as functions with keyword "
-        "or positional args. every function returns a string and raises ToolError when the tool fails. you get what the "
+        "or positional args. the script runs in an empty sandbox: open, os, pathlib and subprocess see no project files, "
+        "reach the project only through these functions. every function returns ONE string (glob, grep and list_dir give "
+        "one entry per line, use .splitlines()), and raises ToolError when the tool fails. run returns a stub that starts "
+        "with out#N, pass it or out#N to read_output. you get what the "
         "script prints plus its return value, so print digests, not whole files. loops, filters, threads and asyncio work "
         "(top-level await and return are allowed; parallel: asyncio.gather(asyncio.to_thread(f, ...)) or pmap(f, items)). "
         f"limits: {timeout_s:g} s, {max_calls} tool calls, output over {INLINE_MAX_CHARS} chars goes to out#N. "
