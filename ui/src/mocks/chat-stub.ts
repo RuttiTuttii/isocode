@@ -14,6 +14,33 @@ let pace = 1;
 export const setPace = (p: number): void => void (pace = p);
 
 const FILES = ["src/harness/cli.py", "src/harness/tools/loop.py", "src/harness/tools/store.py", "docs/CONTEXT.md", "README.md", "ui/src/Root.svelte", "tests/test_tools_loop.py"];
+
+// what a model answer with markdown looks like, used by the "markdown" prompt
+const MARKDOWN_DEMO = [
+  "## Что поменял",
+  "",
+  "Починил подсчёт контекста, теперь **резерв** вычитается из окна до порога, а не после. Подробности в [docs/CONTEXT.md](docs/CONTEXT.md), формат описан на [spec.commonmark.org](https://spec.commonmark.org).",
+  "",
+  "1. `tools/context.py`: порог от `window - reserve`",
+  "2. `tools/compact.py`: резюме не режет пару вызов и результат",
+  "   - вложенный пункт с *курсивом*",
+  "",
+  "- [x] тесты ядра",
+  "- [ ] живой прогон на модели",
+  "",
+  "```python",
+  "def threshold(window: int, reserve: int) -> int:",
+  "    # порог считается от окна без резерва",
+  "    return max(0, window - reserve) * 3 // 4",
+  "```",
+  "",
+  "| модель | окно | порог |",
+  "|---|---:|---:|",
+  "| deepseek-v4.1-flash-1017 | 128 000 | 90 000 |",
+  "| gemini-3.5-flash-lite | 1 000 000 | 744 000 |",
+  "",
+  "> сырой html не исполняется: <script>alert(1)</script>",
+].join("\n");
 const ESC = "\u001b";
 const WINDOW = 128000;
 
@@ -66,7 +93,10 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
     const lower = text.toLowerCase();
     await sleep(500);
     try {
-      if (lower.includes("сжать") || lower.includes("compact")) {
+      if (lower.includes("markdown") || lower.includes("разметк")) {
+        // a rich answer, text_delta carries a whole block (docs/UI_EVENTS.md section 7), see lib/markdown.ts
+        emit("text_delta", { text: MARKDOWN_DEMO, final: true });
+      } else if (lower.includes("сжать") || lower.includes("compact")) {
         emit("text_delta", { text: "Сожму историю: старые сообщения превратятся в краткое резюме.", final: false });
         emit("compact_choice_requested", { provider: "isocode", current: "isocode-auto", models: ["isocode-auto", "qwen3.8-flash", "deepseek-v4.1-flash", "gemini-3.8-flash"] });
         const choice = (await wait("compact_choice")) as { model: string | null };

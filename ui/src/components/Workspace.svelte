@@ -886,7 +886,7 @@
   .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-6) var(--space-6) var(--space-5); }
   .stream { max-width: var(--chat-max); margin: 0 auto; display: flex; flex-direction: column; gap: var(--space-6); }
   .user { display: flex; justify-content: flex-end; }
-  .bubble { max-width: 80%; padding: var(--space-3) var(--space-4); background: var(--text); color: var(--text-inverse); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg); box-shadow: var(--shadow-2); line-height: var(--lh-body); }
+  .bubble { max-width: 80%; padding: var(--space-3) var(--space-4); background: var(--text); color: var(--text-inverse); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg); box-shadow: var(--shadow-2); line-height: var(--lh-body); white-space: pre-wrap; overflow-wrap: anywhere; }
   .agent { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: var(--space-4); }
   .avatar { position: sticky; top: 0; align-self: start; }
   .blocks { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
