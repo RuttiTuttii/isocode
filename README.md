@@ -217,6 +217,10 @@ harness stream --root . --task <id> --follow --json
 | `sandbox.image` | `isocode/sandbox:0.1` | образ для docker |
 | `sandbox.image_url` | пусто | откуда `harness sandbox image pull` берёт манифест |
 | `sandbox.image_sha256` | пусто | закреплённый хеш архива образа |
+| `sandbox.cpus` | `2` | ядра: `--cpus` у docker, vcpu у vm (округление вверх); встроенная песочница однопоточная |
+| `sandbox.memory_mb` | `1024` | память: `--memory` без свопа у docker, ОЗУ гостя у vm (не меньше 512), куча встроенной песочницы |
+| `sandbox.pids` | `256` | процессы: `--pids-limit` у docker |
+| `sandbox.wasi_pip` | `true` | `pip install` чистых пакетов с PyPI во встроенной песочнице |
 | `providers[].max_concurrency` | `3` | параллельных запросов к провайдеру, общий предел для всех процессов |
 | `providers[].default_model` | пусто | модель при `--model default` |
 | `concurrency.default_limit` | `3` | предел, если у провайдера не задан свой |

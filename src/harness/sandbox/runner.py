@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shlex
 import shutil
 import subprocess
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from harness.sandbox.types import ExecResult, SandboxRunner
@@ -59,6 +61,20 @@ def resolve_backend(preference: str) -> str:
     if wasi_available():
         return "wasi"
     raise RuntimeError("no isolation available: install Docker/Podman, add the built-in sandbox files, or explicitly choose backend=local")
+
+
+@dataclass(frozen=True)
+class Limits:
+    # resource caps of one sandbox, see SandboxConfig for what each backend does with them
+    cpus: float = 2.0
+    memory_mb: int = 1024
+    pids: int = 256
+    wasi_pip: bool = True
+
+    def docker_args(self, with_cpus: bool = True) -> list[str]:
+        cpu = ["--cpus", f"{self.cpus:g}"] if with_cpus else []
+        # memory-swap equal to memory: no swap on top, the cap is real
+        return [*cpu, "--memory", f"{self.memory_mb}m", "--memory-swap", f"{self.memory_mb}m", "--pids-limit", str(self.pids)]
 
 
 class SpawnedProcess:
@@ -169,6 +185,12 @@ def _image_present(runtime: str, ref: str) -> bool:
     return image_present(runtime, ref)
 
 
+def _cpu_controller_missing(detail: str) -> bool:
+    # rootless podman and some docker setups refuse --cpus when the cgroup cpu controller is not delegated
+    text = detail.lower()
+    return "cpu" in text and ("cgroup" in text or "controller" in text or "nanocpus" in text)
+
+
 class DockerSandbox:
     # real isolation, worktree mounted at /workspace, host stays untouched
     name = "docker"
@@ -179,9 +201,13 @@ class DockerSandbox:
         image: str = "isocode/sandbox:0.1",
         network: str = "none",
         runtime: str = "docker",
+        limits: Limits | None = None,
     ):
         # container id is random per task so parallel workers never collide
         self.workdir = Path(workdir).resolve()
+        self.limits = limits or Limits()
+        # set when the cpu cap could not be applied (rootless podman without the cgroup cpu controller)
+        self.limits_note = ""
         self.image = image
         self.network = network
         self.runtime = runtime
@@ -195,30 +221,41 @@ class DockerSandbox:
             # our own images are not on a public registry, a bare `run` would fail with a confusing pull error
             raise RuntimeError(f"sandbox image {self.image} not found; run `harness sandbox image pull` or scripts/build-sandbox-image.sh")
         try:
-            subprocess.run(
-                [
-                    self.runtime, "run", "-d", "--rm",
-                    "--name", self.container,
-                    "--network", self.network,
-                    # the worktree is the only writable surface that matters; no extra caps, no setuid, bounded
-                    "--cap-drop", "ALL",
-                    "--security-opt", "no-new-privileges",
-                    "--pids-limit", "256",
-                    "--memory", "1g",
-                    "-e", "PYTHONDONTWRITEBYTECODE=1",
-                    "-v", f"{self.workdir}:/workspace",
-                    "-w", "/workspace",
-                    self.image, "sleep", "infinity",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=True,
-            )
+            self._run_container(with_cpus=True)
         except subprocess.CalledProcessError as exc:
             # surface daemon stderr, bare exit codes are undebuggable
             detail = (exc.stderr or exc.stdout or str(exc)).strip()[:800]
-            raise RuntimeError(f"container start failed: {detail}") from exc
+            if not _cpu_controller_missing(detail):
+                raise RuntimeError(f"container start failed: {detail}") from exc
+            # graceful degradation: memory and process caps stay, the cpu cap is reported as missing
+            try:
+                self._run_container(with_cpus=False)
+            except subprocess.CalledProcessError as again:
+                detail = (again.stderr or again.stdout or str(again)).strip()[:800]
+                raise RuntimeError(f"container start failed: {detail}") from again
+            self.limits_note = "cpu cap not applied: the container runtime has no cgroup cpu controller"
+
+    def _run_container(self, with_cpus: bool) -> None:
+        # detached sleep-infinity keeps the container warm between exec calls
+        subprocess.run(
+            [
+                self.runtime, "run", "-d", "--rm",
+                "--name", self.container,
+                "--network", self.network,
+                # the worktree is the only writable surface that matters; no extra caps, no setuid, bounded
+                "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
+                *self.limits.docker_args(with_cpus),
+                "-e", "PYTHONDONTWRITEBYTECODE=1",
+                "-v", f"{self.workdir}:/workspace",
+                "-w", "/workspace",
+                self.image, "sleep", "infinity",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=True,
+        )
 
     def stop(self) -> None:
         # best effort removal, rm -f covers already-dead containers
@@ -284,17 +321,31 @@ def build_runner(
     workdir: str | Path,
     image: str = "isocode/sandbox:0.1",
     network: str = "none",
+    limits: Limits | None = None,
 ) -> SandboxRunner:
     # single factory so cli and worker never branch on backend names
     resolved = resolve_backend(backend)
+    lim = limits or Limits()
     if resolved == "local":
         return LocalSandbox(workdir)
     if resolved == "vm":
         from harness.sandbox.vm import VmSandbox
 
-        return VmSandbox(workdir, network=network)
+        # the guest kernel and userland need some room, below 512 MB it does not boot reliably
+        return VmSandbox(workdir, network=network, memory_mb=max(512, lim.memory_mb), cpus=max(1, math.ceil(lim.cpus)))
     if resolved == "wasi":
         from harness.sandbox.wasi import WasiSandbox
 
-        return WasiSandbox(workdir)
-    return DockerSandbox(workdir, image=image, network=network, runtime=resolved)
+        return WasiSandbox(workdir, memory_mb=lim.memory_mb, pip=lim.wasi_pip)
+    return DockerSandbox(workdir, image=image, network=network, runtime=resolved, limits=lim)
+
+
+def limits_from(config: object) -> Limits:
+    # the sandbox section of HarnessConfig, duck-typed so runner.py does not import the config module
+    sandbox = getattr(config, "sandbox", config)
+    return Limits(
+        cpus=float(getattr(sandbox, "cpus", 2.0)),
+        memory_mb=int(getattr(sandbox, "memory_mb", 1024)),
+        pids=int(getattr(sandbox, "pids", 256)),
+        wasi_pip=bool(getattr(sandbox, "wasi_pip", True)),
+    )

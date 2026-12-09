@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Block, TurnMeta } from "../src/lib/chat.ts";
+import { args } from "../src/lib/coreWire.ts";
 import { chatArgs } from "../src/lib/chatProtocol.ts";
 import { JOB_LINES, createChatReducer, mcpTarget, type ChatReducerHost, type ChatStarted, type CompactChoiceRequest } from "../src/lib/chatReducer.ts";
 import type { StreamEvent } from "../src/lib/events.ts";
@@ -104,6 +105,37 @@ test("a snippet keeps its kind, lines and numbers, and repairs mismatched number
   const [one, two] = blocks() as Extract<Block, { kind: "snippet" }>[];
   assert.deepEqual([one.data.kind, one.data.title, one.data.numbers, one.data.lines], ["file:excerpt", "Фрагмент", [4, 5], ["x", "y"]]);
   assert.deepEqual([two.data.kind, two.data.title, two.data.numbers, two.data.truncated], ["output", "out#2", [1, 2, 3], true]);
+});
+
+test("file_shared becomes a file card, images keep only safe data urls", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started"));
+  const url = "data:image/png;base64,iVBORw0KGgo=";
+  reducer.apply(event("file_shared", { path: "out/a.png", name: "a.png", bytes: 12, mime: "image/png", sha256: "abc123", note: "график", preview: { kind: "image", url } }));
+  reducer.apply(event("file_shared", { path: "out/r.md", name: "r.md", bytes: 3, mime: "text/markdown", sha256: "d", note: "", preview: { kind: "text", lines: ["# a", "b"], truncated: true } }));
+  reducer.apply(event("file_shared", { path: "x.svg", bytes: 1, mime: "image/svg+xml", preview: { kind: "image", url: "data:image/svg+xml;base64,PHN2Zz4=" } }));
+  reducer.apply(event("file_shared", { path: "a.zip", name: "a.zip", mime: "application/zip", preview: null }));
+  reducer.apply(event("file_shared", { name: "no path" }));
+  const files = blocks() as Extract<Block, { kind: "file" }>[];
+  assert.equal(files.length, 4, "an event without a path is dropped");
+  assert.deepEqual([files[0].data.path, files[0].data.name, files[0].data.bytes, files[0].data.note, files[0].data.preview], ["out/a.png", "a.png", 12, "график", { kind: "image", url }]);
+  assert.deepEqual(files[1].data.preview, { kind: "text", lines: ["# a", "b"], truncated: true });
+  assert.equal(files[2].data.name, "x.svg", "the name falls back to the path");
+  assert.equal(files[2].data.preview, null, "an svg or other non-listed data url is not previewed");
+  assert.equal(files[3].data.preview, null);
+});
+
+test("the file action arguments keep the path after --", () => {
+  assert.deepEqual(args.filesAct("reveal", "/p", "-odd.txt"), ["files", "reveal", "--root", "/p", "--json", "--", "-odd.txt"]);
+});
+
+test("mock: a file request gives file cards", async () => {
+  const { core, until, turns, blocks } = run();
+  core.send("отдай файл с отчётом");
+  await until(() => turns.length > 0 && !turns[0].live);
+  const cards = blocks().filter((b) => b.kind === "file") as Extract<Block, { kind: "file" }>[];
+  assert.deepEqual(cards.map((c) => c.data.preview?.kind ?? null), ["text", "image", null]);
+  await core.close();
 });
 
 test("the todo list is one block per turn, updated in place", () => {
@@ -226,9 +258,63 @@ test("hooks get the session info, the palette, files, the report, the plaque req
   assert.equal(seen.mode, "strict");
 });
 
+test("sub-agents nest their own calls and text, parallel agents stay apart", () => {
+  const { reducer, event, blocks, usage } = setup();
+  reducer.apply(event("turn_started", { text: "go" }));
+  // the parent's own agent_run rows are not drawn, the agent blocks stand for them
+  reducer.apply(event("tool_call_started", { call_id: "p1", tool: "agent_run", args: "{}" }));
+  reducer.apply(event("tool_call_started", { call_id: "p2", tool: "agent_run", args: "{}" }));
+  reducer.apply(event("agent_started", { agent_id: "a1", description: "Find loop", kind: "explore", model: "m" }));
+  reducer.apply(event("agent_started", { agent_id: "a2", description: "Fix bug", kind: "general", model: "m2" }));
+  assert.deepEqual(kinds(blocks()), ["agent", "agent"]);
+  const [first, second] = blocks() as Extract<Block, { kind: "agent" }>[];
+  assert.deepEqual([first.agentId, first.agentKind, first.status, second.agentKind, second.model], ["a1", "explore", "running", "general", "m2"]);
+  reducer.apply(event("tool_call_started", { call_id: "c1", tool: "grep", args: "{}", agent_id: "a1" }));
+  reducer.apply(event("tool_call_started", { call_id: "c2", tool: "edit_file", args: "{}", agent_id: "a2" }));
+  reducer.apply(event("tool_call_finished", { call_id: "c1", ok: true, error: "", result: ["hit"], duration_ms: 10, agent_id: "a1" }));
+  reducer.apply(event("text_delta", { text: "thinking aloud", final: false, agent_id: "a2" }));
+  assert.deepEqual([kinds(first.blocks), kinds(second.blocks)], [["toolcall"], ["toolcall", "text"]]);
+  assert.equal((first.blocks[0] as { status: string }).status, "ok");
+  assert.equal((second.blocks[0] as { status: string }).status, "running");
+  reducer.apply(event("usage", { input: 100, output: 20, kind: "agent", used: 555, agent_id: "a1" }));
+  assert.deepEqual(usage, [[100, 20, -1]]);
+  reducer.apply(event("agent_finished", { agent_id: "a1", ok: true, summary: "found it", tool_calls: 1, tokens: 120, seconds: 2.5, error: "" }));
+  reducer.apply(event("agent_finished", { agent_id: "a2", ok: false, summary: "", tool_calls: 1, tokens: 80, seconds: 1.2, error: "step limit reached" }));
+  assert.deepEqual([first.status, first.summary, first.toolCalls, first.tokens, first.seconds], ["done", "found it", 1, 120, 2.5]);
+  assert.deepEqual([second.status, second.error], ["error", "step limit reached"]);
+  // the parent's calls finish without a row to update, and nothing else landed in the turn
+  reducer.apply(event("tool_call_finished", { call_id: "p1", ok: true, error: "", result: [], duration_ms: 5 }));
+  assert.deepEqual(kinds(blocks()), ["agent", "agent"]);
+});
+
+test("a stray event of an unknown agent lands in the turn instead of vanishing", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started"));
+  reducer.apply(event("text_delta", { text: "late", final: false, agent_id: "ghost" }));
+  reducer.apply(event("agent_finished", { agent_id: "ghost", ok: true }));
+  assert.deepEqual(kinds(blocks()), ["text"]);
+});
+
+test("the mock plays parallel agents: one fails, usage is billed, calls nest", async () => {
+  const events: StreamEvent[] = [];
+  const core = startChatMock({ root: "/p", mode: "strict", onEvent: (e) => events.push(e), onFailure: () => undefined });
+  await new Promise((r) => setTimeout(r, 5));
+  core.send("запусти агентов");
+  for (let i = 0; i < 200 && !events.some((e) => e.type === "turn_finished"); i++) await new Promise((r) => setTimeout(r, 5));
+  const started = events.filter((e) => e.type === "agent_started");
+  const finished = events.filter((e) => e.type === "agent_finished");
+  assert.equal(started.length, 3);
+  assert.deepEqual(finished.map((e) => e["ok"]).sort(), [false, true, true]);
+  assert.ok(events.some((e) => e.type === "tool_call_started" && e["agent_id"] === "a1"));
+  assert.ok(events.some((e) => e.type === "usage" && e["kind"] === "agent"));
+  const { reducer, event, blocks } = setup();
+  for (const e of events) reducer.apply(event(e.type, e as Record<string, unknown>));
+  assert.deepEqual(kinds(blocks()).filter((k) => k === "agent").length, 3);
+});
+
 test("chatArgs puts values with dashes in the =form", () => {
-  assert.deepEqual(chatArgs({ root: "/p", mode: "strict" }), ["chat", "--events", "--root", "/p", "--mode=strict"]);
-  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", provider: "cvc", model: "-odd" }), ["chat", "--events", "--root", "/p", "--mode=direct", "--provider=cvc", "--model=-odd"]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "strict" }), ["chat", "--events", "--root", "/p", "--mode=strict", "--max-agents=3"]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", provider: "cvc", model: "-odd" }), ["chat", "--events", "--root", "/p", "--mode=direct", "--provider=cvc", "--model=-odd", "--max-agents=3"]);
 });
 
 // the mock core against the reducer: what the browser preview shows is built from exactly this

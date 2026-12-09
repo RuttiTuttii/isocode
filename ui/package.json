@@ -8,7 +8,7 @@
     "build": "svelte-check --tsconfig ./tsconfig.json && vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test:events": "node --test scripts/events.test.ts scripts/setup.test.ts scripts/projects.test.ts scripts/guest.test.ts scripts/search.test.ts scripts/update.test.ts scripts/gitfix.test.ts scripts/settings.test.ts scripts/account.test.ts scripts/models.test.ts scripts/chat.test.ts scripts/corewire.test.ts scripts/markdown.test.ts"
+    "test:events": "node --test scripts/events.test.ts scripts/setup.test.ts scripts/projects.test.ts scripts/guest.test.ts scripts/search.test.ts scripts/update.test.ts scripts/gitfix.test.ts scripts/settings.test.ts scripts/account.test.ts scripts/models.test.ts scripts/chat.test.ts scripts/corewire.test.ts scripts/markdown.test.ts scripts/sandbox.test.ts scripts/attachments.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",

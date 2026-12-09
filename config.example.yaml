@@ -36,6 +36,10 @@ providers:
 concurrency:
   default_limit: 3
 
+# sub-agents of one chat (agent_run) that run at once, 1..16; harness chat --max-agents overrides, see docs/AGENTS.md
+agents:
+  max_parallel: 3
+
 # where the sqlite file lives (simple, crash-resilient, git-friendly)
 database:
   path: ".harness/harness.db"

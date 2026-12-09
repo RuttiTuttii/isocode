@@ -10,6 +10,10 @@ from pydantic import BaseModel, Field
 Role = Literal["system", "user", "assistant", "tool"]
 
 
+# one model answer may take minutes: slow upstreams hold the first request of a session for up to a minute
+CHAT_TIMEOUT_S = 180.0
+
+
 class ToolCallRequest(BaseModel):
     # one native tool call, protocol-neutral so a fallback to another provider can replay the history
     id: str
@@ -28,12 +32,26 @@ class ToolSpec(BaseModel):
     parameters: dict
 
 
+class ImagePart(BaseModel):
+    # one picture riding with a user message, base64 so the history stays plain json
+    mime: str
+    data: str
+    # the file name the person gave it, only for notes and error texts
+    name: str = ""
+
+    @property
+    def data_url(self) -> str:
+        return f"data:{self.mime};base64,{self.data}"
+
+
 class ChatMessage(BaseModel):
     # one message in a chat; assistant messages may carry tool calls, role "tool" answers one by id
     role: Role
     content: str
     tool_calls: list[ToolCallRequest] = Field(default_factory=list)
     tool_call_id: str = ""
+    # pictures the person attached, only user messages carry them
+    images: list[ImagePart] = Field(default_factory=list)
     # the person typed this one: compaction cuts only at such messages or at assistant messages, never inside a tool exchange
     typed: bool = False
 
@@ -77,7 +95,7 @@ class ProviderAdapter(Protocol):
         # cheap liveness check, used by doctor and circuit breaker
         ...
 
-    def chat(self, request: ChatRequest, timeout_s: float = 60.0) -> ChatResponse:
+    def chat(self, request: ChatRequest, timeout_s: float = CHAT_TIMEOUT_S) -> ChatResponse:
         # blocking call for now, async comes later with the pool
         ...
 

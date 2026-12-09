@@ -12,11 +12,13 @@
   import RepairNotice from "./RepairNotice.svelte";
   import TaskCard from "./TaskCard.svelte";
   import Delegation from "./Delegation.svelte";
+  import AgentBlock from "./blocks/AgentBlock.svelte";
   import AskForm from "./blocks/AskForm.svelte";
   import CheckpointChip from "./blocks/CheckpointChip.svelte";
   import CompactionNotice from "./blocks/CompactionNotice.svelte";
   import JobBlock from "./blocks/JobBlock.svelte";
   import MemoryChip from "./blocks/MemoryChip.svelte";
+  import FileCard from "./blocks/FileCard.svelte";
   import SkillChip from "./blocks/SkillChip.svelte";
   import SnippetBlock from "./blocks/SnippetBlock.svelte";
   import TodoBlock from "./blocks/TodoBlock.svelte";
@@ -34,11 +36,13 @@
     onskip?: (id: string) => void;
     onrestore?: (checkpoint: string) => void;
     onkill?: (job: string) => void;
-    onopenfile?: (path: string) => void;
+    // the host shows failures itself; the promise only lets the card show a busy state
+    onopenfile?: (path: string) => void | Promise<unknown>;
+    onrevealfile?: (path: string) => Promise<unknown>;
     onmemory?: () => void;
   }
 
-  let { blocks, oninspect, onpick, onmerge, onstop, onanswer, onskip, onrestore, onkill, onopenfile, onmemory }: Props = $props();
+  let { blocks, oninspect, onpick, onmerge, onstop, onanswer, onskip, onrestore, onkill, onopenfile, onrevealfile, onmemory }: Props = $props();
 </script>
 
 {#each blocks as block (block.id)}
@@ -55,8 +59,10 @@
     {:else if block.kind === "repair"}<RepairNotice {block} />
     {:else if block.kind === "task"}<TaskCard {block} />
     {:else if block.kind === "delegation"}<Delegation {block} {oninspect} {onpick} {onmerge} {onstop} />
+    {:else if block.kind === "agent"}<AgentBlock data={block} {oninspect} {onpick} {onmerge} {onstop} />
     {:else if block.kind === "toolcall"}<ToolCallRow data={block} />
     {:else if block.kind === "snippet"}<SnippetBlock data={block.data} onopen={onopenfile} />
+    {:else if block.kind === "file"}<FileCard data={block.data} onopen={async (p) => void (await onopenfile?.(p))} onreveal={onrevealfile} />
     {:else if block.kind === "todo"}<TodoBlock data={block} />
     {:else if block.kind === "ask"}<AskForm data={block} onsubmit={(a) => onanswer?.(block.id, a)} onskip={() => onskip?.(block.id)} />
     {:else if block.kind === "memory"}<MemoryChip data={block.data} onedit={onmemory} onremove={onmemory} />

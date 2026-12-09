@@ -7,6 +7,7 @@ a shell: a small interpreter handles `a && b` chains and a short list of command
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shlex
 import sys
@@ -15,28 +16,31 @@ import threading
 import time
 from pathlib import Path
 
+from harness.sandbox import wasi_pip
 from harness.sandbox.types import ExecResult
+from harness.sandbox.wasi_shell import BUILTINS, WORKSPACE, Result, Shell, ShellError
 
-SUPPORTED = ("python", "python3", "pytest", "test", "ls", "cat", "echo", "true", "false")
+SUPPORTED = BUILTINS
 # what the model is told, so it plans commands this sandbox can actually run
 CAPABILITIES = (
-    "verification commands run in a built-in python-only sandbox (no shell, no network, no git): "
-    "allowed are `python` / `python3` (script, -m module, -c code), `pytest`, `test -f|-d|-e PATH`, "
-    "`ls`, `cat`, `echo`, `true`, `false`, chained only with &&. pure-python packages only."
+    "commands run in a built-in python sandbox (CPython 3.12 in WebAssembly): no network, no git, no compilers, "
+    "no native packages. a small shell understands ;, &&, ||, pipes, > >> < 2>&1, quotes, $VAR, globs and "
+    "VAR=value prefixes. commands: " + ", ".join(BUILTINS) + ". `pip install` takes pure-python packages "
+    "from PyPI (no numpy, pandas or other native code)."
 )
 
 _PYTEST_OFF = ("cacheprovider", "faulthandler", "logging")  # these need os.dup or /dev/null, absent in wasi
 _BOOT = (
     "import os,sys,runpy\n"
-    "os.chdir('/workspace'); sys.path.insert(0,'/workspace')\n"
+    "cwd=os.environ.pop('HARNESS_CWD','/workspace'); os.chdir(cwd)\n"
     "a=sys.argv[1:]\n"
     "if not a: sys.exit(0)\n"
     "if a[0]=='-m':\n"
-    "    sys.argv=[a[1]]+a[2:]; runpy.run_module(a[1], run_name='__main__', alter_sys=True)\n"
+    "    sys.path.insert(0,cwd); sys.argv=[a[1]]+a[2:]; runpy.run_module(a[1], run_name='__main__', alter_sys=True)\n"
     "elif a[0]=='-c':\n"
-    "    sys.argv=['-c']+a[2:]; exec(compile(a[1],'<string>','exec'),{'__name__':'__main__'})\n"
+    "    sys.path.insert(0,cwd); sys.argv=['-c']+a[2:]; exec(compile(a[1],'<string>','exec'),{'__name__':'__main__'})\n"
     "else:\n"
-    "    sys.argv=a; runpy.run_path(a[0], run_name='__main__')\n"
+    "    sys.path.insert(0,os.path.dirname(os.path.abspath(a[0]))); sys.argv=a; runpy.run_path(a[0], run_name='__main__')\n"
 )
 
 
@@ -89,15 +93,32 @@ def _engine_and_module(assets: Path):
         return _ENGINES[key]
 
 
+def project_site(workdir: Path) -> Path:
+    # packages from `pip install` live outside the project tree, one folder per project path, seen as /venv
+    from harness.gitprovision import harness_home
+
+    digest = hashlib.sha256(str(workdir.resolve()).encode("utf-8")).hexdigest()[:16]
+    return harness_home() / "wasi-sites" / digest
+
+
 class WasiSandbox:
     # cpython-in-wasm, same interface as the docker and local backends
     name = "wasi"
     capabilities = CAPABILITIES
 
-    def __init__(self, workdir: str | Path, assets: str | Path | None = None, memory_mb: int = 512):
+    def __init__(
+        self,
+        workdir: str | Path,
+        assets: str | Path | None = None,
+        memory_mb: int = 512,
+        pip: bool = True,
+        site: str | Path | None = None,
+    ):
         self.workdir = Path(workdir).resolve()
         self.assets = Path(assets) if assets else None
         self.memory_mb = memory_mb
+        self.pip_enabled = pip
+        self.site = Path(site) if site else project_site(self.workdir)
 
     def start(self) -> None:
         if not self.workdir.is_dir():
@@ -114,110 +135,26 @@ class WasiSandbox:
     def stop(self) -> None:
         pass
 
-    # ---- shell-less command interpreter ------------------------------------------------------------
-
     def exec(self, cmd: list[str] | str, timeout_s: float = 120.0) -> ExecResult:
         started = time.monotonic()
         label = shlex.join(cmd) if isinstance(cmd, list) else cmd
+        shell = Shell(self.workdir, self._python, self._pip, started + timeout_s)
         try:
-            chain = [list(cmd)] if isinstance(cmd, list) else self._split_chain(cmd)
-        except ValueError as exc:
-            return ExecResult(cmd=label, exit_code=2, stderr=f"{exc}\n(built-in sandbox, supported: {', '.join(SUPPORTED)})")
-        out_parts: list[str] = []
-        err_parts: list[str] = []
-        code = 0
-        timed_out = False
-        for argv in chain:
-            code, out, err, timed_out = self._run_one(argv, max(1.0, timeout_s - (time.monotonic() - started)))
-            out_parts.append(out)
-            err_parts.append(err)
-            if code != 0:
-                break  # `&&` semantics
+            res = shell.run(label)
+        except ShellError as exc:
+            res = Result(2, "", f"sh: {exc}\n")
         return ExecResult(
             cmd=label,
-            exit_code=code,
-            stdout="".join(out_parts)[-8000:],
-            stderr="".join(err_parts)[-8000:],
+            exit_code=124 if res.timed_out else res.code,
+            stdout=res.out[-8000:],
+            stderr=res.err[-8000:],
             duration_ms=int((time.monotonic() - started) * 1000),
-            timed_out=timed_out,
+            timed_out=res.timed_out,
         )
 
-    @staticmethod
-    def _split_chain(command: str) -> list[list[str]]:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        chain: list[list[str]] = [[]]
-        for token in lexer:
-            if token == "&&":
-                chain.append([])
-            elif token and all(ch in "();<>|&" for ch in token):
-                raise ValueError(f"unsupported shell operator {token!r}, only && is understood")
-            else:
-                chain[-1].append(token)
-        if any(not part for part in chain):
-            raise ValueError("empty command in chain")
-        return chain
+    # ---- python and pip, called by the shell ---------------------------------------------------------
 
-    def _inside(self, raw: str) -> Path:
-        target = (self.workdir / raw).resolve()
-        if target != self.workdir and self.workdir not in target.parents:
-            raise ValueError(f"path outside the project: {raw}")
-        return target
-
-    def _run_one(self, argv: list[str], timeout_s: float) -> tuple[int, str, str, bool]:
-        name, args = argv[0], argv[1:]
-        try:
-            if name in ("python", "python3"):
-                return self._python(args, timeout_s)
-            if name == "pytest":
-                return self._python(["-m", "pytest", *args], timeout_s)
-            if name == "true":
-                return 0, "", "", False
-            if name == "false":
-                return 1, "", "", False
-            if name == "echo":
-                return 0, " ".join(args) + "\n", "", False
-            if name == "test":
-                return self._test(args)
-            if name == "ls":
-                return self._ls(args)
-            if name == "cat":
-                return self._cat(args)
-        except ValueError as exc:
-            return 1, "", f"{name}: {exc}\n", False
-        return 127, "", f"{name}: not available in the built-in sandbox (supported: {', '.join(SUPPORTED)})\n", False
-
-    def _test(self, args: list[str]) -> tuple[int, str, str, bool]:
-        if len(args) != 2 or args[0] not in ("-f", "-d", "-e"):
-            raise ValueError("usage: test -f|-d|-e PATH")
-        path = self._inside(args[1])
-        ok = {"-f": path.is_file, "-d": path.is_dir, "-e": path.exists}[args[0]]()
-        return (0 if ok else 1), "", "", False
-
-    def _ls(self, args: list[str]) -> tuple[int, str, str, bool]:
-        paths = [a for a in args if not a.startswith("-")] or ["."]
-        lines: list[str] = []
-        for raw in paths:
-            path = self._inside(raw)
-            if not path.exists():
-                return 2, "", f"ls: {raw}: No such file or directory\n", False
-            lines += sorted(p.name for p in path.iterdir()) if path.is_dir() else [path.name]
-        return 0, "\n".join(lines) + ("\n" if lines else ""), "", False
-
-    def _cat(self, args: list[str]) -> tuple[int, str, str, bool]:
-        if not args:
-            raise ValueError("usage: cat FILE...")
-        text = ""
-        for raw in args:
-            path = self._inside(raw)
-            if not path.is_file():
-                return 1, text, f"cat: {raw}: No such file\n", False
-            text += path.read_text(encoding="utf-8", errors="replace")
-        return 0, text, "", False
-
-    # ---- the wasm interpreter ----------------------------------------------------------------------
-
-    def _python(self, args: list[str], timeout_s: float) -> tuple[int, str, str, bool]:
+    def _python(self, args: list[str], stdin: str, shell: Shell, env: dict[str, str], timeout_s: float) -> Result:
         if args[:2] == ["-m", "pytest"]:
             present = " ".join(args)
             extra: list[str] = ["-s"] if "-s" not in args and "--capture" not in present else []
@@ -225,17 +162,100 @@ class WasiSandbox:
                 if f"no:{plugin}" not in present:
                     extra += ["-p", f"no:{plugin}"]
             args = [*args, *extra]
-        return self._run_wasm(args, timeout_s)
+        cwd = shell.sandbox_path(shell.cwd)
+        # PYTHONPATH from the command is read relative to the current folder, like on a real shell
+        user_path = [p if p.startswith("/") else f"{cwd}/{p}".rstrip("/.") for p in env.get("PYTHONPATH", "").split(":") if p]
+        passed = {k: v for k, v in env.items() if k not in ("PYTHONHOME", "PYTHONPATH")}
+        code, out, err, timed_out = self._run_wasm(
+            args, max(0.5, timeout_s), cwd=cwd, stdin=stdin, extra_env=passed, path=user_path,
+        )
+        return Result(code, out, err, timed_out)
 
-    def _run_wasm(self, args: list[str], timeout_s: float) -> tuple[int, str, str, bool]:
+    def _pip(self, args: list[str], stdin: str, shell: Shell, env: dict[str, str], timeout_s: float) -> Result:
+        sub, rest = (args[0], args[1:]) if args else ("help", [])
+        builtin = (self.assets / "site") if self.assets else None
+        sites = [(self.site, "project")] + ([(builtin, "built-in")] if builtin else [])
+        if sub in ("list", "freeze"):
+            found = wasi_pip.installed(*sites)
+            rows = [
+                f"{i.name}=={i.version}" if sub == "freeze" else f"{i.name:<28} {i.version:<12} {i.where}"
+                for i in sorted(found.values(), key=lambda i: i.name.lower())
+            ]
+            return Result(0, "\n".join(rows) + "\n")
+        if sub == "show":
+            found = wasi_pip.installed(*sites)
+            lines = []
+            for name in rest:
+                info = found.get(wasi_pip.canonicalize_name(name))
+                if info is None:
+                    return Result(1, "", f"WARNING: package not found: {name}\n")
+                lines.append(f"Name: {info.name}\nVersion: {info.version}\nLocation: {'/venv' if info.where == 'project' else '/site'}")
+            return Result(0, "\n---\n".join(lines) + "\n")
+        if sub == "uninstall":
+            found = wasi_pip.installed((self.site, "project"))
+            out = ""
+            for name in [a for a in rest if not a.startswith("-")]:
+                info = found.get(wasi_pip.canonicalize_name(name))
+                if info is None:
+                    return Result(1, out, f"{name} is not installed in this project (packages that ship with the sandbox stay)\n")
+                wasi_pip.remove(info, self.site)
+                out += f"Successfully uninstalled {info.name}-{info.version}\n"
+            return Result(0, out)
+        if sub != "install":
+            return Result(1, "", "pip: supported here: install, uninstall, list, freeze, show\n")
+        if not self.pip_enabled:
+            return Result(1, "", "pip install is switched off for the built-in sandbox (sandbox.wasi_pip: false)\n")
+        reqs: list[str] = []
+        upgrade = False
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a in ("-U", "--upgrade"):
+                upgrade = True
+            elif a in ("-r", "--requirement") and i + 1 < len(rest):
+                try:
+                    reqs += wasi_pip.read_requirements(shell.path(rest[i + 1]).read_text(encoding="utf-8"))
+                except (ShellError, OSError, wasi_pip.PipError) as exc:
+                    return Result(1, "", f"pip: {exc}\n")
+                i += 1
+            elif a in ("-e", "--editable"):
+                return Result(1, "", "pip: editable installs are not supported here, add the folder to PYTHONPATH instead\n")
+            elif a.startswith("-"):
+                pass  # -q, --user, --no-cache-dir and the like change nothing here
+            else:
+                reqs.append(a)
+            i += 1
+        if not reqs:
+            return Result(1, "", "pip: nothing to install\n")
+        lines: list[str] = []
+        try:
+            new = wasi_pip.install(reqs, self.site, builtin, upgrade=upgrade, log=lines.append)
+        except wasi_pip.PipError as exc:
+            return Result(1, "\n".join(lines) + ("\n" if lines else ""), f"ERROR: {exc}\n")
+        done = "Successfully installed " + " ".join(n.replace("==", "-") for n in new) if new else "Requirement already satisfied"
+        return Result(0, "\n".join([*lines, done]) + "\n")
+
+    # ---- the wasm interpreter ----------------------------------------------------------------------
+
+    def _run_wasm(
+        self,
+        args: list[str],
+        timeout_s: float,
+        cwd: str = WORKSPACE,
+        stdin: str = "",
+        extra_env: dict[str, str] | None = None,
+        path: list[str] | None = None,
+    ) -> tuple[int, str, str, bool]:
         import wasmtime
 
         assert self.assets is not None
         engine, module = _engine_and_module(self.assets)
-        out = tempfile.NamedTemporaryFile(delete=False, suffix=".out")
-        err = tempfile.NamedTemporaryFile(delete=False, suffix=".err")
-        out.close()
-        err.close()
+        self.site.mkdir(parents=True, exist_ok=True)
+        files = {}
+        for kind in ("out", "err", "in"):
+            handle, files[kind] = tempfile.mkstemp(suffix=f".{kind}")
+            os.close(handle)
+        Path(files["in"]).write_text(stdin, encoding="utf-8")
         linker = wasmtime.Linker(engine)  # type: ignore[arg-type]
         linker.define_wasi()
         store = wasmtime.Store(engine)  # type: ignore[arg-type]
@@ -243,12 +263,19 @@ class WasiSandbox:
         store.set_epoch_deadline(1)
         wasi = wasmtime.WasiConfig()
         wasi.argv = ["python", "-c", _BOOT, *args]
-        wasi.env = [("PYTHONHOME", "/usr/local"), ("PYTHONPATH", "/site"), ("PYTHONDONTWRITEBYTECODE", "1"), ("PYTHONUTF8", "1")]
+        env = {"HOME": WORKSPACE, **(extra_env or {})}
+        env.update({
+            "PYTHONHOME": "/usr/local", "PYTHONPATH": ":".join([*(path or []), "/venv", "/site"]),
+            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "HARNESS_CWD": cwd,
+        })
+        wasi.env = list(env.items())
         wasi.preopen_dir(str(self.assets / "usr" / "local"), "/usr/local")
         wasi.preopen_dir(str(self.assets / "site"), "/site")
-        wasi.preopen_dir(str(self.workdir), "/workspace")
-        wasi.stdout_file = out.name
-        wasi.stderr_file = err.name
+        wasi.preopen_dir(str(self.site), "/venv")
+        wasi.preopen_dir(str(self.workdir), WORKSPACE)
+        wasi.stdin_file = files["in"]
+        wasi.stdout_file = files["out"]
+        wasi.stderr_file = files["err"]
         store.set_wasi(wasi)
         timer = threading.Timer(timeout_s, engine.increment_epoch)  # type: ignore[attr-defined]
         timer.start()
@@ -263,12 +290,15 @@ class WasiSandbox:
             timed_out = "interrupt" in text.lower()
             code = 124 if timed_out else 1
             note = f"[sandbox] {'timed out' if timed_out else 'trap'}: {text.splitlines()[0][:160]}\n"
+        except wasmtime.WasmtimeError as exc:
+            # memory over the cap surfaces as a plain error from wasmtime, not a trap
+            code, note = 1, f"[sandbox] {str(exc).splitlines()[0][:160]}\n"
         finally:
             timer.cancel()
         try:
-            stdout = Path(out.name).read_text(encoding="utf-8", errors="replace")
-            stderr = Path(err.name).read_text(encoding="utf-8", errors="replace") + note
+            stdout = Path(files["out"]).read_text(encoding="utf-8", errors="replace")
+            stderr = Path(files["err"]).read_text(encoding="utf-8", errors="replace") + note
         finally:
-            Path(out.name).unlink(missing_ok=True)
-            Path(err.name).unlink(missing_ok=True)
+            for name in files.values():
+                Path(name).unlink(missing_ok=True)
         return code, stdout, stderr, timed_out

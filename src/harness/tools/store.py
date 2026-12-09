@@ -65,12 +65,13 @@ class OutputStore:
 
     def put(self, cmd: str, text: str, exit_code: int | None = None, duration_ms: int = 0) -> Entry:
         # one entry per command or file read, id is what the model quotes back
+        # the id is taken and the entry stored under one lock: parallel sub-agents put outputs at the same time
         with self._lock:
             self._seq += 1
-        entry = Entry(f"out#{self._seq}", cmd, exit_code, duration_ms, text.split("\n"))
-        if text.endswith("\n"):
-            entry.lines.pop()
-        self._entries[entry.id] = entry
+            entry = Entry(f"out#{self._seq}", cmd, exit_code, duration_ms, text.split("\n"))
+            if text.endswith("\n"):
+                entry.lines.pop()
+            self._entries[entry.id] = entry
         self._persist(entry)
         return entry
 

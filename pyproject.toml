@@ -12,6 +12,7 @@ dependencies = [
   "pyyaml>=6.0",
   "httpx>=0.27",
   "wasmtime>=49",  # engine of the built-in sandbox
+  "packaging>=24",  # pip of the built-in sandbox: requirements, markers, wheel tags
 ]
 
 [project.optional-dependencies]

@@ -2,7 +2,10 @@
   // «Песочница»: where the agent's commands run, from the preflight report (lib/setup.ts), and the state of the image.
   // the choice of the backend is automatic in the core, so this is a status list, not a radio: it would change nothing
   import { onMount } from "svelte";
-  import { runImagePull, runImageStatus, type ImageStatus } from "../../lib/api";
+  import { runImagePull, runImageStatus, runSandboxLimits, type ImageStatus } from "../../lib/api";
+  import { LIMIT_DEFAULTS, isDefault, limitError, parseLimit, type NumericLimit, type SandboxLimits } from "../../lib/sandboxLimits";
+  import Field from "../kit/Field.svelte";
+  import Toggle from "../kit/Toggle.svelte";
   import { activeSandbox, checkById, type PreflightReport } from "../../lib/setup";
   import { projects } from "../../lib/projectStore.svelte";
   import { isFailure } from "../../lib/types";
@@ -39,6 +42,47 @@
     }
   }
   onMount(() => void loadImage());
+
+  // resource caps: every change is written at once, like the rest of the settings
+  let limits = $state<SandboxLimits | null>(null);
+  let drafts = $state<Record<NumericLimit, string>>({ cpus: "", memory_mb: "", pids: "" });
+  let errors = $state<Record<NumericLimit, string | null>>({ cpus: null, memory_mb: null, pids: null });
+  let limitsError = $state("");
+  let savedKey = $state("");
+
+  function fill(next: SandboxLimits) {
+    limits = next;
+    drafts = { cpus: String(next.cpus), memory_mb: String(next.memory_mb), pids: String(next.pids) };
+  }
+
+  async function loadLimits() {
+    const r = await runSandboxLimits(root);
+    if (isFailure(r)) limitsError = r.error;
+    else {
+      limitsError = "";
+      fill(r);
+    }
+  }
+  onMount(() => void loadLimits());
+
+  async function save(change: Partial<SandboxLimits>, key: string) {
+    const r = await runSandboxLimits(root, change);
+    if (isFailure(r)) {
+      limitsError = r.error;
+      return;
+    }
+    limitsError = "";
+    fill(r);
+    savedKey = key;
+    setTimeout(() => { if (savedKey === key) savedKey = ""; }, 1600);
+  }
+
+  function commit(key: NumericLimit, raw: string | number) {
+    const error = limitError(key, raw);
+    errors = { ...errors, [key]: error };
+    if (error || !limits || parseLimit(raw) === limits[key]) return;
+    void save({ [key]: parseLimit(raw) }, key);
+  }
 
   async function pull() {
     if (pulling) return;
@@ -115,5 +159,38 @@
         </div>
       {/if}
     </SettingRow>
+    <SettingRow
+      name="Ресурсы"
+      hint="Сколько одна песочница может взять у компьютера. Встроенная однопоточная, ей важна только память"
+      changed={limits ? !isDefault(limits) : null}
+      onreset={() => void save({ ...LIMIT_DEFAULTS }, "reset")}
+    >
+      {#if limitsError}
+        <div class="snote err" role="alert">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 8v5M12 16v.01" /></svg>
+          <span class="n-title">Не удалось прочитать или сохранить лимиты</span>
+          <code class="core">{limitsError}</code>
+          <div class="n-act"><button class="btn btn-sm" type="button" onclick={loadLimits}>Повторить</button></div>
+        </div>
+      {:else if !limits}
+        <span class="stat muted" role="status"><svg class="spin m-spin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /></svg>читаем лимиты…</span>
+      {:else}
+        <div class="limits">
+          <Field label="Ядра" mono type="number" bind:value={drafts.cpus} error={errors.cpus} onblur={() => commit("cpus", drafts.cpus)} onkeydown={(e) => e.key === "Enter" && commit("cpus", drafts.cpus)} />
+          <Field label="Память, МБ" mono type="number" bind:value={drafts.memory_mb} error={errors.memory_mb} onblur={() => commit("memory_mb", drafts.memory_mb)} onkeydown={(e) => e.key === "Enter" && commit("memory_mb", drafts.memory_mb)} />
+          <Field label="Процессы" mono type="number" bind:value={drafts.pids} error={errors.pids} onblur={() => commit("pids", drafts.pids)} onkeydown={(e) => e.key === "Enter" && commit("pids", drafts.pids)} />
+        </div>
+        <div class="line pip">
+          <Toggle label="pip во встроенной песочнице" checked={limits.wasi_pip} onchange={(v) => void save({ wasi_pip: v }, "pip")} />
+          <span class="desc">pip install чистых Python-пакетов с PyPI. Пакеты качает это приложение, сама песочница остаётся без сети</span>
+        </div>
+        {#if savedKey}<span class="saved" role="status">сохранено</span>{/if}
+      {/if}
+    </SettingRow>
   </div>
 </section>
+
+<style>
+  .limits { display: grid; grid-template-columns: repeat(3, minmax(0, 140px)); gap: var(--space-3); }
+  .pip { align-items: flex-start; flex-wrap: nowrap; }
+</style>

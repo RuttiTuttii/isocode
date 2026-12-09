@@ -250,6 +250,8 @@ export function shortError(text: string, n = 260): string {
 // ---- argument lists
 const R = (root: string) => ["--root", root];
 export const args = {
+  // "--" keeps a file name that starts with a dash from being read as a flag
+  filesAct: (action: "open" | "reveal", root: string, path: string): string[] => ["files", action, ...R(root), "--json", "--", path],
   memoryList: (root: string): string[] => ["memory", "list", ...R(root), "--all", "--json"],
   memoryAdd: (root: string, scope: MemoryScope, text: string): string[] => ["memory", "add", ...R(root), eq("--scope", scope), eq("--text", text), "--json"],
   memoryEdit: (root: string, id: string, text: string): string[] => ["memory", "edit", id, ...R(root), eq("--text", text), "--json"],

@@ -192,7 +192,21 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 `harness sandbox status --root R --json [--backend B]`
 
 - **ok:** `{"ok": true, "active": "wasi", "configured": "auto", "docker": null, "wasi": true,
-  "wasi_assets": "<path>", "wasi_commands": ["python", "pytest", ...], "note": "..."}`; exit 1 when nothing is available.
+  "wasi_assets": "<path>", "wasi_commands": ["python", "pytest", ...],
+  "limits": {"cpus": 2.0, "memory_mb": 1024, "pids": 256, "wasi_pip": true}, "note": "..."}`; exit 1 when nothing is available.
+
+---
+
+## sandbox limits
+
+`harness sandbox limits --root R --json [--cpus N] [--memory-mb N] [--pids N] [--pip on|off]`
+
+- without flags it reads, with flags it validates and writes the `sandbox` section of `config.yaml`.
+- **ok:** `{"ok": true, "cpus": 1.5, "memory_mb": 768, "pids": 256, "wasi_pip": true, "changed": ["cpus", "memory_mb"]}`
+- **error:** `{"ok": false, "error": "bad value for cpus: Input should be greater than 0"}`, exit 2. ranges: cpus 0 < N <= 64,
+  memory 128..262144 MB, pids 16..65536.
+- docker gets `--cpus`, `--memory` with `--memory-swap` equal to it and `--pids-limit`. when the runtime has no cgroup cpu
+  controller (rootless podman) the container starts without the cpu cap, memory and process caps stay.
 
 ---
 
@@ -248,14 +262,16 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 
 ## chat
 
-`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--web auto|on|off] [--context-window N] [--auto-compact on|off] [--history on|off] [--backend B] [--max-steps 20]`
+`harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--web auto|on|off] [--context-window N] [--auto-compact on|off] [--history on|off] [--backend B] [--max-steps 20] [--max-agents N]`
 
-- the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
+- the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `send_file`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
 - `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
 - `--events`: machine mode for the desktop ui, ndjson events on stdout and json commands on stdin, protocol in `docs/UI_EVENTS.md` section 7. implies `--json`: a startup failure is the usual `{"ok": false, ...}` envelope with exit 2.
 - past chats, see `docs/CHATS.md`: with `--history on` (default) the chat is saved in the project database, the first line printed is `[chat:xxxxxxxx]` (stderr under `--json`, the id is also the `chat` field of the json answer). once another saved chat exists the model gets `chat_search(query, limit?)` and `chat_open(chat, lines?)`. there is no resume.
 - context and compaction, see `docs/CONTEXT.md`: `/context` prints the window by segment, `/compact [focus]` and automatic compaction replace older messages by a summary, `/compact-model` chooses the model that writes it (asked once before the first compaction in a terminal, saved in `$HARNESS_HOME/compact.json`). `--context-window` overrides the provider's `context_window` (config field, 0 = unknown, then 128000). under `--json` the payload gains `context`: `{window, used_estimate, measured_last_request, free, reserve, compact_at, deferred_mcp_tokens, estimate: true, segments: [{name, tokens, detail}], usage: {chat|compaction: {input, output, calls}}}`. every number is an estimate (characters / 4) except `measured_last_request` and `usage`, which come from the provider.
+- attachments, see `docs/ATTACHMENTS.md`: with `--events` the `send` command takes `attachments: [{name, mime, data(base64)}]` (10 MB per file, 25 MB and 10 files per message). files are saved under `<project>/.harness/uploads/<chat>/`; pictures (png, jpeg, gif, webp, by magic bytes) reach the model as images, utf-8 text up to 200 KB is inlined, other files are described by name and size. a limit hit closes the turn with `message not sent: ...` and nothing is sent. a provider 400 that names images ends the turn with an error instead of dropping the picture.
 - skills and inputs, see `docs/SKILLS.md`: `skill_load(name, file?)` is registered when at least one skill is `on`, and the one-line listing of every `on` skill rides in the system prompt (3000 characters at most). `/skill:name request`, `/command args` and `@path` in the message are expanded before the model sees it; the person's typed text is what `remember` quotes are checked against. an unusable command (unknown skill, switched off, unknown `/word`) exits 2 in one-shot mode and prints the reason in the interactive prompt without sending anything to the model.
+- sub-agents, see `docs/AGENTS.md`: the tool `agent_run(description, prompt, kind?, model?)` runs a child chat loop (`explore` reads only, `general` has the parent's tools minus `ask_user`, `show_user`, `remember`, `recall`, `todo_write` and `agent_run`). several `agent_run` calls in one answer run in parallel, at most `--max-agents N` at once (1..16, default `agents.max_parallel` in the config, 3), the rest queue; results keep the order of the calls. child tokens are billed to the chat as `usage` kind `agent`, and `--events` carries `agent_started`, `agent_finished` and child events tagged with `agent_id` (`docs/UI_EVENTS.md` section 7). `--max-agents` outside 1..16 exits 2.
 - mcp: with a `$HARNESS_HOME/mcp.json` the model also gets `tool_search`, `mcp_call` and `mcp_servers` for external stdio and http servers, see `docs/MCP.md`. no file means no mcp tools, a broken file only prints `mcp warning: ...`.
 - memory: the system prompt carries the enabled entries of the global memory (`$HARNESS_HOME/memory/global.json`) and the project memory (`<root>/.harness/memory/project.json`), capped at 3000 characters. an entry made by `remember` with a `quote` is stored as `user_said` only when the quote is an exact piece of something typed in the chat, otherwise as `inferred`.
 - `--tools auto` (default) sends the tools as json schemas and reads structured calls for `openai` and `anthropic` providers, and uses fenced ```tool blocks for the rest. `native` and `text` force one. the ollama adapter refuses native calls on purpose, and a fallback chain that lands on it fails with a 400 instead of running without tools.
@@ -352,6 +368,8 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 ## files
 
 `harness files --root R --query=Q [--limit=20] [--json]` -> `{"ok": true, "items": [{"path", "kind": "file|dir", "bytes"}]}`. project file names for `@` completion: a name that starts with the query comes first, shallow paths before deep ones, folders end with `/`, protected files and vendored folders are never listed.
+
+`harness files open PATH [--root R] [--json]` and `harness files reveal PATH [--root R] [--json]` -> `{"ok": true, "action": "open|reveal", "path": "out/report.pdf", "opener": "xdg-open|gio|open|explorer|startfile"}`. `PATH` is relative to the project root (`--root`, default `.`). the path is resolved first and has to stay inside the project: `..`, absolute paths and symlinks that leave the project are refused, a missing path is refused. failure: `{"ok": false, "error": "..."}`, exit 2. `open` hands the file to the system app (linux `xdg-open`, macOS `open`, windows `os.startfile`), `reveal` shows it in the file manager (linux `gio open` on the parent folder, `xdg-open` when there is no `gio`; macOS `open -R`; windows `explorer /select,`). files that can run as a program (`.exe`, `.bat`, `.sh`, `.app`, `.desktop`, `.lnk` and similar) are not opened, only revealed. the opener is started detached and the command waits at most 2 seconds for an early failure. `harness files --query Q` without an action keeps working. details: `docs/FILES.md`.
 
 ---
 

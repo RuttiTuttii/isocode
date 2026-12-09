@@ -1,10 +1,12 @@
 // the shape of the chat process as the rest of the ui sees it, and the command line that starts it. no runtime imports, so node tests load it
 
+import type { Attached } from "./attachments";
 import type { StreamEvent } from "./events";
 import type { RunMode } from "./uiTypes";
 
 export interface ChatCore {
-  send(text: string): void;
+  // files travel base64 inside the command, the core checks the limits again
+  send(text: string, files?: Attached[]): void;
   // answers null: the person skipped the questions
   answer(id: string, answers: Record<string, string> | null): void;
   compact(focus?: string): void;
@@ -42,14 +44,19 @@ export interface ChatFlags {
   autoCompact: boolean;
   // save the chat in the project database (needed for chat_search)
   history: boolean;
+  // sub-agents running at once, 1..16
+  maxAgents: number;
 }
-export const DEFAULT_FLAGS: ChatFlags = { window: 0, autoCompact: true, history: true };
+export const DEFAULT_MAX_AGENTS = 3;
+export const DEFAULT_FLAGS: ChatFlags = { window: 0, autoCompact: true, history: true, maxAgents: DEFAULT_MAX_AGENTS };
 
 export function flagArgs(flags: ChatFlags): string[] {
   return [
     ...(flags.window > 0 ? [eq("--context-window", String(Math.round(flags.window)))] : []),
     ...(flags.autoCompact ? [] : [eq("--auto-compact", "off")]),
     ...(flags.history ? [] : [eq("--history", "off")]),
+    // always sent: the setting here wins over agents.max_parallel of the project config
+    eq("--max-agents", String(Math.min(16, Math.max(1, Math.round(flags.maxAgents))))),
   ];
 }
 

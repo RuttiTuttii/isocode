@@ -133,7 +133,7 @@
 второй источник событий рядом с конвейером задач. приложение держит **один долгоживущий процесс на открытый проект**: события идут из его stdout, команды в stdin. вся реализация в `src/harness/tools/events.py`, на стороне ui это `ui/src/lib/chatCore.ts` (процесс), `chatReducer.ts` (события в блоки), `mocks/chat-stub.ts` (тот же протокол для браузерного превью).
 
 ```
-запуск: harness chat --events --root R --mode=strict|direct [--provider=P --model=M] [--context-window=N --auto-compact=off --history=off]
+запуск: harness chat --events --root R --mode=strict|direct [--provider=P --model=M] [--context-window=N --auto-compact=off --history=off --max-agents=N]
 
 ядро ──stdout──► {"v":1,"seq":N,"ts":"...","type":"...",...}\n   по одному объекту в строке, как у `harness stream`
 ядро ◄──stdin─── {"cmd":"send","text":"..."}\n
@@ -148,11 +148,12 @@
 | `chat_started` | `chat`, `mode`, `tools` (`native` или `text`), `provider`, `model`, `window`, `history`, `mcp`, `skills` | заголовок, режим, окно для кольца контекста |
 | `slash` | `items`: `{kind: skill\|command\|builtin, name, description, tokens?, disabled?}` | палитра по `/` |
 | `files` | `query`, `items`: `{path, kind: file\|dir, bytes}` | подсказки по `@` |
-| `turn_started` | `text` | открывает ход агента |
-| `text_delta` | `text`, `final` | блок текста (целиком, потока по символам пока нет) |
-| `tool_call_started` | `call_id`, `server` (`builtin`), `tool`, `args` (до 200 символов) | строка вызова, для `mcp_call` блок mcp с настоящими именами из аргументов |
-| `tool_call_finished` | `call_id`, `ok`, `fallback`, `error`, `result` (до 8 строк), `duration_ms` | статус строки |
+| `turn_started` | `text`, `attachments?`: `{name, path, size, kind: image\|text\|binary, mime}` | открывает ход агента. `attachments` есть, если к сообщению приложены файлы (без содержимого), см. [ATTACHMENTS.md](ATTACHMENTS.md) |
+| `text_delta` | `text`, `final`, у субагента ещё `agent_id` | блок текста (целиком, потока по символам пока нет); с `agent_id` текст идёт внутрь блока агента |
+| `tool_call_started` | `call_id`, `server` (`builtin`), `tool`, `args` (до 200 символов), у вызова субагента ещё `agent_id` | строка вызова, для `mcp_call` блок mcp с настоящими именами из аргументов; с `agent_id` строка уходит внутрь блока агента |
+| `tool_call_finished` | `call_id`, `ok`, `fallback`, `error`, `result` (до 8 строк), `duration_ms`, у субагента ещё `agent_id` | статус строки |
 | `snippet` | `kind`, `title`, `source`, `sha`, `numbers`, `lines`, `truncated` | сворачиваемый сниппет, строки содержат ANSI |
+| `file_shared` | `path`, `name`, `bytes`, `mime`, `sha256` (12 символов), `note`, `preview` | карточка файла с кнопками «Открыть» и «Показать в папке» |
 | `todo` | `items`: `{content, status}` | один список на ход, обновляется на месте |
 | `ask_requested` | `id`, `questions` | форма вопросов, **ядро ждёт** команду `answer` |
 | `memory_used` | `entries`: `{id, scope, source, text, quote}` | чип «из памяти» в начале хода |
@@ -162,7 +163,9 @@
 | `command_used` | `name` | сработала команда `/имя` |
 | `checkpoint_saved`, `checkpoint_restored` | `checkpoint`, `files` (+ `removed`, `safety`) | чип точки отката |
 | `job_started`, `job_output`, `job_finished` | `job`, `ref`, `cmd` / `text` / `code`, `killed`, `seconds` | живой терминал фоновой задачи |
-| `usage` | `input`, `output`, `model`, `kind` (`chat` или `compaction`), `window`, `used` | счётчик токенов и кольцо, сжатие кольцо не двигает |
+| `agent_started` | `agent_id`, `description`, `kind` (`explore` или `general`), `model` | вложенный блок субагента, приходит, когда агент реально стартовал (ожидающие в очереди не видны) |
+| `agent_finished` | `agent_id`, `ok`, `summary` (до 200 символов), `tool_calls`, `tokens` (вход плюс выход), `tokens_in`, `tokens_out`, `seconds`, `error` | закрывает блок: статус, счётчики |
+| `usage` | `input`, `output`, `model`, `kind` (`chat`, `compaction` или `agent`), `window`, `used`, у `agent` ещё `agent_id` | счётчик токенов и кольцо, сжатие и агенты кольцо не двигают |
 | `context` | `report` (поля как в `docs/CONTEXT.md`) | поповер кольца, приходит после каждого хода и по команде |
 | `compact_choice_requested` | `provider`, `current`, `models` | плашка выбора модели, **ядро ждёт** команду `compact_choice` |
 | `compaction`, `compaction_failed` | `auto`, `before`, `after`, `model` / `error` | строка в потоке |
@@ -171,20 +174,26 @@
 | `mode_changed` | `mode` | переключатель режима |
 | `turn_finished` | `status` (`ok`, `error`, `stopped`), `error`, `seconds`, `tokens_in`, `tokens_out`, `model` | подпись под ответом, метка агента |
 
+`file_shared` приходит из тула `send_file`. `path` относительный к корню проекта, файл существует и лежит внутри проекта. `preview` это `null`, `{"kind": "image", "url": "data:image/png;base64,..."}` (png, jpeg, gif, webp до 2 МБ, svg не превьюится) или `{"kind": "text", "lines": [...], "truncated": bool}` (первые 20 строк текстового файла, секреты вычищены). открытие файла идёт отдельным вызовом `harness files open|reveal`, не через этот канал.
+
 неизвестные типы ui игнорирует: так новые версии ядра не ломают старые сборки.
+
+### субагенты
+
+тул `agent_run` запускает дочерний цикл, описание в [AGENTS.md](AGENTS.md). порядок событий одного агента: собственный `tool_call_started` родителя для `agent_run` (без `agent_id`, ui его не рисует, строку заменяет блок агента), `agent_started`, события дочернего с тем же `agent_id` (`tool_call_started`, `tool_call_finished`, `text_delta`, `usage` с `kind: agent`), `agent_finished`, `tool_call_finished` родителя для `agent_run`. агенты одного ответа идут параллельно, их события перемешаны, `agent_id` (`a1`, `a2` ... в пределах чата) разводит их. `agent_finished` приходит всегда, и после ошибки, и после `stop` (тогда `ok: false`, `error: "stopped by the person"`). события дочернего вне этого списка (`snippet`, `compaction`, `memory_*`) наружу не идут. фоновые задачи дочернего (`job_*`) приходят без `agent_id`.
 
 ### команды ui -> ядро
 
 | cmd | поля | что делает |
 |---|---|---|
-| `send` | `text` | новое сообщение. `/skill:имя`, `/команда` и `@файл` раскрывает ядро. сообщение во время работы встаёт в очередь |
+| `send` | `text`, `attachments?`: `[{name, mime, data}]` (`data` это base64) | новое сообщение. `/skill:имя`, `/команда` и `@файл` раскрывает ядро. сообщение во время работы встаёт в очередь. с `attachments` текст может быть пустым. лимиты и что получает модель: [ATTACHMENTS.md](ATTACHMENTS.md). превышение лимита закрывает ход ошибкой `message not sent: ...` (`turn_started`, затем `turn_finished` со `status: error`), модель сообщения не видит |
 | `answer` | `id`, `answers` (объект) или `null` | ответ на `ask_requested`, `null` значит «пропустить» |
 | `compact` | `focus` | сжать историю сейчас |
 | `compact_choice` | `provider`, `model` (`null` значит «модель чата, ничего не сохранять») | ответ на плашку |
 | `context` | | прислать отчёт |
 | `slash` | | прислать палитру |
 | `files` | `query` | прислать подсказки файлов |
-| `stop` | | закончить ход на ближайшем безопасном шаге (между вызовами модели и тулов, идущий вызов не прерывается), освобождает ожидание ответа |
+| `stop` | | закончить ход на ближайшем безопасном шаге (между вызовами модели и тулов, идущий вызов не прерывается), освобождает ожидание ответа. то же событие останавливает всех дочерних агентов |
 | `set_mode` | `mode` | сменить `strict` и `direct` на лету, фоновые задачи старой песочницы завершаются |
 | `quit` | | завершить процесс. конец stdin делает то же |
 
@@ -196,3 +205,4 @@
 * `stop` не обрывает запрос к модели и выполняющуюся команду, только не даёт начаться следующему шагу
 * история чата нужна ядру только для поиска, продолжить чат после перезапуска процесса нельзя
 * события чата не пишутся в таймлайн задач (`record_event`)
+* вложения идут base64 внутри одной строки stdin: файл на 10 МБ это строка около 13 МБ, а ядро читает её целиком

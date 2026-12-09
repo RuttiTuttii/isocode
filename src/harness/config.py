@@ -132,6 +132,13 @@ class SandboxConfig(BaseModel):
     image_sha256: str = ""
     network: str = "none"
     worktrees_dir: str = ".harness/worktrees"
+    # resource caps of one sandbox. cpus: docker --cpus, vm vcpus (rounded up); the built-in sandbox is one thread.
+    # memory_mb: docker --memory without extra swap, vm guest ram, built-in sandbox heap. pids: docker --pids-limit
+    cpus: float = Field(default=2.0, gt=0, le=64)
+    memory_mb: int = Field(default=1024, ge=128, le=262144)
+    pids: int = Field(default=256, ge=16, le=65536)
+    # pip install in the built-in sandbox: the host fetches pure-python wheels from PyPI, the sandbox stays offline
+    wasi_pip: bool = True
 
 
 class CloudConfig(BaseModel):
@@ -146,11 +153,17 @@ class McpConfig(BaseModel):
     ida_command: list[str] = Field(default_factory=list)
 
 
+class AgentsConfig(BaseModel):
+    # sub-agents of one chat that run at once, the rest wait in a queue (harness chat --max-agents overrides)
+    max_parallel: int = Field(default=3, ge=1, le=16)
+
+
 class HarnessConfig(BaseModel):
     # this is the whole validated config, pass me around, not dicts
     project: ProjectConfig = ProjectConfig()
     providers: list[ProviderConfig] = Field(default_factory=list)
     concurrency: ConcurrencyConfig = ConcurrencyConfig()
+    agents: AgentsConfig = AgentsConfig()
     database: DatabaseConfig = DatabaseConfig()
     sandbox: SandboxConfig = SandboxConfig()
     mcp: McpConfig = McpConfig()

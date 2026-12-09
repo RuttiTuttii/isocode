@@ -6,7 +6,14 @@ import time
 
 import httpx
 
-from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError, ToolCallRequest
+from harness.providers.base import (
+    CHAT_TIMEOUT_S,
+    ChatMessage,
+    ChatRequest,
+    ChatResponse,
+    ProviderError,
+    ToolCallRequest,
+)
 
 # anthropic wants this version header, otherwise it 400s
 _ANTHROPIC_VERSION = "2023-06-01"
@@ -30,6 +37,12 @@ def wire_messages(messages: list[ChatMessage]) -> list[dict]:
             blocks: list[dict] = [{"type": "text", "text": m.content}] if m.content else []
             blocks += [{"type": "tool_use", "id": c.id, "name": c.name, "input": c.args} for c in m.tool_calls]
             out.append({"role": "assistant", "content": blocks})
+        elif m.images:
+            # anthropic advises pictures before the text of the same message
+            blocks = [{"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.data}} for i in m.images]
+            if m.content:
+                blocks.append({"type": "text", "text": m.content})
+            out.append({"role": m.role, "content": blocks})
         else:
             out.append({"role": m.role, "content": m.content})
     return out
@@ -75,7 +88,7 @@ class AnthropicAdapter:
             # no list is fine, scraper has hardcoded fallbacks
             return []
 
-    def chat(self, request: ChatRequest, timeout_s: float = 60.0) -> ChatResponse:
+    def chat(self, request: ChatRequest, timeout_s: float = CHAT_TIMEOUT_S) -> ChatResponse:
         # anthropic splits system out, so peel it off first
         system_parts = [m.content for m in request.messages if m.role == "system"]
         rest: list[ChatMessage] = [m for m in request.messages if m.role != "system"]

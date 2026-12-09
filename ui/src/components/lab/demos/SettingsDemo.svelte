@@ -36,7 +36,7 @@
   let mcpChecking = $state<string | null>(null);
   let mcpError = $state<string | null>(null);
 
-  let ctx = $state<ContextSettings>(s0 === "other" ? { window: 0, autoCompact: false, compactModel: "retired/old-model", saveChats: false } : F.CTX_SETTINGS);
+  let ctx = $state<ContextSettings>(s0 === "other" ? { window: 0, autoCompact: false, compactModel: "retired/old-model", saveChats: false, maxAgents: 1 } : F.CTX_SETTINGS);
 
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 </script>
