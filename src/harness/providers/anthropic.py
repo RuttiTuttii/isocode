@@ -6,7 +6,14 @@ import time
 
 import httpx
 
-from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError, ToolCallRequest
+from harness.providers.base import (
+    CHAT_TIMEOUT_S,
+    ChatMessage,
+    ChatRequest,
+    ChatResponse,
+    ProviderError,
+    ToolCallRequest,
+)
 
 # anthropic wants this version header, otherwise it 400s
 _ANTHROPIC_VERSION = "2023-06-01"
@@ -81,7 +88,7 @@ class AnthropicAdapter:
             # no list is fine, scraper has hardcoded fallbacks
             return []
 
-    def chat(self, request: ChatRequest, timeout_s: float = 60.0) -> ChatResponse:
+    def chat(self, request: ChatRequest, timeout_s: float = CHAT_TIMEOUT_S) -> ChatResponse:
         # anthropic splits system out, so peel it off first
         system_parts = [m.content for m in request.messages if m.role == "system"]
         rest: list[ChatMessage] = [m for m in request.messages if m.role != "system"]

@@ -10,6 +10,10 @@ from pydantic import BaseModel, Field
 Role = Literal["system", "user", "assistant", "tool"]
 
 
+# one model answer may take minutes: slow upstreams hold the first request of a session for up to a minute
+CHAT_TIMEOUT_S = 180.0
+
+
 class ToolCallRequest(BaseModel):
     # one native tool call, protocol-neutral so a fallback to another provider can replay the history
     id: str
@@ -91,7 +95,7 @@ class ProviderAdapter(Protocol):
         # cheap liveness check, used by doctor and circuit breaker
         ...
 
-    def chat(self, request: ChatRequest, timeout_s: float = 60.0) -> ChatResponse:
+    def chat(self, request: ChatRequest, timeout_s: float = CHAT_TIMEOUT_S) -> ChatResponse:
         # blocking call for now, async comes later with the pool
         ...
 

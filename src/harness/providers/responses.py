@@ -17,6 +17,7 @@ import httpx
 
 from harness.chatgpt_auth import AuthError, NeedLogin, parse_model_list
 from harness.providers.base import (
+    CHAT_TIMEOUT_S,
     ChatMessage,
     ChatRequest,
     ChatResponse,
@@ -237,7 +238,7 @@ class ResponsesAdapter:
         except StreamFailure as exc:
             raise ProviderError(self.name, f"stream failed ({exc.code or 'no code'}): {exc.body[:300]}") from exc
 
-    def chat(self, request: ChatRequest, timeout_s: float = 60.0) -> ChatResponse:
+    def chat(self, request: ChatRequest, timeout_s: float = CHAT_TIMEOUT_S) -> ChatResponse:
         payload = self._payload(request)
         started = time.monotonic()
         token = self._token()

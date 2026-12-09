@@ -9,8 +9,15 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from harness.providers.base import ChatMessage, ChatRequest, ChatResponse, ProviderError, ToolCallRequest, ToolSpec
-
+from harness.providers.base import (
+    CHAT_TIMEOUT_S,
+    ChatMessage,
+    ChatRequest,
+    ChatResponse,
+    ProviderError,
+    ToolCallRequest,
+    ToolSpec,
+)
 
 # a base url that already names its api version (/v1, /v1beta/openai, /api/openai) keeps it,
 # a bare host gets /v1 like before
@@ -118,7 +125,7 @@ class OpenAIAdapter:
             # broken json or offline host, just admit we got nothing
             return []
 
-    def chat(self, request: ChatRequest, timeout_s: float = 60.0) -> ChatResponse:
+    def chat(self, request: ChatRequest, timeout_s: float = CHAT_TIMEOUT_S) -> ChatResponse:
         # translate our contract into openai wire format, then back
         payload = {
             "model": request.model,
