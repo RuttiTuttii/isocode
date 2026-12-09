@@ -390,7 +390,10 @@ def test_the_packaged_build_runs_the_bootstrap_through_its_hidden_command(tmp_pa
 
     import harness
 
-    env = {"PYTHONPATH": str(Path(harness.__file__).resolve().parents[1]), "PATH": os.environ.get("PATH", "")}
+    from harness.sandbox.runner import _script_env
+
+    # the same bare environment the core gives a script (on windows it keeps SYSTEMROOT, without it sockets fail to load)
+    env = {**_script_env(), "PYTHONPATH": str(Path(harness.__file__).resolve().parents[1]), "PATH": os.environ.get("PATH", "")}
     proc = subprocess.Popen([sys.executable, "-m", "harness", "codemode-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, cwd=tmp_path)
     init = {"t": "init", "code": "print('from the worker')\nreturn 7", "tools": {}, "timeout": 20, "capture": 1000}
     # stdin stays open until the answer is read: the worker exits as soon as the core hangs up
