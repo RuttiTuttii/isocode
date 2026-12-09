@@ -13,6 +13,7 @@
   import TaskCard from "./TaskCard.svelte";
   import Delegation from "./Delegation.svelte";
   import AgentBlock from "./blocks/AgentBlock.svelte";
+  import ScriptBlock from "./blocks/ScriptBlock.svelte";
   import AskForm from "./blocks/AskForm.svelte";
   import CheckpointChip from "./blocks/CheckpointChip.svelte";
   import CompactionNotice from "./blocks/CompactionNotice.svelte";
@@ -60,6 +61,7 @@
     {:else if block.kind === "task"}<TaskCard {block} />
     {:else if block.kind === "delegation"}<Delegation {block} {oninspect} {onpick} {onmerge} {onstop} />
     {:else if block.kind === "agent"}<AgentBlock data={block} {oninspect} {onpick} {onmerge} {onstop} />
+    {:else if block.kind === "script"}<ScriptBlock data={block} {oninspect} {onpick} {onmerge} {onstop} />
     {:else if block.kind === "toolcall"}<ToolCallRow data={block} />
     {:else if block.kind === "snippet"}<SnippetBlock data={block.data} onopen={onopenfile} />
     {:else if block.kind === "file"}<FileCard data={block.data} onopen={async (p) => void (await onopenfile?.(p))} onreveal={onrevealfile} />

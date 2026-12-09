@@ -18,6 +18,7 @@ from harness.skills import SkillManager
 from harness.stream import clip_lines, redact
 from harness.tools import compact as cmp
 from harness.tools.chats import ChatStore
+from harness.tools.codemode import SCRIPT_DENIED, code_mode_blocker
 from harness.tools.context import DEFAULT_WINDOW, ContextReport, build_report, keep_recent_for, reserve_for
 from harness.tools.memory import memory_block
 from harness.tools.protocol import _BLOCK, ToolCall, ToolFormatError, format_result, parse_tool_calls
@@ -121,6 +122,8 @@ class ChatLoop:
     cancel: threading.Event | None = None
     # sub-agents of one answer that run at once, the rest wait in a queue
     max_agents: int = DEFAULT_MAX_AGENTS
+    # code mode: the model gets run_script and writes python that calls the tools, set through set_code_mode
+    code_mode: bool = False
     # sub-agent threads hand their tokens over while the loop records its own
     _usage_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
@@ -142,15 +145,46 @@ class ChatLoop:
         ctx.chat = self.session
         if self.registry.agents is not None:
             self.registry.agents.parent = self
+        if self.registry.scripts is not None:
+            self.registry.scripts.loop = self
+
+    def set_code_mode(self, on: bool) -> str:
+        # switches code mode on the fly; returns "" or the reason it cannot be on. the tool set and the prompt of a chat
+        # that never turns it on stay exactly as they were
+        hub = self.registry.scripts
+        if not on:
+            if hub is not None:
+                hub.uninstall(self.registry)
+            self.code_mode = False
+            return ""
+        if hub is None:
+            return "code mode is not wired into this chat"
+        reason = code_mode_blocker(self.registry.ctx.runner)
+        if reason:
+            return reason
+        hub.install(self.registry)
+        self.code_mode = True
+        return ""
+
+    def _model_tool_names(self) -> list[str] | None:
+        # in code mode the model sees run_script and the tools a script cannot call, everything else is behind the script
+        if not self.code_mode:
+            return None
+        return [n for n in self.registry.names() if n in SCRIPT_DENIED]
+
+    def _visible_specs(self) -> list[Any]:
+        return self.registry.specs(only=self._model_tool_names())
 
     def _parts(self) -> dict[str, str]:
         prompt = self.system_prompt or (NATIVE_PROMPT if self.native else SYSTEM_PROMPT)
         if self.registry.agents is not None:
             prompt += AGENT_HINT
+        if self.code_mode and self.registry.scripts is not None:
+            prompt += self.registry.scripts.prompt_hint()
         # in native mode the schemas already describe the tools, listing them again would only cost tokens
         return {
             "prompt": prompt,
-            "listing": "" if self.native else self.registry.prompt(),
+            "listing": "" if self.native else self.registry.prompt(only=self._model_tool_names()),
             "skills": self.skills.block() if self.skills else "",
             "memory": memory_block(self.registry.ctx.memory),
         }
@@ -163,10 +197,17 @@ class ChatLoop:
     def context_report(self) -> ContextReport:
         parts = self._parts()
         if self.native:
-            tools = {s.name: json.dumps(s.model_dump(), ensure_ascii=False) for s in self.registry.specs()}
+            tools = {s.name: json.dumps(s.model_dump(), ensure_ascii=False) for s in self._visible_specs()}
         else:
-            lines = parts["listing"].splitlines()[1:]
-            tools = {m.group(1): line for line in lines if (m := re.match(r"^- (\w+)\(", line))}
+            tools: dict[str, str] = {}
+            last = ""
+            for line in parts["listing"].splitlines()[1:]:
+                if m := re.match(r"^- (\w+)\(", line):
+                    last = m.group(1)
+                    tools[last] = line
+                elif last:
+                    # a tool whose doc runs over several lines (run_script) keeps them in its own segment
+                    tools[last] += "\n" + line
         deferred = sum(len(json.dumps(tool, ensure_ascii=False)) // 4 for tool in self.mcp.cached_tools()) if self.mcp else 0
         totals: dict[str, dict[str, int]] = {}
         for row in self.usage_log:
@@ -223,6 +264,19 @@ class ChatLoop:
     def _is_overflow(exc: ProviderError) -> bool:
         return exc.status in (400, 413) and bool(re.search(r"context|too many tokens|maximum.*length|token limit|too long", str(exc), re.I))
 
+    def _take_images(self) -> list[ImagePart]:
+        # pictures that tools (read_file) queued during this step
+        ctx = self.registry.ctx
+        taken, ctx.images[:] = list(ctx.images), []
+        return taken
+
+    def _attach_tool_images(self) -> None:
+        # a tool result is text, so the pictures follow as their own message right after the results
+        pictures = self._take_images()
+        if pictures:
+            names = ", ".join(i.name or i.mime for i in pictures)
+            self.history.append(ChatMessage(role="user", content=f"[picture from read_file: {names}]", images=pictures))
+
     @staticmethod
     def _is_image_refusal(exc: ProviderError) -> bool:
         # decided by what the provider says about the request, never by the model name
@@ -234,20 +288,31 @@ class ChatLoop:
         for i, m in enumerate(self.history):
             if m.images:
                 dropped += len(m.images)
-                note = f"[{len(m.images)} image(s) were not sent: the model does not accept images]"
+                # name, type and size stay in the text, so the model still knows what the picture was
+                what = ", ".join(f"{i.name or 'image'} ({i.mime}, {len(i.data) * 3 // 4 // 1024} KB)" for i in m.images)
+                note = f"[{len(m.images)} image(s) were not sent: the model does not accept images: {what}]"
                 self.history[i] = m.model_copy(update={"images": [], "content": f"{m.content}\n\n{note}".strip()})
         return dropped
 
     def _chat(self) -> ChatResponse:
         request = ChatRequest(
             messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
-            tools=self.registry.specs() if self.native else [],
+            tools=self._visible_specs() if self.native else [],
         )
         try:
             return self.gateway.chat(self.provider, request)
         except ProviderError as exc:
             if any(m.images for m in self.history) and self._is_image_refusal(exc):
+                tool_only = all(not m.typed for m in self.history if m.images)
                 count = self._drop_images()
+                if tool_only:
+                    # pictures that a tool queued (read_file) are not the person's message: the text placeholder
+                    # replaces them and the step goes on, the model sees the size and the reason
+                    return self.gateway.chat(
+                        self.provider,
+                        ChatRequest(messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
+                                    tools=self.registry.specs() if self.native else []),
+                    )
                 raise ImagesRejected(
                     f"the model or provider does not accept images ({count} attached), the message was not answered. "
                     f"send it again without pictures or pick a model that sees them. provider said: {str(exc)[:300]}"
@@ -265,7 +330,7 @@ class ChatLoop:
         return self.gateway.chat(
             self.provider,
             ChatRequest(messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
-                        tools=self.registry.specs() if self.native else []),
+                        tools=self._visible_specs() if self.native else []),
         )
 
     def _target(self) -> tuple[str, str]:
@@ -372,6 +437,7 @@ class ChatLoop:
                 for call, body in zip(resp.tool_calls, bodies):
                     self._log("tool", body, call.name)
                     self.history.append(ChatMessage(role="tool", content=body, tool_call_id=call.id))
+                self._attach_tool_images()
                 # a stop during the calls leaves no dangling call: the unfinished ones were answered above
                 continue
             self.history.append(ChatMessage(role="assistant", content=resp.text))
@@ -391,7 +457,8 @@ class ChatLoop:
             results = self._run_calls(calls)
             for call, body in zip(calls, results):
                 self._log("tool", body, call.name)
-            self.history.append(ChatMessage(role="user", content="\n\n".join(results)))
+            pictures = self._take_images()
+            self.history.append(ChatMessage(role="user", content="\n\n".join(results), images=pictures))
         raise ChatLoopError(f"step limit reached ({self.max_steps}) without a final answer")
 
     def _run_calls(self, calls: list[ToolCall], bad: list[str] | None = None) -> list[str]:
@@ -420,11 +487,24 @@ class ChatLoop:
                 pool.shutdown(wait=True)
         return results
 
+    def observed_call(self, name: str, args: dict[str, Any], extra: dict[str, Any] | None = None) -> tuple[bool, str]:
+        # one tool call with its timeline events and the whole result text, no cut and no header: this is what a
+        # script gets back. `extra` (script_id) is added to both events
+        if self.cancel is not None and self.cancel.is_set():
+            return False, "stopped by the person"
+        return self._observe(ToolCall(name, args), "", extra or {})
+
     def _run(self, call: ToolCall, bad_args: str = "") -> str:
+        ok, text = self._observe(call, bad_args, {})
+        if len(text) > MAX_RESULT_CHARS:
+            text = text[:MAX_RESULT_CHARS] + f"\n[cut at {MAX_RESULT_CHARS} chars, ask for a narrower slice]"
+        return format_result(call.name, ok, text)
+
+    def _observe(self, call: ToolCall, bad_args: str, extra: dict[str, Any]) -> tuple[bool, str]:
         # observed wrapper around one tool call, the registry itself never raises
         call_id = uuid.uuid4().hex[:8]
         args_text = redact(json.dumps(call.args, default=str, ensure_ascii=False))[:200]
-        self._notify("tool_call_started", {"call_id": call_id, "server": "builtin", "tool": call.name, "args": args_text})
+        self._notify("tool_call_started", {"call_id": call_id, "server": "builtin", "tool": call.name, "args": args_text, **extra})
         started = time.monotonic()
         if bad_args:
             # the model sent arguments that are not a json object, tell it instead of running with empty ones
@@ -444,8 +524,7 @@ class ChatLoop:
                 "error": redact(result.error)[:200],
                 "result": clip_lines(text, max_lines=8, max_chars=160),
                 "duration_ms": int((time.monotonic() - started) * 1000),
+                **extra,
             },
         )
-        if len(text) > MAX_RESULT_CHARS:
-            text = text[:MAX_RESULT_CHARS] + f"\n[cut at {MAX_RESULT_CHARS} chars, ask for a narrower slice]"
-        return format_result(call.name, result.ok, text)
+        return result.ok, text

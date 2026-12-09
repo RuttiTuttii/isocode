@@ -271,7 +271,7 @@ def test_report_has_a_segment_per_source_and_counts_what_is_deferred(tmp_path: P
     names = [s.name for s in report.segments]
     assert names == ["system prompt", "tools", "mcp tools", "memory", "messages"]
     seg = {s.name: s for s in report.segments}
-    assert seg["tools"].detail == "6 tools" and seg["mcp tools"].detail == "3 tools" and seg["memory"].detail == "1 entries"
+    assert seg["tools"].detail == "7 tools" and seg["mcp tools"].detail == "3 tools" and seg["memory"].detail == "1 entries"
     assert report.deferred_mcp > 500 and report.measured == 500 and report.window == 50_000
     assert report.free == 50_000 - report.used - reserve_for(50_000)
     data = report.as_dict()

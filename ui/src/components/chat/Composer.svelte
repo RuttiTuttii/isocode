@@ -29,6 +29,8 @@
       slash: SlashItem[];
       mentions: MentionItem[];
       mode: RunMode;
+      // code mode is on in the core: a small mark next to the run mode
+      codeMode?: boolean;
       report: ContextReportData | null;
       compacting: boolean;
       onmode: (mode: RunMode) => void;
@@ -181,6 +183,7 @@
         <input bind:this={picker_} type="file" multiple hidden onchange={(e) => { void addFiles([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />
         <button type="button" class="clip m-press" onclick={() => picker_?.click()} aria-label="прикрепить файлы" title="Прикрепить файлы: картинки и любые файлы, перетащить или вставить из буфера"><Icon name="paperclip" size={16} /></button>
         <ModeSwitch mode={chat.mode} onchange={chat.onmode} disabled={busy} />
+        {#if chat.codeMode}<span class="codemark" title="Код-режим: модель работает через Python-скрипты. Выключается в настройках, раздел Контекст"><Icon name="terminal" size={12} />код</span>{/if}
       {/if}
     </div>
     <div class="right">
@@ -214,6 +217,7 @@
   .composer.drop { border-color: var(--accent-strong); background: var(--accent-soft); }
   .problem { margin: 0 0 var(--space-2); font-size: var(--fs-xs); color: var(--danger); }
   .clip { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-muted); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard); }
+  .codemark { display: inline-flex; align-items: center; gap: var(--space-1); height: 22px; padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent-text); font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: var(--tracking-label); }
   .clip:hover { background: var(--surface); color: var(--text); }
   .clip:focus-visible { box-shadow: var(--ring); }
   textarea:focus-visible { box-shadow: none; outline: none; }

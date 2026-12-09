@@ -13,7 +13,8 @@ from harness.stream import redact
 
 # csi sequences (colors, cursor moves), enough for compiler and test-runner output
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-_REF = re.compile(r"^(?:out#)?(\d+)$")
+# "out#3", "3" or a whole stub that starts with its ref ("out#3 cmd: ... exit 0"), as models pass it back
+_REF = re.compile(r"^\s*(?:out#)?(\d+)(?:\s|$)")
 
 STUB_CMD_MAX = 300
 STUB_FAIL_TAIL = 20

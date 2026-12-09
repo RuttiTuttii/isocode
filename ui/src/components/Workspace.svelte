@@ -366,6 +366,8 @@
   let compacting = $state(false);
   let plaque = $state<{ models: string[]; current: string; provider: string } | null>(null);
   let chatMode = $state<RunMode>(chatPrefs.value.mode);
+  // what the core says about code mode: the indicator in the composer follows this, not the setting
+  let codeModeOn = $state(chatPrefs.value.codeMode);
 
   function chatHost() {
     const base = makeHost();
@@ -377,8 +379,9 @@
         showMark("idle", true);
         chatCore?.context();
       },
-      started: (info: { mode: RunMode }) => {
+      started: (info: { mode: RunMode; codeMode: boolean }) => {
         chatMode = info.mode;
+        syncCodeMode(info.codeMode);
         chatCore?.slash();
         chatCore?.context();
       },
@@ -392,8 +395,21 @@
       compactChoice: (req: CompactChoiceRequest) =>
         (plaque = { provider: req.provider, current: req.current, models: req.models.map((m) => `${req.provider}/${m}`) }),
       mode: (m: RunMode) => (chatMode = m),
+      codeMode: (on: boolean) => syncCodeMode(on),
     };
   }
+
+  // the core is the truth: when it cannot do code mode (a sandbox without a channel) the setting goes back to off
+  function syncCodeMode(on: boolean) {
+    codeModeOn = on;
+    if (chatPrefs.value.codeMode !== on) chatPrefs.set({ codeMode: on });
+  }
+
+  // the switch in settings reaches a running chat at once
+  $effect(() => {
+    const want = chatPrefs.value.codeMode;
+    if (chatCore && want !== codeModeOn) chatCore.setCodeMode(want);
+  });
 
   // a file link, a snippet button or a file card: the core opens it, a refusal comes back as a toast
   async function openFile(action: FileAction, path: string): Promise<void> {
@@ -405,10 +421,10 @@
   async function openChat(): Promise<ChatCore> {
     if (chatCore) return chatCore;
     const choice = await modelStore.runChoice();
-    const { mode, window, autoCompact, history, maxAgents } = chatPrefs.value;
+    const { mode, window, autoCompact, history, maxAgents, codeMode } = chatPrefs.value;
     const core = await startChatCore({
       root: projects.current?.path ?? config.root ?? ".", mode, provider: choice.provider, model: choice.model,
-      flags: { window, autoCompact, history, maxAgents },
+      flags: { window, autoCompact, history, maxAgents, codeMode },
       onEvent: (event) => chatReducer?.apply(event),
       onFailure: (message) => {
         chatReducer?.fail(message);
@@ -796,7 +812,7 @@
       <Composer
         bind:this={composer}
         busy={running} bind:effort {contextUsed} offline={offlineNow} onsend={(t, f) => void send(t, f)} onstop={stop}
-        chat={freeChat ? { slash: slashItems, mentions: mentionItems, mode: chatMode, report, compacting, onmode: setMode, onfiles: (q) => void openChat().then((c) => c.files(q)), onreport: () => chatCore?.context(), oncompact: compactNow } : undefined} />
+        chat={freeChat ? { slash: slashItems, mentions: mentionItems, mode: chatMode, codeMode: codeModeOn, report, compacting, onmode: setMode, onfiles: (q) => void openChat().then((c) => c.files(q)), onreport: () => chatCore?.context(), oncompact: compactNow } : undefined} />
       <CompactPlaque open={plaque !== null} models={plaque?.models ?? []} current={plaque?.current ?? ""} onchoose={(m) => void choosePlaque(m)} />
     </div>
     {/if}

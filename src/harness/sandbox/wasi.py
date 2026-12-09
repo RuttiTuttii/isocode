@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shlex
+import shutil
 import sys
 import tempfile
 import threading
@@ -77,6 +78,9 @@ def wasi_available() -> bool:
 
 _ENGINES: dict[str, tuple[object, object]] = {}
 _ENGINE_LOCK = threading.Lock()
+# code mode scripts get an engine each (stopping one is a tick of its epoch and must not reach another script), the
+# compiled module is serialized once and loaded into every new engine
+_SERIALIZED: dict[str, bytes] = {}
 
 
 def _engine_and_module(assets: Path):
@@ -93,12 +97,249 @@ def _engine_and_module(assets: Path):
         return _ENGINES[key]
 
 
+def _script_engine_and_module(assets: Path):
+    import wasmtime
+
+    key = str(assets)
+    with _ENGINE_LOCK:
+        blob = _SERIALIZED.get(key)
+    if blob is None:
+        _, module = _engine_and_module(assets)
+        blob = module.serialize()
+        with _ENGINE_LOCK:
+            _SERIALIZED[key] = blob
+    config = wasmtime.Config()
+    config.epoch_interruption = True
+    engine = wasmtime.Engine(config)
+    return engine, wasmtime.Module.deserialize(engine, blob)
+
+
 def project_site(workdir: Path) -> Path:
     # packages from `pip install` live outside the project tree, one folder per project path, seen as /venv
     from harness.gitprovision import harness_home
 
     digest = hashlib.sha256(str(workdir.resolve()).encode("utf-8")).hexdigest()[:16]
     return harness_home() / "wasi-sites" / digest
+
+
+# ---- code mode: a script in wasm with a json bridge over named pipes ---------------------------------------------
+
+
+def stdio_blocker() -> str:
+    # empty when scripts can run in the built-in sandbox on this machine, otherwise why not
+    if os.name == "nt":
+        return ("the built-in sandbox reaches a script through named pipes (mkfifo) and Windows has none here. "
+                "use docker, or --mode direct")
+    return ""
+
+
+def stdio_available() -> bool:
+    return not stdio_blocker() and wasi_available()
+
+
+class _FifoWriter:
+    # the core's end of the guest's stdin. opened read-write, so opening never waits for the guest; writes poll so a
+    # dead guest cannot hold a thread forever, close() is what gives the guest its end of input
+    def __init__(self, fd: int, alive):
+        self._fd, self._alive, self._closed = fd, alive, False
+        self._lock = threading.Lock()
+        os.set_blocking(fd, False)
+
+    def write(self, data: bytes) -> int:
+        import select
+
+        view = memoryview(data)
+        while view and not self._closed:
+            try:
+                with self._lock:
+                    if self._closed:
+                        break
+                    sent = os.write(self._fd, view)
+                view = view[sent:]
+            except BlockingIOError:
+                if not self._alive():
+                    raise OSError("the script process is gone") from None
+                with self._lock:
+                    if not self._closed:
+                        select.select([], [self._fd], [], 0.1)
+        if self._closed:
+            raise OSError("the pipe is closed")
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                try:
+                    os.close(self._fd)
+                except OSError:
+                    pass
+
+
+class _FifoReader:
+    # the core's end of a guest output pipe, also read-write for the same reason. readline polls and returns b"" once
+    # the guest is gone and everything it wrote has been read
+    def __init__(self, fd: int, finished, tail=lambda: b""):
+        self._fd, self._finished, self._tail, self._buf, self._closed = fd, finished, tail, b"", False
+        self._tail_given = False
+        # a closed fd number is reused by the next pipe, a reader that kept polling it would steal that pipe's bytes
+        self._lock = threading.Lock()
+        os.set_blocking(fd, False)
+
+    def readline(self, limit: int = -1) -> bytes:
+        import select
+
+        while True:
+            cut = self._buf.find(b"\n") + 1
+            if cut or (limit > 0 and len(self._buf) >= limit):
+                n = cut if cut and (limit <= 0 or cut <= limit) else limit
+                line, self._buf = self._buf[:n], self._buf[n:]
+                return line
+            if self._closed:
+                return b""
+            try:
+                with self._lock:
+                    if self._closed:
+                        return b""
+                    chunk = os.read(self._fd, 65536) if select.select([self._fd], [], [], 0.1)[0] else None
+            except (BlockingIOError, InterruptedError):
+                chunk = None
+            except OSError:
+                return b""
+            if chunk:
+                self._buf += chunk
+            elif chunk is None and self._finished():
+                # the guest ended: one more look for data it wrote last, then what is left
+                try:
+                    with self._lock:
+                        last = b"" if self._closed else os.read(self._fd, 65536)
+                except OSError:
+                    last = b""
+                if last:
+                    self._buf += last
+                    continue
+                if not self._tail_given:
+                    self._tail_given = True
+                    self._buf += self._tail()
+                    continue
+                rest, self._buf = self._buf, b""
+                return rest
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                try:
+                    os.close(self._fd)
+                except OSError:
+                    pass
+
+
+class WasiStdioProcess:
+    # one script in a wasm interpreter on its own thread. no preopened project: it sees the stdlib and three named
+    # pipes, nothing else. same surface as runner.StdioProcess (stdin, stdout, stderr, poll, kill, close)
+    def __init__(self, assets: Path, bootstrap: str, memory_mb: int):
+        import wasmtime
+
+        self._engine, module = _script_engine_and_module(assets)
+        self._dir = Path(tempfile.mkdtemp(prefix="isocode-wasi-"))
+        paths = {name: str(self._dir / name) for name in ("in", "out", "err")}
+        self._done = threading.Event()
+        self._stopping = False
+        self._stdin_path = paths["in"]
+        self._note = ""
+        self.code: int | None = None
+        try:
+            for path in paths.values():
+                os.mkfifo(path, 0o600)
+            # the core opens its ends first, read-write: nothing here can wait for the guest, and when the guest opens
+            # its own end later (its stdin for reading, its output for writing) a peer is already there
+            fds = {name: os.open(path, os.O_RDWR | os.O_NONBLOCK) for name, path in paths.items()}
+        except OSError:
+            self._cleanup()
+            raise
+        self.stdin = _FifoWriter(fds["in"], lambda: not self._done.is_set())
+        # a stopped script counts as finished at once: a guest asleep in a host call cannot be woken, and nobody should wait for it
+        gone = lambda: self._done.is_set() or self._stopping  # noqa: E731
+        self.stdout = _FifoReader(fds["out"], gone)
+        self.stderr = _FifoReader(fds["err"], gone, lambda: self._note.encode("utf-8", errors="replace"))
+
+        def guest() -> None:
+            store = None
+            try:
+                linker = wasmtime.Linker(self._engine)  # type: ignore[arg-type]
+                linker.define_wasi()
+                store = wasmtime.Store(self._engine)  # type: ignore[arg-type]
+                store.set_limits(memory_size=memory_mb * 1024 * 1024)
+                # a stop is one tick of this engine, nothing else runs on it
+                store.set_epoch_deadline(1)
+                config = wasmtime.WasiConfig()
+                config.argv = ["python", "-c", bootstrap]
+                config.env = [("PYTHONHOME", "/usr/local"), ("PYTHONPATH", ""), ("PYTHONDONTWRITEBYTECODE", "1"),
+                              ("PYTHONUTF8", "1"), ("HOME", "/nonexistent")]
+                config.preopen_dir(str(assets / "usr" / "local"), "/usr/local")
+                # these opens happen here, on the guest thread: the pipes already have the core's ends open
+                config.stdin_file = paths["in"]
+                config.stdout_file = paths["out"]
+                config.stderr_file = paths["err"]
+                store.set_wasi(config)
+                instance = linker.instantiate(store, module)  # type: ignore[arg-type]
+                instance.exports(store)["_start"](store)
+                self.code = 0
+            except wasmtime.ExitTrap as exc:
+                self.code = exc.code
+            except wasmtime.Trap as exc:
+                self.code = 124 if "interrupt" in str(exc).lower() else 1
+                self._note = f"[sandbox] {'stopped' if self.code == 124 else 'trap'}: {str(exc).splitlines()[0][:160]}\n"
+            except Exception as exc:  # a wasmtime error (memory over the cap) or a bad pipe: the person gets the text
+                self.code = 1
+                self._note = f"[sandbox] {str(exc).splitlines()[0][:160]}\n"
+            finally:
+                self._done.set()
+
+        self._thread = threading.Thread(target=guest, daemon=True, name="wasi-script")
+        self._thread.start()
+
+    def poll(self) -> int | None:
+        return self.code if self._done.is_set() else None
+
+    def kill(self) -> None:
+        # a guest in a read host call is out of reach of an epoch tick, so its stdin gets an end of input; a guest
+        # that has not opened the pipe yet would wait for a writer forever, so until it is done a short-lived writer
+        # keeps showing up. the tick stops a script that computes
+        self.stdin.close()
+        if self._done.is_set() or self._stopping:
+            return
+        self._stopping = True
+        self._engine.increment_epoch()  # type: ignore[attr-defined]
+
+        def nudge() -> None:
+            deadline = time.monotonic() + 10
+            while not self._done.is_set() and time.monotonic() < deadline:
+                try:
+                    os.close(os.open(self._stdin_path, os.O_WRONLY | os.O_NONBLOCK))
+                except OSError:
+                    pass  # no reader yet (the guest has not got there), try again
+                self._done.wait(0.05)
+                if not self._done.is_set():
+                    self._engine.increment_epoch()  # type: ignore[attr-defined]
+
+        threading.Thread(target=nudge, daemon=True, name="wasi-script-stop").start()
+
+    def _cleanup(self) -> None:
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    def close(self) -> None:
+        self.kill()
+        # a guest inside a long host call (time.sleep) cannot be interrupted: it is left to end on its own, the pipes and
+        # the temp folder do not wait for it
+        self._thread.join(timeout=1)
+        for pipe in (self.stdout, self.stderr):
+            pipe.close()
+        self._cleanup()
 
 
 class WasiSandbox:
@@ -134,6 +375,17 @@ class WasiSandbox:
 
     def stop(self) -> None:
         pass
+
+    def stdio_blocker(self) -> str:
+        return stdio_blocker()
+
+    def spawn_stdio(self, bootstrap: str, wasm_bootstrap: str = "") -> WasiStdioProcess:
+        # code mode: the script runs in wasm with no access to the project, every file goes through the bridge
+        reason = stdio_blocker()
+        if reason:
+            raise RuntimeError(reason)
+        assert self.assets is not None
+        return WasiStdioProcess(self.assets, wasm_bootstrap or bootstrap, self.memory_mb)
 
     def exec(self, cmd: list[str] | str, timeout_s: float = 120.0) -> ExecResult:
         started = time.monotonic()

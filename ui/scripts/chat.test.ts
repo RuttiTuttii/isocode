@@ -7,6 +7,7 @@ import { chatArgs } from "../src/lib/chatProtocol.ts";
 import { JOB_LINES, createChatReducer, mcpTarget, type ChatReducerHost, type ChatStarted, type CompactChoiceRequest } from "../src/lib/chatReducer.ts";
 import type { StreamEvent } from "../src/lib/events.ts";
 import type { MarkState } from "../src/lib/marks.ts";
+import { toolIcon } from "../src/components/kit/icons.ts";
 import { setPace, startChatMock } from "../src/mocks/chat-stub.ts";
 import type { ContextReportData, MentionItem, SlashItem } from "../src/lib/uiTypes.ts";
 
@@ -16,7 +17,7 @@ function setup() {
   const turns: { blocks: Block[]; live: boolean; meta?: Partial<TurnMeta> }[] = [];
   const marks: MarkState[] = [];
   const usage: number[][] = [];
-  const seen: { started?: ChatStarted; slash?: SlashItem[]; files?: [string, MentionItem[]]; context?: ContextReportData; choice?: CompactChoiceRequest; mode?: string } = {};
+  const seen: { started?: ChatStarted; slash?: SlashItem[]; files?: [string, MentionItem[]]; context?: ContextReportData; choice?: CompactChoiceRequest; mode?: string; codeMode?: [boolean, string] } = {};
   const host: ChatReducerHost = {
     live: () => turns.at(-1)?.live === true,
     agent: () => void turns.push({ blocks: [], live: true }),
@@ -35,6 +36,7 @@ function setup() {
     context: (report) => (seen.context = report),
     compactChoice: (request) => (seen.choice = request),
     mode: (mode) => (seen.mode = mode),
+    codeMode: (on, reason) => (seen.codeMode = [on, reason]),
   };
   let n = 0;
   const event = (type: string, fields: Record<string, unknown> = {}): StreamEvent => ({ v: 1, seq: ++n, ts: null, type, ...fields });
@@ -244,13 +246,15 @@ test("fail opens a turn with an error note", () => {
 
 test("hooks get the session info, the palette, files, the report, the plaque request and the mode", () => {
   const { reducer, event, seen } = setup();
-  reducer.apply(event("chat_started", { chat: "chat:1a2b3c4d", mode: "direct", tools: "text", provider: "p", model: "m", window: 9000, history: true, mcp: 2, skills: 3 }));
+  reducer.apply(event("chat_started", { chat: "chat:1a2b3c4d", mode: "direct", tools: "text", provider: "p", model: "m", window: 9000, history: true, mcp: 2, skills: 3, code_mode: true }));
   reducer.apply(event("slash", { items: [{ kind: "skill", name: "skill:r", description: "d", tokens: 12, disabled: true }, { kind: "weird", name: "x", description: "" }] }));
   reducer.apply(event("files", { query: "ma", items: [{ path: "src/", kind: "dir", bytes: 0 }, { path: "a.py", kind: "file", bytes: 5 }] }));
   reducer.apply(event("context", { report: { window: 1, used_estimate: 2 } }));
   reducer.apply(event("compact_choice_requested", { provider: "p", current: "m", models: ["m", "n"] }));
   reducer.apply(event("mode_changed", { mode: "strict" }));
-  assert.deepEqual(seen.started, { chat: "chat:1a2b3c4d", mode: "direct", tools: "text", provider: "p", model: "m", window: 9000, history: true, mcp: 2, skills: 3 });
+  reducer.apply(event("code_mode_changed", { on: false, reason: "code mode is not available on the wasi sandbox" }));
+  assert.deepEqual(seen.codeMode, [false, "code mode is not available on the wasi sandbox"]);
+  assert.deepEqual(seen.started, { chat: "chat:1a2b3c4d", mode: "direct", tools: "text", provider: "p", model: "m", window: 9000, history: true, mcp: 2, skills: 3, codeMode: true });
   assert.deepEqual(seen.slash?.map((i) => [i.kind, i.name, i.tokens, i.disabled]), [["skill", "skill:r", 12, true], ["builtin", "x", undefined, false]]);
   assert.deepEqual(seen.files, ["ma", [{ path: "src/", kind: "dir", bytes: 0 }, { path: "a.py", kind: "file", bytes: 5 }]]);
   assert.equal(seen.context?.window, 1);
@@ -312,9 +316,63 @@ test("the mock plays parallel agents: one fails, usage is billed, calls nest", a
   assert.deepEqual(kinds(blocks()).filter((k) => k === "agent").length, 3);
 });
 
+test("a script is one block: its calls nest, the parent's run_script row is not drawn, the printed lines are the result", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started", { text: "go" }));
+  reducer.apply(event("tool_call_started", { call_id: "p1", tool: "run_script", args: "{}" }));
+  reducer.apply(event("script_started", { script_id: "s1", code: "print(read_file('a'))", tools: 30, timeout_s: 120, max_calls: 200 }));
+  assert.deepEqual(kinds(blocks()), ["script"]);
+  const script = blocks()[0] as Extract<Block, { kind: "script" }>;
+  assert.deepEqual([script.scriptId, script.status, script.code], ["s1", "running", "print(read_file('a'))"]);
+  reducer.apply(event("tool_call_started", { call_id: "c1", tool: "read_file", args: "{}", script_id: "s1" }));
+  reducer.apply(event("tool_call_started", { call_id: "c2", tool: "mcp_call", args: '{"server": "rea", "tool": "x"}', script_id: "s1" }));
+  reducer.apply(event("tool_call_finished", { call_id: "c1", ok: true, error: "", result: ["a (1 lines)"], duration_ms: 12, script_id: "s1" }));
+  reducer.apply(event("tool_call_finished", { call_id: "c2", ok: false, error: "boom", result: [], duration_ms: 3, script_id: "s1" }));
+  assert.deepEqual(kinds(script.blocks), ["toolcall", "mcp"]);
+  assert.equal((script.blocks[0] as { status: string }).status, "ok");
+  assert.equal((script.blocks[1] as { status: string }).status, "error");
+  reducer.apply(event("script_finished", { script_id: "s1", ok: true, tool_calls: 2, seconds: 1.5, error: "", summary: "done" }));
+  reducer.apply(event("tool_call_finished", { call_id: "p1", ok: true, error: "", result: ["line one", "[script s1: 2 tool calls, 1.5 s]"], duration_ms: 1500 }));
+  assert.deepEqual([script.status, script.toolCalls, script.seconds, script.summary], ["done", 2, 1.5, "done"]);
+  assert.deepEqual(script.result, ["line one", "[script s1: 2 tool calls, 1.5 s]"]);
+  assert.deepEqual(kinds(blocks()), ["script"]);
+});
+
+test("a script that never started shows its error as a note, a cut off one stops spinning", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started", { text: "go" }));
+  reducer.apply(event("tool_call_started", { call_id: "p1", tool: "run_script", args: "{}" }));
+  reducer.apply(event("tool_call_finished", { call_id: "p1", ok: false, error: "code mode is not available on the wasi sandbox", result: [], duration_ms: 1 }));
+  assert.deepEqual(kinds(blocks()), ["notice"]);
+  reducer.apply(event("tool_call_started", { call_id: "p2", tool: "run_script", args: "{}" }));
+  reducer.apply(event("script_started", { script_id: "s2", code: "while True: pass", tools: 1 }));
+  reducer.apply(event("turn_finished", { status: "stopped", error: "", seconds: 1, tokens_in: 0, tokens_out: 0, model: "m" }));
+  const script = blocks().find((b) => b.kind === "script") as Extract<Block, { kind: "script" }>;
+  assert.deepEqual([script.status, script.error], ["error", "прервано"]);
+});
+
+test("the mock plays a script and a code mode switch", async () => {
+  const events: StreamEvent[] = [];
+  const core = startChatMock({ root: "/p", mode: "strict", flags: { window: 0, autoCompact: true, history: true, maxAgents: 3, codeMode: true }, onEvent: (e) => events.push(e), onFailure: () => undefined });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(events.find((e) => e.type === "chat_started")?.["code_mode"], true);
+  core.setCodeMode(false);
+  assert.deepEqual(events.find((e) => e.type === "code_mode_changed"), { ...events.find((e) => e.type === "code_mode_changed")!, on: false, reason: "" });
+  core.send("запусти скрипт");
+  for (let i = 0; i < 200 && !events.some((e) => e.type === "turn_finished"); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(events.filter((e) => e.type === "script_started").length, 1);
+  assert.ok(events.filter((e) => e.type === "tool_call_started" && e["script_id"] === "s1").length >= 3);
+  const { reducer, event, blocks } = setup();
+  for (const e of events) reducer.apply(event(e.type, e as Record<string, unknown>));
+  const script = blocks().find((b) => b.kind === "script") as Extract<Block, { kind: "script" }>;
+  assert.equal(script.status, "done");
+  assert.ok(script.result.length > 0 && script.blocks.length >= 3);
+});
+
 test("chatArgs puts values with dashes in the =form", () => {
-  assert.deepEqual(chatArgs({ root: "/p", mode: "strict" }), ["chat", "--events", "--root", "/p", "--mode=strict", "--max-agents=3"]);
-  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", provider: "cvc", model: "-odd" }), ["chat", "--events", "--root", "/p", "--mode=direct", "--provider=cvc", "--model=-odd", "--max-agents=3"]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "strict" }), ["chat", "--events", "--root", "/p", "--mode=strict", "--max-agents=3", "--code-mode=off"]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "strict", flags: { window: 0, autoCompact: true, history: true, maxAgents: 3, codeMode: true } }), ["chat", "--events", "--root", "/p", "--mode=strict", "--max-agents=3", "--code-mode=on"]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", provider: "cvc", model: "-odd" }), ["chat", "--events", "--root", "/p", "--mode=direct", "--provider=cvc", "--model=-odd", "--max-agents=3", "--code-mode=off"]);
 });
 
 // the mock core against the reducer: what the browser preview shows is built from exactly this
@@ -421,4 +479,18 @@ test("mock: files filter by the query and the mode can change", async () => {
   core.setMode("direct");
   await until(() => seen.mode === "direct");
   await core.close();
+});
+
+test("new built-in tools get their own icon and the reading mark where they only read", () => {
+  const icons: Record<string, string> = {
+    read_file: "file", multi_edit: "pencil", edit_file: "pencil", apply_patch: "diff", move_path: "arrow-right",
+    delete_path: "trash", web_search: "grep", web_fetch: "wrench", diagnostics: "bug", todo_read: "check", todo_write: "check", run: "terminal",
+  };
+  for (const [tool, icon] of Object.entries(icons)) assert.equal(toolIcon(tool), icon, tool);
+  const { reducer, event, marks, blocks } = setup();
+  for (const [tool, mark] of [["web_search", "reading"], ["todo_read", "reading"], ["diagnostics", "running"], ["apply_patch", "running"], ["multi_edit", "running"]]) {
+    reducer.apply(event("tool_call_started", { call_id: tool, server: "builtin", tool, args: "{}" }));
+    assert.equal(marks.at(-1), mark, tool);
+  }
+  assert.deepEqual(blocks().map((b) => (b.kind === "toolcall" ? b.tool : "")), ["web_search", "todo_read", "diagnostics", "apply_patch", "multi_edit"]);
 });

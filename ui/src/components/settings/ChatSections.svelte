@@ -179,10 +179,10 @@
   const modelNames = $derived(modelStore.providers.flatMap((p) => p.models.map((m) => `${p.name}/${m.id}`)));
   const contextValue = $derived({
     window: chatPrefs.value.window, autoCompact: chatPrefs.value.autoCompact, compactModel: chatPrefs.compactModel, saveChats: chatPrefs.value.history,
-    maxAgents: chatPrefs.value.maxAgents,
+    maxAgents: chatPrefs.value.maxAgents, codeMode: chatPrefs.value.codeMode,
   });
   async function contextChange(next: typeof contextValue) {
-    chatPrefs.set({ window: next.window, autoCompact: next.autoCompact, history: next.saveChats, maxAgents: next.maxAgents });
+    chatPrefs.set({ window: next.window, autoCompact: next.autoCompact, history: next.saveChats, maxAgents: next.maxAgents, codeMode: next.codeMode });
     if (next.compactModel !== chatPrefs.compactModel) onerror?.(await chatPrefs.setCompactModel(next.compactModel));
   }
 

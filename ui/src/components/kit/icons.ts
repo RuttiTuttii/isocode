@@ -68,6 +68,11 @@ export type IconName = keyof typeof icons;
 
 // tool name -> icon, unknown tools get the wrench
 export function toolIcon(tool: string): IconName {
+  if (tool.includes("delete")) return "trash";
+  if (tool.includes("move")) return "arrow-right";
+  if (tool.includes("patch")) return "diff";
+  if (tool.includes("diagnostic")) return "bug";
+  if (tool.startsWith("todo")) return "check";
   if (tool.includes("grep") || tool.includes("search") || tool.includes("glob")) return "grep";
   if (tool.startsWith("git")) return "git";
   if (tool.includes("edit") || tool.includes("write")) return "pencil";

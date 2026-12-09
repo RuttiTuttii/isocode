@@ -86,3 +86,12 @@ def test_entries_survive_a_new_store_on_the_same_folder(tmp_path: Path) -> None:
     second = OutputStore(tmp_path / "outputs")
     assert second.get("out#1").lines == ["x"]
     assert second.put("two", "y\n").id == "out#2"
+
+
+def test_get_accepts_a_whole_stub_as_ref():
+    # models in code mode pass the stub of run back as is
+    store = OutputStore()
+    ref = store.put("echo hi", "hi\n", 0, 2).id
+    stub = f"{ref} cmd: echo hi\nexit 0 | 2 ms | 1 lines"
+    assert store.get(stub).id == ref
+    assert store.get(ref.removeprefix("out#")).id == ref

@@ -40,6 +40,13 @@ concurrency:
 agents:
   max_parallel: 3
 
+# code mode of the chat: the model writes python scripts that call the tools as functions, off by default,
+# harness chat --code-mode on|off overrides, see docs/CODE_MODE.md
+chat:
+  code_mode: false
+  code_mode_timeout_s: 120
+  code_mode_max_calls: 200
+
 # where the sqlite file lives (simple, crash-resilient, git-friendly)
 database:
   path: ".harness/harness.db"

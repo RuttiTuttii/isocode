@@ -2523,6 +2523,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     # single exit point so tests can call me without subprocess
+    if (sys.argv[1:] if argv is None else argv)[:1] == ["codemode-worker"]:
+        # hidden: how a packaged build starts a code mode script, see harness.tools.codemode.run_worker
+        from harness.tools.codemode import run_worker
+
+        return run_worker()
     for stream in (sys.stdout, sys.stderr, sys.stdin):
         # json carries cyrillic; a Windows pipe would otherwise use the ANSI code page and fail on it
         reconfigure = getattr(stream, "reconfigure", None)

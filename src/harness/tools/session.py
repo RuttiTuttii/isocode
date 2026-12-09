@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from harness.skills import SkillManager
@@ -25,6 +25,8 @@ class ChatSession:
     session_id: str
     provider: str
     mode: str
+    # things the person should read right after start (code mode that could not be switched on and the like)
+    notices: list[str] = field(default_factory=list)
 
     def close(self) -> None:
         # background jobs first, they run inside the runner that is stopped last
