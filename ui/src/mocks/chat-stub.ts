@@ -4,8 +4,11 @@
 //   "сжать"           a compaction: the plaque asks for the summary model first
 //   "задач"           a longer run: todo list, a background job, a checkpoint, a memory note, colored command output
 //   "агент"           two or three sub-agents in parallel (agent_run), one of them fails
+//   files attached    the stub says what it saw; "вложен" without files explains how to attach
 //   anything else     a short answer with a file excerpt, and the memory chip
 
+// a .ts extension: node (scripts/*.test.ts) resolves it without a bundler
+import { kindLabel, toWire, wireProblem, type Attached } from "../lib/attachments.ts";
 import type { ChatCore, ChatCoreOptions } from "../lib/chatProtocol";
 import type { StreamEvent } from "../lib/events";
 import type { ContextReportData, RunMode } from "../lib/uiTypes";
@@ -111,14 +114,27 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
     emit("tool_call_finished", { call_id: parentCall, server: "builtin", tool: "agent_run", ok: !fail, fallback: false, error: fail, result: [], duration_ms: Math.round(seconds * 1000) });
   }
 
-  async function turn(text: string) {
+  async function turn(text: string, files: Attached[] = []) {
     stopped = false;
     const started = Date.now();
-    emit("turn_started", { text });
+    const wire = toWire(files);
+    const problem = wireProblem(wire);
+    emit("turn_started", { text, ...(files.length ? { attachments: files.map((f) => ({ name: f.name, size: f.size, kind: f.kind, mime: f.mime, path: `.harness/uploads/chat-3a91c0de/${f.name}` })) } : {}) });
     const lower = text.toLowerCase();
     await sleep(500);
     try {
-      if (lower.includes("markdown") || lower.includes("разметк")) {
+      if (problem) {
+        // the real core refuses the whole message before the model sees anything
+        emit("turn_finished", { status: "error", error: `message not sent: ${problem}`, seconds: 0, tokens_in: 0, tokens_out: 0, model: "isocode-auto" });
+        return;
+      }
+      if (files.length) {
+        const pics = files.filter((f) => f.kind === "image").length;
+        for (const f of files) await tool("read_file", JSON.stringify({ path: `.harness/uploads/chat-3a91c0de/${f.name}` }), [`${f.name} (${kindLabel(f.kind)})`], 150, f.kind !== "file");
+        emit("text_delta", { text: `Получил файлов: ${files.length} (картинок: ${pics}). Картинки вижу как изображения, текстовые файлы прочитал, бинарные лежат в .harness/uploads.`, final: true });
+      } else if (lower.includes("вложен") || lower.includes("картинк")) {
+        emit("text_delta", { text: "Прикрепи файл скрепкой, перетащи его в чат или вставь картинку из буфера. До 10 МБ на файл, до 25 МБ и 10 штук в сообщении.", final: true });
+      } else if (lower.includes("markdown") || lower.includes("разметк")) {
         // a rich answer, text_delta carries a whole block (docs/UI_EVENTS.md section 7), see lib/markdown.ts
         emit("text_delta", { text: MARKDOWN_DEMO, final: true });
       } else if (lower.includes("сжать") || lower.includes("compact")) {
@@ -222,7 +238,7 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
   void boot;
 
   return {
-    send: (text) => void turn(text),
+    send: (text, files) => void turn(text, files),
     answer: (id, answers) => settle(`ask:${id}`, answers),
     compact: () => void turn("сжать историю"),
     compactChoice: (_provider, model) => settle("compact_choice", { model }),

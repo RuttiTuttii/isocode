@@ -7,6 +7,7 @@ import time
 import httpx
 
 from harness.providers.base import ChatRequest, ChatResponse, ProviderError
+from harness.providers.openai import wire_messages
 
 
 class OllamaAdapter:
@@ -56,7 +57,8 @@ class OllamaAdapter:
         # reuse openai chat shape, most ollama builds understand it
         payload = {
             "model": request.model,
-            "messages": [{"role": m.role, "content": m.content} for m in request.messages],
+            # pictures ride as image_url parts, the openai-compatible route of ollama takes them
+            "messages": wire_messages(request.messages),
             "temperature": request.temperature,
         }
         started = time.monotonic()

@@ -7,6 +7,9 @@
   import ContextRing from "../ui/ContextRing.svelte";
   import ContextPopover from "../context/ContextPopover.svelte";
   import FileChips from "./composer/FileChips.svelte";
+  import AttachChips from "./composer/AttachChips.svelte";
+  import Icon from "../kit/Icon.svelte";
+  import { checkAdd, pastedName, readAttached, type Attached } from "../../lib/attachments";
   import MentionPicker from "./composer/MentionPicker.svelte";
   import ModeSwitch from "./composer/ModeSwitch.svelte";
   import SlashPalette from "./composer/SlashPalette.svelte";
@@ -19,7 +22,7 @@
     effort?: number;
     contextUsed: number;
     placeholder?: string;
-    onsend: (text: string) => void;
+    onsend: (text: string, files: Attached[]) => void;
     onstop: () => void;
     // the free chat: palettes for / and @, the run mode and the report behind the ring. without it the card is the plain one
     chat?: {
@@ -39,6 +42,40 @@
 
   let value = $state("");
   let area = $state<HTMLTextAreaElement>();
+  // files for the next message, only the free chat takes them
+  let attached = $state<Attached[]>([]);
+  let problem = $state("");
+  let picker_ = $state<HTMLInputElement>();
+  let fileSeq = 0;
+  let dragging = $state(false);
+
+  // called by the picker, the paste handler and the drop zone of the chat
+  export async function addFiles(list: File[]) {
+    if (!chat || list.length === 0) return;
+    const { accepted, errors } = checkAdd(attached, list.map((f) => ({ name: f.name, size: f.size })));
+    problem = errors.join(". ");
+    try {
+      const read = await Promise.all(accepted.map((i) => readAttached(list[i]!, `f${++fileSeq}`, (f) => URL.createObjectURL(f))));
+      attached = [...attached, ...read];
+    } catch {
+      problem = "Не удалось прочитать файл";
+    }
+  }
+
+  function removeAttached(index: number) {
+    const gone = attached[index];
+    if (gone?.preview) URL.revokeObjectURL(gone.preview);
+    attached = attached.filter((_, i) => i !== index);
+    problem = "";
+  }
+
+  function onpaste(event: ClipboardEvent) {
+    const files = [...(event.clipboardData?.files ?? [])].map((f) => (f.name === "image.png" || !f.name ? new File([f], pastedName(f.type, new Date()), { type: f.type }) : f));
+    if (!chat || files.length === 0) return;
+    // a pasted picture is an attachment, pasted text keeps going into the field
+    event.preventDefault();
+    void addFiles(files);
+  }
   // the window of the chosen model when the server says it, else a round guess for the ring
   const windowSize = $derived(modelStore.currentWindow ?? 200_000);
 
@@ -50,8 +87,11 @@
 
   function submit() {
     const text = value.trim();
-    if (!text || busy) return;
-    onsend(text);
+    if ((!text && attached.length === 0) || busy) return;
+    onsend(text, attached);
+    // the previews now belong to the sent message
+    attached = [];
+    problem = "";
     value = "";
     caret = 0;
     requestAnimationFrame(grow);
@@ -105,7 +145,14 @@
   }
 </script>
 
-<div class="composer" class:busy bind:this={card}>
+<div
+  class="composer" class:busy class:drop={dragging} bind:this={card}
+  ondragover={(e) => { if (chat && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); dragging = true; } }}
+  ondragleave={() => (dragging = false)}
+  ondrop={(e) => { if (!chat) return; e.preventDefault(); dragging = false; void addFiles([...(e.dataTransfer?.files ?? [])]); }}
+  role="presentation"
+>
+  {#if chat}<AttachChips items={attached} onremove={removeAttached} />{/if}
   {#if chat}<FileChips paths={files} onremove={removeFile} />{/if}
   <textarea
     bind:this={area} bind:value rows="1" {placeholder}
@@ -114,8 +161,9 @@
     oninput={(e) => { grow(); caret = e.currentTarget.selectionStart; dismissed = false; }}
     onclick={(e) => (caret = e.currentTarget.selectionStart)}
     onkeyup={(e) => { if (e.key.startsWith("Arrow") && !slashOpen && !atOpen) caret = e.currentTarget.selectionStart; }}
-    onkeydown={onkey}
+    onkeydown={onkey} {onpaste}
   ></textarea>
+  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   <div class="bar">
     <div class="left">
       {#if offline}
@@ -129,7 +177,11 @@
         <ModelMenu />
       {/if}
       <EffortControl bind:level={effort} />
-      {#if chat}<ModeSwitch mode={chat.mode} onchange={chat.onmode} disabled={busy} />{/if}
+      {#if chat}
+        <input bind:this={picker_} type="file" multiple hidden onchange={(e) => { void addFiles([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />
+        <button type="button" class="clip m-press" onclick={() => picker_?.click()} aria-label="прикрепить файлы" title="Прикрепить файлы: картинки и любые файлы, перетащить или вставить из буфера"><Icon name="paperclip" size={16} /></button>
+        <ModeSwitch mode={chat.mode} onchange={chat.onmode} disabled={busy} />
+      {/if}
     </div>
     <div class="right">
       {#if chat}
@@ -137,7 +189,7 @@
       {:else}
         <ContextRing used={contextUsed} size={windowSize} />
       {/if}
-      <button class="send m-press" class:stop={busy} onclick={busy ? onstop : submit} disabled={!busy && !value.trim()} aria-label={busy ? "остановить" : "отправить"} title={busy ? "Остановить" : "Отправить · Enter"}>
+      <button class="send m-press" class:stop={busy} onclick={busy ? onstop : submit} disabled={!busy && !value.trim() && attached.length === 0} aria-label={busy ? "остановить" : "отправить"} title={busy ? "Остановить" : "Отправить · Enter"}>
         <svg viewBox="0 0 20 20" aria-hidden="true">
           <path class="arrow" d="M10 15.5V5M5.5 9.5L10 5l4.5 4.5" />
           <rect class="square" x="5.5" y="5.5" width="9" height="9" rx="2.2" />
@@ -159,6 +211,11 @@
   .composer { position: relative; padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-2); transition: border-color var(--dur-base) var(--ease-standard), box-shadow var(--dur-base) var(--ease-standard); }
   .composer:focus-within { border-color: var(--accent-strong); box-shadow: var(--shadow-2), var(--ring); }
   textarea { width: 100%; resize: none; border: 0; outline: none; background: transparent; font: var(--fs-md) / var(--lh-body) var(--font-sans); color: var(--text); max-height: 200px; margin-bottom: var(--space-2); }
+  .composer.drop { border-color: var(--accent-strong); background: var(--accent-soft); }
+  .problem { margin: 0 0 var(--space-2); font-size: var(--fs-xs); color: var(--danger); }
+  .clip { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-muted); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard); }
+  .clip:hover { background: var(--surface); color: var(--text); }
+  .clip:focus-visible { box-shadow: var(--ring); }
   textarea:focus-visible { box-shadow: none; outline: none; }
   textarea::placeholder { color: var(--text-faint); }
   .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }

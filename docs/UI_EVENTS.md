@@ -148,7 +148,7 @@
 | `chat_started` | `chat`, `mode`, `tools` (`native` или `text`), `provider`, `model`, `window`, `history`, `mcp`, `skills` | заголовок, режим, окно для кольца контекста |
 | `slash` | `items`: `{kind: skill\|command\|builtin, name, description, tokens?, disabled?}` | палитра по `/` |
 | `files` | `query`, `items`: `{path, kind: file\|dir, bytes}` | подсказки по `@` |
-| `turn_started` | `text` | открывает ход агента |
+| `turn_started` | `text`, `attachments?`: `{name, path, size, kind: image\|text\|binary, mime}` | открывает ход агента. `attachments` есть, если к сообщению приложены файлы (без содержимого), см. [ATTACHMENTS.md](ATTACHMENTS.md) |
 | `text_delta` | `text`, `final`, у субагента ещё `agent_id` | блок текста (целиком, потока по символам пока нет); с `agent_id` текст идёт внутрь блока агента |
 | `tool_call_started` | `call_id`, `server` (`builtin`), `tool`, `args` (до 200 символов), у вызова субагента ещё `agent_id` | строка вызова, для `mcp_call` блок mcp с настоящими именами из аргументов; с `agent_id` строка уходит внутрь блока агента |
 | `tool_call_finished` | `call_id`, `ok`, `fallback`, `error`, `result` (до 8 строк), `duration_ms`, у субагента ещё `agent_id` | статус строки |
@@ -186,7 +186,7 @@
 
 | cmd | поля | что делает |
 |---|---|---|
-| `send` | `text` | новое сообщение. `/skill:имя`, `/команда` и `@файл` раскрывает ядро. сообщение во время работы встаёт в очередь |
+| `send` | `text`, `attachments?`: `[{name, mime, data}]` (`data` это base64) | новое сообщение. `/skill:имя`, `/команда` и `@файл` раскрывает ядро. сообщение во время работы встаёт в очередь. с `attachments` текст может быть пустым. лимиты и что получает модель: [ATTACHMENTS.md](ATTACHMENTS.md). превышение лимита закрывает ход ошибкой `message not sent: ...` (`turn_started`, затем `turn_finished` со `status: error`), модель сообщения не видит |
 | `answer` | `id`, `answers` (объект) или `null` | ответ на `ask_requested`, `null` значит «пропустить» |
 | `compact` | `focus` | сжать историю сейчас |
 | `compact_choice` | `provider`, `model` (`null` значит «модель чата, ничего не сохранять») | ответ на плашку |
@@ -205,3 +205,4 @@
 * `stop` не обрывает запрос к модели и выполняющуюся команду, только не даёт начаться следующему шагу
 * история чата нужна ядру только для поиска, продолжить чат после перезапуска процесса нельзя
 * события чата не пишутся в таймлайн задач (`record_event`)
+* вложения идут base64 внутри одной строки stdin: файл на 10 МБ это строка около 13 МБ, а ядро читает её целиком

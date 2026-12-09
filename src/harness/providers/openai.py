@@ -45,6 +45,11 @@ def wire_messages(messages: list[ChatMessage]) -> list[dict]:
                     call["extra_content"] = c.extra["extra_content"]
                 calls.append(call)
             out.append({"role": "assistant", "content": m.content or None, "tool_calls": calls})
+        elif m.images:
+            # a picture turns the content into parts: text first, then one image_url part per picture
+            parts: list[dict] = [{"type": "text", "text": m.content}] if m.content else []
+            parts += [{"type": "image_url", "image_url": {"url": img.data_url}} for img in m.images]
+            out.append({"role": m.role, "content": parts})
         else:
             out.append({"role": m.role, "content": m.content})
     return out

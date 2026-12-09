@@ -39,6 +39,8 @@
   import { actOnFile, type FileAction } from "../lib/filesApi";
   import type { ContextReportData, MentionItem, RunMode, SlashItem } from "../lib/uiTypes";
   import CompactPlaque from "./context/CompactPlaque.svelte";
+  import AttachChips from "./chat/composer/AttachChips.svelte";
+  import { toSent, type Attached } from "../lib/attachments";
 
   let turns = $state<Turn[]>([]);
   let mark = $state<MarkState>("idle");
@@ -422,16 +424,32 @@
     return core;
   }
 
-  async function sendChat(text: string) {
+  async function sendChat(text: string, files: Attached[] = []) {
     atBottom = true;
     running = true;
     showMark("thinking", true);
     beginTurn();
-    turns.push({ id: `u${++uid}`, role: "user", text });
-    addTokens(Math.ceil(text.length / 3), 0);
+    turns.push({ id: `u${++uid}`, role: "user", text, attachments: files.length ? toSent(files) : undefined });
+    // a picture is counted like the core counts it: a fixed guess
+    addTokens(Math.ceil(text.length / 3) + files.filter((f) => f.kind === "image").length * 1000, 0);
     chatReducer ??= createChatReducer(chatHost());
     const core = await openChat();
-    core.send(text);
+    core.send(text, files);
+  }
+
+  let composer = $state<Composer>();
+  let dropping = $state(false);
+  // files dragged anywhere over the chat go to the composer
+  function dragOver(event: DragEvent) {
+    if (!freeChat || !event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    dropping = true;
+  }
+  function dropFiles(event: DragEvent) {
+    dropping = false;
+    if (!freeChat || !event.dataTransfer?.files.length) return;
+    event.preventDefault();
+    void composer?.addFiles([...event.dataTransfer.files]);
   }
 
   function answerAsk(id: string, answers: Record<string, string> | null) {
@@ -465,8 +483,8 @@
     }
   }
 
-  async function send(text: string) {
-    if (freeChat) return sendChat(text);
+  async function send(text: string, files: Attached[] = []) {
+    if (freeChat) return sendChat(text, files);
     const myRun = ++runId;
     beginTurn();
     turns.push({ id: `u${++uid}`, role: "user", text });
@@ -714,7 +732,7 @@
     </div>
   </aside>
 
-  <section class="main">
+  <section class="main" class:dropping ondragover={dragOver} ondragleave={() => (dropping = false)} ondrop={dropFiles} role="presentation">
     {#if !usable}
       <ProjectState />
     {:else}
@@ -738,7 +756,12 @@
       <div class="stream" bind:this={content}>
         {#each turns as turn (turn.id)}
           {#if turn.role === "user"}
-            <div class="user m-rise" class:flash={flashTurn === turn.id} data-turn={turn.id}><div class="bubble">{turn.text}</div></div>
+            <div class="user m-rise" class:flash={flashTurn === turn.id} data-turn={turn.id}>
+              <div class="usercol">
+                {#if turn.text}<div class="bubble">{turn.text}</div>{/if}
+                {#if turn.attachments?.length}<AttachChips items={turn.attachments} />{/if}
+              </div>
+            </div>
           {:else}
             <div class="agent m-fade" class:flash={flashTurn === turn.id} data-turn={turn.id}>
               <div class="avatar"><MarkTile state={turn.live ? mark : merged ? "done" : "idle"} size={38} /></div>
@@ -771,7 +794,8 @@
 
     <div class="dock">
       <Composer
-        busy={running} bind:effort {contextUsed} offline={offlineNow} onsend={(t) => void send(t)} onstop={stop}
+        bind:this={composer}
+        busy={running} bind:effort {contextUsed} offline={offlineNow} onsend={(t, f) => void send(t, f)} onstop={stop}
         chat={freeChat ? { slash: slashItems, mentions: mentionItems, mode: chatMode, report, compacting, onmode: setMode, onfiles: (q) => void openChat().then((c) => c.files(q)), onreport: () => chatCore?.context(), oncompact: compactNow } : undefined} />
       <CompactPlaque open={plaque !== null} models={plaque?.models ?? []} current={plaque?.current ?? ""} onchoose={(m) => void choosePlaque(m)} />
     </div>
@@ -894,7 +918,11 @@
 
   .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-6) var(--space-6) var(--space-5); }
   .stream { max-width: var(--chat-max); margin: 0 auto; display: flex; flex-direction: column; gap: var(--space-6); }
+  .main.dropping { outline: 2px dashed var(--accent-strong); outline-offset: -6px; }
   .user { display: flex; justify-content: flex-end; }
+  .usercol { display: flex; flex-direction: column; align-items: flex-end; max-width: 80%; }
+  .usercol .bubble { max-width: 100%; }
+  .usercol :global(.chips) { justify-content: flex-end; margin-top: var(--space-2); }
   .bubble { max-width: 80%; padding: var(--space-3) var(--space-4); background: var(--text); color: var(--text-inverse); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg); box-shadow: var(--shadow-2); line-height: var(--lh-body); white-space: pre-wrap; overflow-wrap: anywhere; }
   .agent { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: var(--space-4); }
   .avatar { position: sticky; top: 0; align-self: start; }

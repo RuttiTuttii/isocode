@@ -14,6 +14,8 @@ SUMMARY_MARK = "[summary of the earlier conversation, written by the assistant]"
 DEFAULT_WINDOW = 128_000
 MAX_RESERVE = 16_384
 MAX_KEEP_RECENT = 20_000
+# a picture costs a fixed guess: providers bill by size and the real number is only known after the answer
+IMAGE_TOKENS = 1000
 
 
 def reserve_for(window: int) -> int:
@@ -28,7 +30,7 @@ def keep_recent_for(window: int) -> int:
 def message_tokens(message: ChatMessage) -> int:
     # a small per-message overhead plus the text and the serialized tool calls
     calls = sum(estimate_tokens(c.name) + estimate_tokens(json.dumps(c.args, ensure_ascii=False)) for c in message.tool_calls)
-    return estimate_tokens(message.content) + calls + 4
+    return estimate_tokens(message.content) + calls + IMAGE_TOKENS * len(message.images) + 4
 
 
 @dataclass

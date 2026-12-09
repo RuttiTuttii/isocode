@@ -30,6 +30,12 @@ def wire_messages(messages: list[ChatMessage]) -> list[dict]:
             blocks: list[dict] = [{"type": "text", "text": m.content}] if m.content else []
             blocks += [{"type": "tool_use", "id": c.id, "name": c.name, "input": c.args} for c in m.tool_calls]
             out.append({"role": "assistant", "content": blocks})
+        elif m.images:
+            # anthropic advises pictures before the text of the same message
+            blocks = [{"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.data}} for i in m.images]
+            if m.content:
+                blocks.append({"type": "text", "text": m.content})
+            out.append({"role": m.role, "content": blocks})
         else:
             out.append({"role": m.role, "content": m.content})
     return out

@@ -1,3 +1,4 @@
+import type { SentAttachment } from "./attachments";
 import type { MarkState } from "./marks";
 import type {
   AskData, CheckpointChipData, CompactionNoticeData, FileCardData, JobData, MemoryChipData, SkillChipData, SnippetData, TodoData, ToolCallData,
@@ -203,6 +204,7 @@ export interface UserTurn {
   id: string;
   role: "user";
   text: string;
+  attachments?: SentAttachment[];
 }
 
 export interface TurnMeta {
