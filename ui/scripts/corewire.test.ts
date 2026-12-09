@@ -75,20 +75,20 @@ test("argument lists use the = form for values and -- before free text", () => {
   assert.deepEqual(args.compactModelClear(), ["compact-model", "set", "--clear", "--json"]);
 });
 
-test("chat flags go onto the command line only when they differ from the defaults", () => {
-  assert.deepEqual(flagArgs({ window: 0, autoCompact: true, history: true }), []);
-  assert.deepEqual(flagArgs({ window: 200000, autoCompact: false, history: false }), ["--context-window=200000", "--auto-compact=off", "--history=off"]);
-  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", flags: { window: 32000, autoCompact: true, history: true } }), ["chat", "--events", "--root", "/p", "--mode=direct", "--context-window=32000"]);
+test("chat flags go onto the command line, the agent limit always and the rest only when they differ from the defaults", () => {
+  assert.deepEqual(flagArgs({ window: 0, autoCompact: true, history: true, maxAgents: 3 }), ["--max-agents=3"]);
+  assert.deepEqual(flagArgs({ window: 200000, autoCompact: false, history: false, maxAgents: 8 }), ["--context-window=200000", "--auto-compact=off", "--history=off", "--max-agents=8"]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", flags: { window: 32000, autoCompact: true, history: true, maxAgents: 3 } }), ["chat", "--events", "--root", "/p", "--mode=direct", "--context-window=32000", "--max-agents=3"]);
 });
 
 test("chat settings survive garbage, a blocked storage and a round trip", () => {
   assert.deepEqual(parseSettings(null), DEFAULT_SETTINGS);
   assert.deepEqual(parseSettings({ window: -5, autoCompact: "yes", history: 0, mode: "root" }), DEFAULT_SETTINGS);
-  assert.deepEqual(parseSettings({ window: 128000.4, autoCompact: false, mode: "direct" }), { window: 128000, autoCompact: false, history: true, mode: "direct" });
+  assert.deepEqual(parseSettings({ window: 128000.4, autoCompact: false, mode: "direct" }), { window: 128000, autoCompact: false, history: true, maxAgents: 3, mode: "direct" });
   const store = new Map<string, string>();
   const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
-  saveSettings(storage, { window: 64000, autoCompact: false, history: false, mode: "direct" });
-  assert.deepEqual(loadSettings(storage), { window: 64000, autoCompact: false, history: false, mode: "direct" });
+  saveSettings(storage, { window: 64000, autoCompact: false, history: false, maxAgents: 5, mode: "direct" });
+  assert.deepEqual(loadSettings(storage), { window: 64000, autoCompact: false, history: false, maxAgents: 5, mode: "direct" });
   assert.deepEqual(loadSettings(null), DEFAULT_SETTINGS);
   assert.deepEqual(loadSettings({ getItem: () => "{broken", setItem: () => undefined }), DEFAULT_SETTINGS);
   saveSettings({ getItem: () => null, setItem: () => { throw new Error("quota"); } }, DEFAULT_SETTINGS);

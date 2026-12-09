@@ -4,7 +4,7 @@
 
 import type { ChatHost, StreamEvent } from "./events";
 import type {
-  Block, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, SnippetBlock, TextBlock, ToolCallBlock,
+  AgentBlock, Block, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, SnippetBlock, TextBlock, ToolCallBlock,
 } from "./chat";
 import type { ContextReportData, MentionItem, RunMode, SlashItem } from "./uiTypes";
 
@@ -80,10 +80,18 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
   // the unfinished last line of each job: output chunks may end in the middle of a line
   const partial = new Map<string, string>();
   let todo: Extract<Block, { kind: "todo" }> | null = null;
+  // sub-agents of the open turn by agent_id: their own text and tool calls nest inside the block
+  const agents = new Map<string, AgentBlock>();
 
   function open(): Block[] {
     if (!host.live()) host.agent();
     return host.list();
+  }
+
+  // where an event goes: into its sub-agent's block when it carries an agent_id, else into the turn
+  function target(event: StreamEvent): Block[] {
+    const agent = agents.get(asString(event["agent_id"]));
+    return agent ? agent.blocks : open();
   }
 
   const note = (level: NoticeBlock["level"], text: string) => void put<NoticeBlock>(open(), { id: nextId("n"), kind: "notice", level, text });
@@ -148,11 +156,12 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
       case "turn_started":
         if (!host.live()) host.agent();
         todo = null;
+        agents.clear();
         host.mark("thinking");
         return;
       case "text_delta": {
         const text = asString(event["text"]);
-        if (text) put<TextBlock>(open(), { id: nextId("t"), kind: "text", text, streaming: false });
+        if (text) put<TextBlock>(target(event), { id: nextId("t"), kind: "text", text, streaming: false });
         host.mark("thinking");
         return;
       }
@@ -168,12 +177,18 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
       case "tool_call_started": {
         const args = asString(event["args"]);
         const tool = asString(event["tool"]);
-        const target = tool === "mcp_call" ? mcpTarget(args) : null;
-        const block = target
-          ? put<McpBlock>(open(), { id: nextId("m"), kind: "mcp", server: target.server, tool: target.tool, args, status: "calling", seconds: 0, result: [] })
-          : put<ToolCallBlock>(open(), { id: nextId("tc"), kind: "toolcall", tool, args, status: "running", seconds: 0, result: [] });
+        // the parent's own agent_run call is shown by its agent block, a second row would repeat it
+        if (tool === "agent_run" && !agents.has(asString(event["agent_id"]))) {
+          host.mark("running");
+          return;
+        }
+        const mcp = tool === "mcp_call" ? mcpTarget(args) : null;
+        const list = target(event);
+        const block = mcp
+          ? put<McpBlock>(list, { id: nextId("m"), kind: "mcp", server: mcp.server, tool: mcp.tool, args, status: "calling", seconds: 0, result: [] })
+          : put<ToolCallBlock>(list, { id: nextId("tc"), kind: "toolcall", tool, args, status: "running", seconds: 0, result: [] });
         calls.set(asString(event["call_id"]), block);
-        host.mark(target ? "calling" : READING.has(tool) ? "reading" : "running");
+        host.mark(mcp ? "calling" : READING.has(tool) ? "reading" : "running");
         return;
       }
       case "tool_call_finished": {
@@ -193,6 +208,30 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
           block.result = result;
           if (failed) block.error = asString(event["error"], "ошибка вызова");
         }
+        host.mark("thinking");
+        return;
+      }
+      case "agent_started": {
+        const agentId = asString(event["agent_id"]);
+        agents.set(agentId, put<AgentBlock>(open(), {
+          id: nextId("ag"), kind: "agent", agentId, description: asString(event["description"], "Субагент"),
+          agentKind: event["kind"] === "explore" ? "explore" : "general", model: asString(event["model"]), status: "running",
+          startedAt: host.now(), seconds: 0, toolCalls: 0, tokens: 0, summary: "", error: "", blocks: [],
+        }));
+        host.mark("running");
+        return;
+      }
+      case "agent_finished": {
+        const agentId = asString(event["agent_id"]);
+        const block = agents.get(agentId);
+        if (!block) return;
+        agents.delete(agentId);
+        block.status = event["ok"] === false ? "error" : "done";
+        block.seconds = asNumber(event["seconds"]);
+        block.toolCalls = asNumber(event["tool_calls"]);
+        block.tokens = asNumber(event["tokens"]);
+        block.summary = asString(event["summary"]);
+        block.error = asString(event["error"]);
         host.mark("thinking");
         return;
       }
@@ -282,7 +321,7 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         note("warn", `Чат не сохраняется: ${asString(event["error"])}`);
         return;
       case "usage": {
-        const used = event["kind"] !== "compaction" && typeof event["used"] === "number" && event["used"] > 0 ? event["used"] : undefined;
+        const used = event["kind"] !== "compaction" && event["kind"] !== "agent" && typeof event["used"] === "number" && event["used"] > 0 ? event["used"] : undefined;
         host.usage(asNumber(event["input"]), asNumber(event["output"]), used);
         return;
       }
@@ -293,6 +332,7 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         host.finish({ seconds: asNumber(event["seconds"]), tokensIn: asNumber(event["tokens_in"]), tokensOut: asNumber(event["tokens_out"]), model: asString(event["model"]) });
         host.mark(status === "error" ? "error" : "idle");
         calls.clear();
+        agents.clear();
         return;
       }
       default:

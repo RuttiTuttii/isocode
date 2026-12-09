@@ -5,6 +5,8 @@ import type { ChatFlags } from "./chatProtocol";
 import type { RunMode } from "./uiTypes";
 
 const KEY = "isocode.chat.settings";
+// the same default as DEFAULT_MAX_AGENTS in chatProtocol.ts, a value import would break the node tests (no extensions)
+const DEFAULT_MAX_AGENTS = 3;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -14,7 +16,7 @@ export interface StorageLike {
 export interface ChatSettings extends ChatFlags {
   mode: RunMode;
 }
-export const DEFAULT_SETTINGS: ChatSettings = { window: 0, autoCompact: true, history: true, mode: "strict" };
+export const DEFAULT_SETTINGS: ChatSettings = { window: 0, autoCompact: true, history: true, maxAgents: DEFAULT_MAX_AGENTS, mode: "strict" };
 
 export function parseSettings(raw: unknown): ChatSettings {
   const o = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
@@ -23,6 +25,7 @@ export function parseSettings(raw: unknown): ChatSettings {
     window,
     autoCompact: typeof o["autoCompact"] === "boolean" ? o["autoCompact"] : DEFAULT_SETTINGS.autoCompact,
     history: typeof o["history"] === "boolean" ? o["history"] : DEFAULT_SETTINGS.history,
+    maxAgents: typeof o["maxAgents"] === "number" && Number.isFinite(o["maxAgents"]) ? Math.min(16, Math.max(1, Math.round(o["maxAgents"]))) : DEFAULT_SETTINGS.maxAgents,
     mode: o["mode"] === "direct" ? "direct" : "strict",
   };
 }

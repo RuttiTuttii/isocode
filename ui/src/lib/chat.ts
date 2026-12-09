@@ -127,6 +127,23 @@ export interface TaskBlock {
 }
 
 // blocks of the free chat (harness chat --events), the data shapes are the contract in uiTypes.ts
+// a sub-agent started by agent_run: its own text and tool calls nest inside (docs/AGENTS.md)
+export interface AgentBlock {
+  id: string;
+  kind: "agent";
+  agentId: string;
+  description: string;
+  agentKind: "explore" | "general";
+  model: string;
+  status: "running" | "done" | "error";
+  startedAt: number;
+  seconds: number;
+  toolCalls: number;
+  tokens: number;
+  summary: string;
+  error: string;
+  blocks: Block[];
+}
 export type ToolCallBlock = ToolCallData & { kind: "toolcall" };
 // snippet and memory data carry their own `kind` (what the snippet is, used or saved), so these two wrap it instead of merging
 export interface SnippetBlock {
@@ -153,6 +170,7 @@ export interface NoticeBlock {
 }
 
 export type Block =
+  | AgentBlock
   | ToolCallBlock
   | SnippetBlock
   | TodoBlock

@@ -395,10 +395,10 @@
   async function openChat(): Promise<ChatCore> {
     if (chatCore) return chatCore;
     const choice = await modelStore.runChoice();
-    const { mode, window, autoCompact, history } = chatPrefs.value;
+    const { mode, window, autoCompact, history, maxAgents } = chatPrefs.value;
     const core = await startChatCore({
       root: projects.current?.path ?? config.root ?? ".", mode, provider: choice.provider, model: choice.model,
-      flags: { window, autoCompact, history },
+      flags: { window, autoCompact, history, maxAgents },
       onEvent: (event) => chatReducer?.apply(event),
       onFailure: (message) => {
         chatReducer?.fail(message);

@@ -3,6 +3,7 @@
 //   "вопрос" or "?"   the agent asks a question and waits for the answer
 //   "сжать"           a compaction: the plaque asks for the summary model first
 //   "задач"           a longer run: todo list, a background job, a checkpoint, a memory note, colored command output
+//   "агент"           two or three sub-agents in parallel (agent_run), one of them fails
 //   anything else     a short answer with a file excerpt, and the memory chip
 
 import type { ChatCore, ChatCoreOptions } from "../lib/chatProtocol";
@@ -52,11 +53,31 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
   });
 
   let call = 0;
-  async function tool(name: string, args: string, result: string[], ms = 350, ok = true) {
+  // agentId set: the call belongs to a sub-agent, as the core tags it
+  async function tool(name: string, args: string, result: string[], ms = 350, ok = true, agentId?: string) {
     const id = `call${++call}`;
-    emit("tool_call_started", { call_id: id, server: "builtin", tool: name, args });
+    const tag = agentId ? { agent_id: agentId } : {};
+    emit("tool_call_started", { call_id: id, server: "builtin", tool: name, args, ...tag });
     await sleep(ms);
-    emit("tool_call_finished", { call_id: id, server: "builtin", tool: name, ok, fallback: false, error: ok ? "" : "ошибка", result, duration_ms: ms });
+    emit("tool_call_finished", { call_id: id, server: "builtin", tool: name, ok, fallback: false, error: ok ? "" : "ошибка", result, duration_ms: ms, ...tag });
+  }
+
+  // one sub-agent: started, a few calls of its own, finished; the parent's agent_run row comes first as the core emits it
+  async function agent(id: string, description: string, kind: "explore" | "general", steps: [string, string, string[]][], fail = "") {
+    const parentCall = `call${++call}`;
+    emit("tool_call_started", { call_id: parentCall, server: "builtin", tool: "agent_run", args: JSON.stringify({ description, kind }) });
+    emit("agent_started", { agent_id: id, description, kind, model: "isocode-auto" });
+    const started = Date.now();
+    for (const [name, args, result] of steps) {
+      if (stopped) break;
+      await tool(name, args, result, 450, true, id);
+    }
+    const seconds = Math.round((Date.now() - started) / 100) / 10;
+    emit("usage", { input: 1800, output: 240, model: "isocode-auto", kind: "agent", window: WINDOW, used, agent_id: id });
+    emit("agent_finished", {
+      agent_id: id, ok: !fail, summary: fail ? "" : `Готово: ${description.toLowerCase()}`, tool_calls: steps.length, tokens: 2040, tokens_in: 1800, tokens_out: 240, seconds, error: fail,
+    });
+    emit("tool_call_finished", { call_id: parentCall, server: "builtin", tool: "agent_run", ok: !fail, fallback: false, error: fail, result: [], duration_ms: Math.round(seconds * 1000) });
   }
 
   async function turn(text: string) {
@@ -75,6 +96,17 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
         used = Math.round(used * 0.32);
         emit("compaction", { auto: false, before, after: used, model: `isocode/${choice.model ?? "isocode-auto"}` });
         emit("text_delta", { text: "Готово, контекст сжат.", final: true });
+      } else if (lower.includes("агент") || lower.includes("agent")) {
+        emit("text_delta", { text: "Запускаю три независимые разведки параллельно.", final: false });
+        await Promise.all([
+          agent("a1", "Где считается контекст", "explore", [
+            ["grep", '{"pattern": "compact_at"}', ["src/harness/tools/context.py:28:7e1  def compact_at(self)"]],
+            ["read_file", '{"path": "src/harness/tools/context.py"}', ["context.py (113 lines)"]],
+          ]),
+          agent("a2", "Тесты чата", "explore", [["glob", '{"pattern": "tests/test_tools_*.py"}', ["tests/test_tools_loop.py", "tests/test_tools_events.py"]]]),
+          agent("a3", "Проверить конфиг", "general", [["read_file", '{"path": "config.yaml"}', ["нет файла"]]], "step limit reached (20) without a final answer"),
+        ]);
+        emit("text_delta", { text: "Две разведки вернули отчёты, третья упёрлась в лимит шагов. По отчётам: порог считается в `tools/context.py`.", final: true });
       } else if (lower.includes("вопрос") || lower.includes("?")) {
         emit("text_delta", { text: "Прежде чем менять код, уточню один момент.", final: false });
         emit("ask_requested", {

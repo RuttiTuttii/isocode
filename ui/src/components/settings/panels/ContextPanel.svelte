@@ -43,6 +43,23 @@
     if (n !== value.window) onchange({ ...value, window: n });
   }
 
+  // same rule as the window: the typed number reaches the core only after Enter or blur
+  let agentsDraft = $state("");
+  let agentsBad = $state<string | null>(null);
+  $effect(() => {
+    agentsDraft = String(value.maxAgents);
+  });
+
+  function commitAgents() {
+    const n = Number(agentsDraft.trim());
+    if (!Number.isInteger(n) || n < 1 || n > 16) {
+      agentsBad = "Целое число от 1 до 16";
+      return;
+    }
+    agentsBad = null;
+    if (n !== value.maxAgents) onchange({ ...value, maxAgents: n });
+  }
+
   const set = (patch: Partial<ContextSettings>) => onchange({ ...value, ...patch });
   const preset = $derived(PRESETS.find((p) => Number(p.value) === value.window)?.value);
   const options = $derived([
@@ -81,6 +98,20 @@
     </Row>
     <Row title="Автоматическое сжатие" hint="Перед запросом, когда оценка доходит до окна минус резерв">
       <Toggle label="Автоматическое сжатие" checked={value.autoCompact} onchange={(v) => set({ autoCompact: v })} />
+    </Row>
+    <Row title="Агенты одновременно" hint="Сколько субагентов из одного ответа работают параллельно, остальные ждут в очереди" id="ctx-agents">
+      <div class="x-num">
+        <Field
+          id="ctx-agents"
+          mono
+          placeholder="3"
+          bind:value={agentsDraft}
+          error={agentsBad}
+          onkeydown={(e) => e.key === "Enter" && commitAgents()}
+          onblur={commitAgents}
+        />
+        <span class="unit">от 1 до 16</span>
+      </div>
     </Row>
     <Row title="Модель для резюме" hint="Кто пишет краткое резюме старых сообщений" id="ctx-model">
       <div class="sel">
