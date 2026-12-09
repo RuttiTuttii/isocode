@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyinstaller>=6"]
+pdf = ["pypdf>=4"]  # optional: read_file turns a pdf into text
 
 [project.scripts]
 harness = "harness.cli:main"

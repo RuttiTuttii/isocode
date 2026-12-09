@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.mcp.types import ToolResult
-from harness.providers.base import ToolSpec
+from harness.providers.base import ImagePart, ToolSpec
 from harness.sandbox.types import SandboxRunner
 from harness.tools.memory import MemoryStore
 from harness.tools.protocol import ToolCall
@@ -39,6 +39,8 @@ class ToolContext:
     todos: list[dict[str, str]] = field(default_factory=list)
     # id of the running chat (chat:xxxxxxxx), empty when history is off
     chat: str = ""
+    # pictures a tool wants the model to see, the chat loop moves them into the next message
+    images: list[ImagePart] = field(default_factory=list)
 
     def notify(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.emit is not None:

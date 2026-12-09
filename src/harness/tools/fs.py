@@ -12,6 +12,7 @@ from typing import Any
 
 # same protected list the plan-based worker enforces, one source of truth for control files and secrets
 from harness.sandbox.worker import _is_protected_path
+from harness.tools.media import pdf_lines, read_image
 from harness.tools.registry import Param, Registry, Tool, ToolContext
 from harness.tools.store import number_line
 
@@ -66,22 +67,26 @@ def _lines(data: bytes) -> list[str]:
     return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
-def _read_file(ctx: ToolContext, args: dict[str, Any]) -> str:
-    target, rel = _guarded(ctx, args["path"], read=True)
-    if not target.is_file():
-        raise ValueError(f"not a file: {rel}")
-    data = target.read_bytes()
-    if b"\0" in data[:8192]:
-        raise ValueError(f"binary file: {rel}")
-    # a partial read still counts: the worker rule is "seen before changed", not "seen in full"
-    ctx.reads[rel] = _sha(data)
-    lines = _lines(data)
-    start, end = 1, len(lines)
+def _slice_bounds(args: dict[str, Any], total: int) -> tuple[int, int]:
+    # lines="a-b" or offset (1-based first line) with limit (how many lines), not both
+    if "lines" in args and ("offset" in args or "limit" in args):
+        raise ValueError("pass either lines or offset/limit, not both")
     if "lines" in args:
         match = _RANGE.match(args["lines"])
         if match is None or int(match.group(1)) < 1 or int(match.group(2)) < int(match.group(1)):
             raise ValueError("lines must look like 40-80, from 1, end not before start")
-        start, end = int(match.group(1)), min(int(match.group(2)), len(lines))
+        return int(match.group(1)), min(int(match.group(2)), total)
+    offset, limit = args.get("offset", 1), args.get("limit")
+    if offset < 1:
+        raise ValueError("offset must be at least 1 (lines are counted from 1)")
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be at least 1")
+    if "offset" in args and total and offset > total:
+        raise ValueError(f"offset {offset} is past the end, the file has {total} lines")
+    return offset, total if limit is None else min(offset + limit - 1, total)
+
+
+def _render(head: str, lines: list[str], start: int, end: int) -> str:
     rows: list[str] = []
     size = 0
     stopped = 0
@@ -92,10 +97,46 @@ def _read_file(ctx: ToolContext, args: dict[str, Any]) -> str:
             stopped = n
             break
         rows.append(row)
-    head = f"{rel} ({len(lines)} lines)"
     if stopped:
-        rows.append(f"[cut at line {stopped}, continue with lines={stopped}-{end}]")
+        rows.append(f"[cut at line {stopped}, continue with offset={stopped}]")
     return head + "\n" + "\n".join(rows)
+
+
+def _read_file(ctx: ToolContext, args: dict[str, Any]) -> str:
+    target, rel = _guarded(ctx, args["path"], read=True)
+    if not target.is_file():
+        raise ValueError(f"not a file: {rel}")
+    with target.open("rb") as fh:
+        head = fh.read(16)
+    # pictures and pdf are recognised by their bytes, a wrong extension changes nothing
+    mime = sniff_image(head)
+    if mime:
+        return read_image(ctx, target, rel, mime)
+    if head.startswith(b"%PDF-"):
+        title, pdf = pdf_lines(target, rel)
+        start, end = _slice_bounds(args, len(pdf))
+        return _render(title, pdf, start, end)
+    data = target.read_bytes()
+    if b"\0" in data[:8192]:
+        raise ValueError(f"binary file: {rel}")
+    # a partial read still counts: the worker rule is "seen before changed", not "seen in full"
+    ctx.reads[rel] = _sha(data)
+    lines = _lines(data)
+    start, end = _slice_bounds(args, len(lines))
+    return _render(f"{rel} ({len(lines)} lines)", lines, start, end)
+
+
+def sniff_image(head: bytes) -> str:
+    # the mime comes from the bytes, same table as the attachments
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
 
 
 def _check_unchanged(ctx: ToolContext, rel: str, target: Path) -> None:
@@ -151,6 +192,47 @@ def _edit_file(ctx: ToolContext, args: dict[str, Any]) -> str:
     target.write_bytes(data)
     ctx.reads[rel] = _sha(data)
     return f"edited {rel}"
+
+
+MAX_EDITS = 50
+_EDIT_KEYS = {"old", "new", "replace_all"}
+
+
+def _multi_edit(ctx: ToolContext, args: dict[str, Any]) -> str:
+    target, rel = _guarded(ctx, args["path"])
+    if not target.is_file():
+        raise ValueError(f"not a file: {rel}")
+    _check_unchanged(ctx, rel, target)
+    edits = args["edits"]
+    if not isinstance(edits, list) or not 1 <= len(edits) <= MAX_EDITS:
+        raise ValueError(f"edits must be a list of 1..{MAX_EDITS} items like {{old, new, replace_all?}}")
+    text = target.read_bytes().decode("utf-8")
+    eol = "\r\n" if "\r\n" in text else "\n"
+    # every edit is applied to the text left by the previous one and nothing touches the disk until all of them fit
+    for n, item in enumerate(edits, 1):
+        if not isinstance(item, dict) or not isinstance(item.get("old"), str) or not isinstance(item.get("new"), str):
+            raise ValueError(f"edit {n}: needs string old and new")
+        if set(item) - _EDIT_KEYS:
+            raise ValueError(f"edit {n}: unknown keys {', '.join(sorted(set(item) - _EDIT_KEYS))}")
+        replace_all = item.get("replace_all", False)
+        if not isinstance(replace_all, bool):
+            raise ValueError(f"edit {n}: replace_all must be true or false")
+        if not item["old"]:
+            raise ValueError(f"edit {n}: old must not be empty")
+        old, new = (s.replace("\r\n", "\n").replace("\n", eol) for s in (item["old"], item["new"]))
+        count = text.count(old)
+        if count == 0:
+            hint = ", an earlier edit of this call may have changed it" if n > 1 else ""
+            raise ValueError(f"edit {n}: old text not found{hint}, copy it exactly from read_file without the line prefix. nothing was written")
+        if count > 1 and not replace_all:
+            raise ValueError(f"edit {n}: old text matches {count} places, add neighbouring lines or set replace_all. nothing was written")
+        text = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+    data = text.encode("utf-8")
+    if len(data) > MAX_WRITE_BYTES:
+        raise ValueError(f"result over {MAX_WRITE_BYTES} bytes, nothing was written")
+    target.write_bytes(data)
+    ctx.reads[rel] = _sha(data)
+    return f"edited {rel}: {len(edits)} edits"
 
 
 def _iter_files(ctx: ToolContext, base: Path) -> Iterator[Path]:
@@ -226,13 +308,20 @@ def _list_dir(ctx: ToolContext, args: dict[str, Any]) -> str:
 
 def register_fs(registry: Registry) -> None:
     # one place that knows the file tool set, chat and tests share it
-    registry.add(Tool("read_file", "numbered lines 'n:hash  text', args.lines like 40-80",
-                      {"path": Param(str, "relative path"), "lines": Param(str, "range a-b", False)}, _read_file))
-    registry.add(Tool("write_file", "create a file, or overwrite one you have read",
+    registry.add(Tool("read_file", "numbered lines 'n:hash  text'. lines=a-b or offset+limit read a slice. "
+                      "png, jpeg, gif and webp pictures are shown to you, pdf comes as text when the reader is installed",
+                      {"path": Param(str, "relative path"), "lines": Param(str, "range a-b", False),
+                       "offset": Param(int, "first line, from 1", False),
+                       "limit": Param(int, "how many lines", False)}, _read_file))
+    registry.add(Tool("write_file", "create a file, or overwrite one you have read. for a change inside a file use edit_file",
                       {"path": Param(str, "relative path"), "content": Param(str, "full text")}, _write_file))
-    registry.add(Tool("edit_file", "replace one unique exact text in a file you have read",
+    registry.add(Tool("edit_file", "replace one unique exact text in a file you have read. several changes in one file: multi_edit",
                       {"path": Param(str, "relative path"), "old": Param(str, "exact text"),
                        "new": Param(str, "replacement")}, _edit_file))
+    registry.add(Tool("multi_edit", "several exact-text replacements in one file you have read, applied in order, all or nothing: "
+                      "one bad edit writes nothing and the error names its number",
+                      {"path": Param(str, "relative path"),
+                       "edits": Param(list, "[{old, new, replace_all?}], replace_all true changes every match")}, _multi_edit))
     registry.add(Tool("grep", "regex search, returns path:line:hash  text",
                       {"pattern": Param(str, "regex"), "path": Param(str, "dir or file", False),
                        "glob": Param(str, "file name filter like *.py", False),

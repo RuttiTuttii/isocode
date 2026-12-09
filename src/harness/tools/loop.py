@@ -223,6 +223,19 @@ class ChatLoop:
     def _is_overflow(exc: ProviderError) -> bool:
         return exc.status in (400, 413) and bool(re.search(r"context|too many tokens|maximum.*length|token limit|too long", str(exc), re.I))
 
+    def _take_images(self) -> list[ImagePart]:
+        # pictures that tools (read_file) queued during this step
+        ctx = self.registry.ctx
+        taken, ctx.images[:] = list(ctx.images), []
+        return taken
+
+    def _attach_tool_images(self) -> None:
+        # a tool result is text, so the pictures follow as their own message right after the results
+        pictures = self._take_images()
+        if pictures:
+            names = ", ".join(i.name or i.mime for i in pictures)
+            self.history.append(ChatMessage(role="user", content=f"[picture from read_file: {names}]", images=pictures))
+
     @staticmethod
     def _is_image_refusal(exc: ProviderError) -> bool:
         # decided by what the provider says about the request, never by the model name
@@ -234,7 +247,9 @@ class ChatLoop:
         for i, m in enumerate(self.history):
             if m.images:
                 dropped += len(m.images)
-                note = f"[{len(m.images)} image(s) were not sent: the model does not accept images]"
+                # name, type and size stay in the text, so the model still knows what the picture was
+                what = ", ".join(f"{i.name or 'image'} ({i.mime}, {len(i.data) * 3 // 4 // 1024} KB)" for i in m.images)
+                note = f"[{len(m.images)} image(s) were not sent: the model does not accept images: {what}]"
                 self.history[i] = m.model_copy(update={"images": [], "content": f"{m.content}\n\n{note}".strip()})
         return dropped
 
@@ -247,7 +262,16 @@ class ChatLoop:
             return self.gateway.chat(self.provider, request)
         except ProviderError as exc:
             if any(m.images for m in self.history) and self._is_image_refusal(exc):
+                tool_only = all(not m.typed for m in self.history if m.images)
                 count = self._drop_images()
+                if tool_only:
+                    # pictures that a tool queued (read_file) are not the person's message: the text placeholder
+                    # replaces them and the step goes on, the model sees the size and the reason
+                    return self.gateway.chat(
+                        self.provider,
+                        ChatRequest(messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
+                                    tools=self.registry.specs() if self.native else []),
+                    )
                 raise ImagesRejected(
                     f"the model or provider does not accept images ({count} attached), the message was not answered. "
                     f"send it again without pictures or pick a model that sees them. provider said: {str(exc)[:300]}"
@@ -372,6 +396,7 @@ class ChatLoop:
                 for call, body in zip(resp.tool_calls, bodies):
                     self._log("tool", body, call.name)
                     self.history.append(ChatMessage(role="tool", content=body, tool_call_id=call.id))
+                self._attach_tool_images()
                 # a stop during the calls leaves no dangling call: the unfinished ones were answered above
                 continue
             self.history.append(ChatMessage(role="assistant", content=resp.text))
@@ -391,7 +416,8 @@ class ChatLoop:
             results = self._run_calls(calls)
             for call, body in zip(calls, results):
                 self._log("tool", body, call.name)
-            self.history.append(ChatMessage(role="user", content="\n\n".join(results)))
+            pictures = self._take_images()
+            self.history.append(ChatMessage(role="user", content="\n\n".join(results), images=pictures))
         raise ChatLoopError(f"step limit reached ({self.max_steps}) without a final answer")
 
     def _run_calls(self, calls: list[ToolCall], bad: list[str] | None = None) -> list[str]:
