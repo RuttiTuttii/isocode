@@ -1,10 +1,12 @@
 // the shape of the chat process as the rest of the ui sees it, and the command line that starts it. no runtime imports, so node tests load it
 
+import type { Attached } from "./attachments";
 import type { StreamEvent } from "./events";
 import type { RunMode } from "./uiTypes";
 
 export interface ChatCore {
-  send(text: string): void;
+  // files travel base64 inside the command, the core checks the limits again
+  send(text: string, files?: Attached[]): void;
   // answers null: the person skipped the questions
   answer(id: string, answers: Record<string, string> | null): void;
   compact(focus?: string): void;
