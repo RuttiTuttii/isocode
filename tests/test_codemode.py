@@ -13,9 +13,11 @@ from typing import Any
 import pytest
 
 from harness.providers.base import ChatRequest, ChatResponse, ToolCallRequest
+from harness.sandbox import wasi
 from harness.sandbox.runner import DockerSandbox, LocalSandbox
+from harness.sandbox.wasi import WasiSandbox, WasiStdioProcess
 from harness.tools.agents import register_agents
-from harness.tools.codemode import SCRIPT_DENIED, cheat_sheet, code_mode_blocker, register_codemode
+from harness.tools.codemode import BOOTSTRAP, BOOTSTRAP_WASI, SCRIPT_DENIED, cheat_sheet, code_mode_blocker, register_codemode
 from harness.tools.fs import register_fs
 from harness.tools.git import register_git
 from harness.tools.interact import register_interact
@@ -24,6 +26,20 @@ from harness.tools.protocol import ToolCall
 from harness.tools.registry import Registry, ToolContext
 from harness.tools.shell import register_shell
 from harness.tools.store import OutputStore
+
+
+@pytest.fixture(params=["local", "wasi"], autouse=True)
+def engine(request, monkeypatch) -> str:
+    # every test runs twice with the direct-mode runner: once with the script in a local python (the fallback), once in
+    # the built-in wasm sandbox (what LocalSandbox picks when its files are there)
+    if request.node.name.startswith("test_strict_docker") and request.param == "wasi":
+        pytest.skip("does not use the local runner")
+    if request.param == "wasi":
+        if not wasi.stdio_available():
+            pytest.skip("needs the wasm assets (scripts/fetch_wasi_assets.py or HARNESS_WASI_DIR) and a posix host")
+    else:
+        monkeypatch.setattr(wasi, "stdio_available", lambda: False)
+    return request.param
 
 
 class _Gateway:
@@ -113,7 +129,7 @@ def test_calls_in_parallel_with_threads_and_asyncio(tmp_path: Path) -> None:
         "async def one(i):\n"
         "    return await asyncio.to_thread(run, cmd='sleep 1')\n"
         "stubs = await asyncio.gather(*(one(i) for i in range(4)))\n"
-        "more = pmap(lambda i: run(cmd='sleep 1'), range(4))\n"
+        "more = pmap(run, ['sleep 1'] * 4)\n"
         "print(len(stubs), len(more))"
     ))
     assert res.ok and "4 4" in res.result and "8 tool calls" in res.result
@@ -125,9 +141,14 @@ def test_timeout_kills_the_script_and_keeps_what_it_printed(tmp_path: Path) -> N
     loop = _loop(tmp_path, registry=_registry(tmp_path, timeout_s=1.0))
     loop.set_code_mode(True)
     started = time.monotonic()
-    res = _script(loop, "print('partial')\nwhile True:\n    pass")
+    res = _script(loop, "print('partial')\nwhile True:\n    run(cmd='sleep 0.3')")
     assert not res.ok and "timed out after 1 s" in res.error and "partial" in res.error
     assert time.monotonic() - started < 6
+    # a script that never calls a tool cannot check the clock: the process is killed instead and its output is lost
+    started = time.monotonic()
+    spin = _script(loop, "while True:\n    pass")
+    assert not spin.ok and "timed out after 1 s" in spin.error
+    assert time.monotonic() - started < 9
 
 
 def test_call_limit_fails_the_calls_over_it(tmp_path: Path) -> None:
@@ -169,10 +190,13 @@ def test_long_output_goes_to_the_store_with_a_ref(tmp_path: Path) -> None:
 
 def test_the_script_has_no_environment_and_no_project_cwd(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("ISOCODE_TEST_SECRET", "hunter2")
-    res = _script(_on(tmp_path), "import os\nprint(sorted(os.environ))\nprint(os.getcwd())\nprint(os.listdir('.'))")
+    res = _script(_on(tmp_path), (
+        "import os\nprint(sorted(os.environ))\n"
+        "try:\n    print(os.getcwd())\n    print(os.listdir('.'))\nexcept OSError:\n    print('no cwd')"
+    ))
     assert res.ok, res.error
     assert "ISOCODE_TEST_SECRET" not in res.result and "hunter2" not in res.result
-    assert str(tmp_path) not in res.result and "[]" in res.result
+    assert str(tmp_path) not in res.result and ("[]" in res.result or "no cwd" in res.result)
 
 
 def test_events_carry_the_script_id(tmp_path: Path) -> None:
@@ -266,6 +290,116 @@ def test_children_of_agent_run_do_not_get_run_script(tmp_path: Path) -> None:
     from harness.tools.agents import CHILD_DENIED
 
     assert "run_script" in CHILD_DENIED
+
+
+def test_direct_mode_picks_the_wasm_sandbox_when_it_is_there_and_a_local_python_when_not(tmp_path: Path, engine: str) -> None:
+    proc = LocalSandbox(tmp_path).spawn_stdio(BOOTSTRAP, BOOTSTRAP_WASI)
+    try:
+        assert isinstance(proc, WasiStdioProcess) == (engine == "wasi")
+    finally:
+        proc.close()
+
+
+def _wasi_box(tmp_path: Path) -> WasiSandbox:
+    box = WasiSandbox(tmp_path, site=tmp_path.parent / f"{tmp_path.name}-venv")
+    box.start()
+    return box
+
+
+def test_strict_wasi_the_script_has_no_project_no_host_files_no_processes(tmp_path: Path, engine: str) -> None:
+    if engine == "local":
+        pytest.skip("wasm only")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "a.txt").write_text("inside\n")
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("outside")
+    loop = _loop(project, registry=_registry(project, runner=_wasi_box(project)))
+    assert loop.set_code_mode(True) == ""
+    res = _script(loop, (
+        "import os\n"
+        f"for path in ({str(secret)!r}, {str(project / 'a.txt')!r}, '/workspace/a.txt', 'a.txt', '/etc/passwd'):\n"
+        "    try:\n        open(path)\n        print('READ', path)\n    except OSError:\n        print('closed', path)\n"
+        "try:\n    import subprocess\n    subprocess.run(['ls'])\n    print('SPAWNED')\nexcept Exception:\n    print('no processes')\n"
+        "try:\n    import socket\n    socket.create_connection(('1.1.1.1', 80), timeout=2)\n    print('NET')\nexcept Exception:\n    print('no network')\n"
+        "print('bridge:', plain(read_file(path='a.txt')).strip())\n"
+        "print('run:', run(cmd='echo hi').splitlines()[1])"
+    ))
+    assert res.ok, res.error
+    assert "READ" not in res.result and res.result.count("closed") == 5
+    assert "SPAWNED" not in res.result and "NET" not in res.result
+    assert "bridge: inside" in res.result and "run: exit 0" in res.result
+
+
+def test_wasm_script_pipes_do_not_deadlock_in_any_order(tmp_path: Path, engine: str) -> None:
+    if engine == "local":
+        pytest.skip("wasm only")
+    box = _wasi_box(tmp_path)
+    # stopped at once, before the guest got to open its ends, and stopped while it waits for its first line
+    for delay in (0.0, 0.05, 0.6):
+        proc = box.spawn_stdio(BOOTSTRAP, BOOTSTRAP_WASI)
+        time.sleep(delay)
+        started = time.monotonic()
+        proc.close()
+        assert time.monotonic() - started < 4
+        deadline = time.monotonic() + 5
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert proc.poll() is not None, f"the guest did not end after a stop at delay {delay}"
+
+
+def test_wasm_script_survives_a_big_result_and_a_big_print(tmp_path: Path, engine: str) -> None:
+    if engine == "local":
+        pytest.skip("wasm only")
+    (tmp_path / "big.txt").write_text("x" * 300_000 + "\n")
+    loop = _on(tmp_path)
+    res = _script(loop, "text = read_file(path='big.txt')\nprint(len(text) > 0)\nprint('y' * 500000)")
+    assert res.ok, res.error
+    assert res.ok and "the rest was dropped" in res.result
+
+
+def test_the_wasm_stand_ins_run_a_batch_in_parallel_and_keep_order(tmp_path: Path, engine: str) -> None:
+    if engine == "local":
+        pytest.skip("wasm only")
+    loop = _on(tmp_path)
+    started = time.monotonic()
+    res = _script(loop, (
+        "import asyncio\nfrom concurrent.futures import ThreadPoolExecutor\n"
+        "got = await asyncio.gather(*(asyncio.to_thread(run, cmd='sleep 1; echo ' + str(i)) for i in range(4)))\n"
+        "print([g.splitlines()[0][:6] for g in got])\n"
+        "with ThreadPoolExecutor(2) as pool:\n    print(list(pool.map(lambda x: x * 2, [1, 2, 3])))"
+    ))
+    assert res.ok, res.error
+    assert "[2, 4, 6]" in res.result and time.monotonic() - started < 3.5
+
+
+def test_wasm_sandbox_that_cannot_open_pipes_says_so(tmp_path: Path, monkeypatch, engine: str) -> None:
+    if engine == "local":
+        pytest.skip("wasm only")
+    box = _wasi_box(tmp_path)
+    monkeypatch.setattr(wasi, "stdio_blocker", lambda: "no named pipes here")
+    loop = _loop(tmp_path, registry=_registry(tmp_path, runner=box))
+    assert loop.set_code_mode(True) == "no named pipes here" and loop.code_mode is False
+
+
+def test_the_packaged_build_runs_the_bootstrap_through_its_hidden_command(tmp_path: Path, engine: str) -> None:
+    if engine == "wasi":
+        pytest.skip("one run is enough")
+    import os
+    import sys
+
+    import harness
+
+    env = {"PYTHONPATH": str(Path(harness.__file__).resolve().parents[1]), "PATH": os.environ.get("PATH", "")}
+    proc = subprocess.Popen([sys.executable, "-m", "harness", "codemode-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, cwd=tmp_path)
+    init = {"t": "init", "code": "print('from the worker')\nreturn 7", "tools": {}, "timeout": 20, "capture": 1000}
+    # stdin stays open until the answer is read: the worker exits as soon as the core hangs up
+    proc.stdin.write((json.dumps(init) + "\n").encode())
+    proc.stdin.flush()
+    frame = json.loads(proc.stdout.readline())
+    proc.stdin.close()
+    proc.wait(timeout=30)
+    assert frame["t"] == "done" and frame["ok"] is True and frame["out"] == "from the worker\n" and frame["ret"] == "7"
 
 
 def _docker_ready(image: str = "python:3.12-slim") -> bool:
