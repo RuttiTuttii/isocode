@@ -28,7 +28,6 @@ export const icons = {
   file: ["M4 2.5h5l3 3v8H4z", "M9 2.5v3h3"],
   "file-plus": ["M4 2.5h5l3 3v8H4z", "M9 2.5v3h3", "M8 7.5v4M6 9.5h4"],
   "file-cut": ["M4 2.5h5l3 3v8H4z", "M9 2.5v3h3", "M6 8h4M6 10.5h2.5"],
-  image: ["M2.5 3.5h11v9h-11z", "M2.5 11l3.5-3.5 3 3 2-2 2.5 2.5", "M10.5 6.2h.01"],
   archive: ["M3 3.5h10v3H3z", "M4 6.5v6h8v-6", "M6.5 9h3"],
   folder: ["M2 4.5A1 1 0 0 1 3 3.5h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"],
   diff: ["M5 2.5v6M2 5.5h6M8 11h6", "M3 13.5h10"],

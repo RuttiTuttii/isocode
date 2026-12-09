@@ -82,6 +82,16 @@ def resolve_project_path(root: Path, rel: str) -> tuple[Path, str]:
     return target, target.relative_to(base).as_posix()
 
 
+def _executable(target: Path) -> bool:
+    # an executable bit without a known suffix still runs: macOS open hands such a file to Terminal
+    if os.name == "nt" or not target.is_file():
+        return False
+    try:
+        return bool(target.stat().st_mode & 0o111)
+    except OSError:
+        return True
+
+
 def _reveal_dir(target: Path) -> Path:
     return target if target.is_dir() else target.parent
 
@@ -91,7 +101,7 @@ def plan_open(action: str, target: Path, platform: str | None = None) -> tuple[l
     plat = platform or sys.platform
     if action not in ACTIONS:
         raise FileOpenError(f"unknown action: {action}")
-    if action == "open" and target.suffix.lower() in RUNNABLE_SUFFIXES:
+    if action == "open" and (target.suffix.lower() in RUNNABLE_SUFFIXES or _executable(target)):
         raise FileOpenError(f"{target.name} can run as a program, it is not opened from here: use reveal and start it yourself")
     if plat.startswith("darwin"):
         return (["open", "-R", str(target)] if action == "reveal" else ["open", str(target)]), "open"

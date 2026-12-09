@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -102,3 +103,15 @@ def test_cli_json_envelopes(proj: Path, spawned, capsys, monkeypatch) -> None:
 def test_completion_form_still_works(proj: Path, capsys) -> None:
     assert main(["files", "--root", str(proj), "--query", "report", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["items"][0]["path"] == "out/report.pdf"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no executable bit on windows")
+def test_open_refuses_a_file_with_the_executable_bit(tmp_path):
+    # macOS open runs such a file in Terminal, so only reveal is allowed
+    script = tmp_path / "build"
+    script.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    script.chmod(0o755)
+    with pytest.raises(FileOpenError, match="can run as a program"):
+        plan_open("open", script, "darwin")
+    argv, _ = plan_open("reveal", script, "darwin")
+    assert argv == ["open", "-R", str(script)]
