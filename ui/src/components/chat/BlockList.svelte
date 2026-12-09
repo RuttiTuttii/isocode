@@ -1,6 +1,7 @@
 <script lang="ts">
   // renders a list of blocks. delegations nest, so this component and Delegation render each other
-  import { segments, type Block, type Inspectable } from "../../lib/chat";
+  import type { Block, Inspectable } from "../../lib/chat";
+  import Markdown from "./Markdown.svelte";
   import Terminal from "./Terminal.svelte";
   import Thinking from "./Thinking.svelte";
   import PlanList from "./PlanList.svelte";
@@ -43,7 +44,7 @@
 {#each blocks as block (block.id)}
   <div class="block m-rise">
     {#if block.kind === "text"}
-      <p class:m-caret={block.streaming}>{#each segments(block.text) as seg, i (i)}{#if seg.code}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}</p>
+      <Markdown text={block.text} streaming={block.streaming} {onopenfile} />
     {:else if block.kind === "thinking"}<Thinking {block} />
     {:else if block.kind === "plan"}<PlanList {block} />
     {:else if block.kind === "terminal"}<Terminal {block} {oninspect} />
@@ -70,6 +71,4 @@
 
 <style>
   .block { min-width: 0; }
-  p { margin: 0; line-height: var(--lh-body); text-wrap: pretty; }
-  p :global(code) { font: 0.86em var(--font-mono); padding: 1px 6px; background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--radius-xs); }
 </style>
