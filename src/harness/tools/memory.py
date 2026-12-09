@@ -46,12 +46,24 @@ class MemoryStore:
             return []
         return [MemoryEntry(**row) for row in json.loads(self.path.read_text(encoding="utf-8"))]
 
+    def _mark_path(self) -> Path:
+        return self.path.with_name(self.path.stem + ".last_id")
+
+    def _high_water(self) -> int:
+        try:
+            return int(self._mark_path().read_text(encoding="utf-8").strip() or 0)
+        except (OSError, ValueError):
+            return 0
+
     def _save(self, entries: list[MemoryEntry]) -> None:
         # write next to the file and swap, a crash must not leave half a memory behind
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps([asdict(e) for e in entries], ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, self.path)
+        top = max((int(e.id[1:]) for e in entries if e.id[1:].isdigit()), default=0)
+        if top > self._high_water():
+            self._mark_path().write_text(str(top), encoding="utf-8")
 
     def list(self, enabled_only: bool = True) -> list[MemoryEntry]:
         return [e for e in self._load() if e.enabled or not enabled_only]
@@ -71,7 +83,8 @@ class MemoryStore:
                 return existing
         if len(entries) >= MAX_ENTRIES:
             raise ValueError(f"memory is full ({MAX_ENTRIES} entries), the person has to remove some")
-        seq = max((int(e.id[1:]) for e in entries), default=0) + 1
+        # ids are never reused: a removed p1 must not come back as a different p1 in a quote or a log
+        seq = max(max((int(e.id[1:]) for e in entries), default=0), self._high_water()) + 1
         entry = MemoryEntry(f"{self.scope[0]}{seq}", self.scope, text, source, quote, message_id, time.time(), True, chat)
         self._save([*entries, entry])
         return entry

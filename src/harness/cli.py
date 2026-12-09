@@ -208,7 +208,7 @@ def _cmd_events(args: argparse.Namespace) -> int:
     try:
         fetch_task(db_path, args.task)
     except KeyError as exc:
-        return fail(args, str(exc), 2)
+        return fail(args, str(exc.args[0]) if exc.args else str(exc), 2)
     events = list_events(db_path, args.task, args.limit)
     if is_json(args):
         emit_ok({"events": events})
@@ -333,13 +333,19 @@ def _cmd_provider_add(args: argparse.Namespace) -> int:
             write_secret(root, env_name, key)
     except ValueError as exc:
         return fail(args, str(exc), 2)
+    refusal = models.check_url(args.base_url)
+    if refusal:
+        return fail(args, refusal, 2, reason="bad_url")
     data = _read_raw_config(path)
+    previous = next((p for p in data.get("providers", []) if isinstance(p, dict) and p.get("name") == args.name), None)
     providers = [p for p in data.get("providers", []) if isinstance(p, dict) and p.get("name") != args.name]
+    # adding a provider again without a key keeps the key it already had, instead of silently blanking it
+    kept_key = (previous or {}).get("api_key", "") if not (key or args.key_env) else ""
     entry = {
         "name": args.name,
         "base_url": args.base_url,
         "protocol_type": args.protocol,
-        "api_key": "{env:" + env_name + "}" if (key or args.key_env) else "",
+        "api_key": "{env:" + env_name + "}" if (key or args.key_env) else kept_key,
         "max_concurrency": int(args.max_concurrency),
         "is_active": True,
         "default_model": args.model,
@@ -1552,7 +1558,7 @@ def _cmd_task_show(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        return fail(args, str(exc), 2)
+        return fail(args, str(exc.args[0]) if exc.args else str(exc), 2)
     try:
         pr = fetch_pr(db_path, args.task)
     except KeyError:
@@ -1696,7 +1702,7 @@ def _cmd_gitbus_checkout(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        return fail(args, str(exc), 2)
+        return fail(args, str(exc.args[0]) if exc.args else str(exc), 2)
     branch = str(task["branch_name"])
     base = config.project.default_branch
     try:
@@ -1731,7 +1737,7 @@ def _cmd_gitbus_commit(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        return fail(args, str(exc), 2)
+        return fail(args, str(exc.args[0]) if exc.args else str(exc), 2)
     if not task["worktree_path"]:
         return fail(args, "no worktree, run `harness gitbus checkout` first", 2)
     worktree = Path(str(task["worktree_path"]))
@@ -1763,7 +1769,7 @@ def _cmd_gitbus_remove(args: argparse.Namespace) -> int:
     try:
         task = fetch_task(db_path, args.task)
     except KeyError as exc:
-        return fail(args, str(exc), 2)
+        return fail(args, str(exc.args[0]) if exc.args else str(exc), 2)
     if not task["worktree_path"]:
         tell(args, "no worktree attached")
         if is_json(args):
@@ -1791,7 +1797,7 @@ def _cmd_sandbox_exec(args: argparse.Namespace) -> int:
         try:
             task = fetch_task(db_path, args.task)
         except KeyError as exc:
-            return fail(args, str(exc), 2)
+            return fail(args, str(exc.args[0]) if exc.args else str(exc), 2)
         if not task["worktree_path"]:
             return fail(args, "no worktree, run `harness gitbus checkout` first", 2)
         workdir = Path(str(task["worktree_path"]))
@@ -1953,7 +1959,7 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
         task = fetch_task(db_path, args.task)
         spec, nodes = load_nodes_from_db(db_path, args.task)
     except KeyError as exc:
-        return fail(args, str(exc), 2)
+        return fail(args, str(exc.args[0]) if exc.args else str(exc), 2)
     if not nodes:
         return fail(args, "empty task graph, run `harness clarify` first", 2)
     if not task["worktree_path"] or not Path(str(task["worktree_path"])).is_dir():
@@ -2025,7 +2031,7 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
         pr = fetch_pr(db_path, args.task)
         spec, _ = load_nodes_from_db(db_path, args.task)
     except KeyError as exc:
-        return fail(args, str(exc), 2)
+        return fail(args, str(exc.args[0]) if exc.args else str(exc), 2)
     import json as _json
 
     try:
@@ -2142,7 +2148,7 @@ def build_parser() -> argparse.ArgumentParser:
     pre_p.add_argument("--config", default=None, help="config path override")
     pre_p.add_argument("--scope", default="all", choices=["all", "system", "project"], help="system: the machine only, before a project exists")
     pre_p.add_argument("--offline", action="store_true", help="skip every network probe")
-    pre_p.add_argument("--timeout", default=4.0, help="seconds per network probe")
+    pre_p.add_argument("--timeout", type=float, default=4.0, help="seconds per network probe")
     pre_p.set_defaults(func=_cmd_preflight)
 
     stream_p = sub.add_parser("stream", help="task timeline as ui events (ndjson under --json)", parents=[jp])
@@ -2152,7 +2158,7 @@ def build_parser() -> argparse.ArgumentParser:
     stream_p.add_argument("--task", required=True, help="task id")
     stream_p.add_argument("--follow", action="store_true", help="keep tailing until the next turn_finished")
     stream_p.add_argument("--new", action="store_true", help="skip history, only events recorded from now on")
-    stream_p.add_argument("--timeout", default=3600, help="follow gives up after this many seconds")
+    stream_p.add_argument("--timeout", type=float, default=3600, help="follow gives up after this many seconds")
     stream_p.set_defaults(func=_cmd_stream)
 
     provider_p = sub.add_parser("provider", help="model providers saved in config.yaml")
@@ -2542,7 +2548,20 @@ def main(argv: list[str] | None = None) -> int:
     gitprovision.activate_portable()
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    import yaml
+    from pydantic import ValidationError
+
+    try:
+        return int(args.func(args))
+    except yaml.YAMLError as exc:
+        # a hand-edited config.yaml with a typo: one envelope instead of a traceback, for every command
+        where = getattr(exc, "problem_mark", None)
+        at = f" (line {where.line + 1})" if where is not None else ""
+        return fail(args, f"config.yaml is not valid yaml{at}, fix it by hand", 2, reason="bad_config")
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {}
+        field_path = ".".join(str(p) for p in first.get("loc", ()))
+        return fail(args, f"config.yaml is invalid: {field_path}: {first.get('msg', exc)}", 2, reason="bad_config")
 
 
 if __name__ == "__main__":

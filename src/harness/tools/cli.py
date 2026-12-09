@@ -513,9 +513,10 @@ def cmd_mcp_edit(args: argparse.Namespace) -> int:
             remove_server(args.name)
         elif args.mcp_action in ("on", "off"):
             set_server_enabled(args.name, args.mcp_action == "on")
+        # a broken mcp.json is the person's file to fix: say where, do not crash on the listing either
+        rows = list_raw()
     except (ValueError, KeyError) as exc:
         return fail(args, str(exc.args[0]), 2)
-    rows = list_raw()
     project = _project_info(args) if args.mcp_action == "list" else None
     if is_json(args):
         emit_ok({"servers": rows, **({"project": project} if project else {})})

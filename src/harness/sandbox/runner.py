@@ -57,6 +57,9 @@ def resolve_backend(preference: str) -> str:
     if preference == "vm":
         # assets are checked in VmSandbox.start with precise messages
         return "vm"
+    if preference not in ("", "auto"):
+        # a typo must not quietly fall through to auto and pick some other isolation
+        raise RuntimeError(f"unknown sandbox backend {preference!r}, use auto, docker, wasi, local or vm")
     runtime = detect_runtime()
     if runtime:
         return runtime

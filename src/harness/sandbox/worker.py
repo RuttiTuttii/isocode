@@ -622,8 +622,8 @@ def _is_protected_path(rel: str) -> bool:
     return (
         normalized == ".git" or normalized.startswith(".git/")
         or name == ".env" or name.startswith(".env.")
-        or name in {"config.yaml", "config.yml"}
-        or name.endswith((".db", ".sqlite", ".sqlite3"))
+        or name in {"config.yaml", "config.yml", "credentials.json", "id_rsa", "id_ed25519", "id_ecdsa"}
+        or name.endswith((".db", ".sqlite", ".sqlite3", ".pem", ".p12", ".pfx"))
     )
 
 
