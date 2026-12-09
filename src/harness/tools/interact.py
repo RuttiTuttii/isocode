@@ -125,6 +125,12 @@ def _todo_write(ctx: ToolContext, args: dict[str, Any]) -> str:
     return f"todo updated: {len(items)} items, {done} done"
 
 
+def _todo_read(ctx: ToolContext, args: dict[str, Any]) -> str:
+    if not ctx.todos:
+        return "the todo list is empty"
+    return "\n".join(f"{n}. [{i['status']}] {i['content']}" for n, i in enumerate(ctx.todos, 1))
+
+
 def _remember(ctx: ToolContext, args: dict[str, Any]) -> str:
     scope = args["scope"]
     if scope not in SCOPES:
@@ -178,6 +184,7 @@ def register_interact(registry: Registry) -> None:
     registry.add(Tool(
         "todo_write", "replace the task list: [{content, status: pending|in_progress|completed}], one in_progress at most",
         {"items": Param(list, "all items")}, _todo_write))
+    registry.add(Tool("todo_read", "show the current task list, for example after a long stretch of work", {}, _todo_read))
     registry.add(Tool(
         "remember", "save a lasting fact. scope global (about the person) or project. pass quote only if it is their exact words",
         {"scope": Param(str, "global|project"), "text": Param(str, "the fact"),

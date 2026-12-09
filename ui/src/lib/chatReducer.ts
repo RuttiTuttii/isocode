@@ -49,7 +49,7 @@ const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : [
 const asRecord = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
 
 export const JOB_LINES = 200;
-const READING = new Set(["read_file", "grep", "glob", "list_dir", "git_status", "git_diff", "git_log", "read_output", "chat_search", "chat_open", "recall", "skill_load"]);
+const READING = new Set(["read_file", "grep", "glob", "list_dir", "git_status", "git_diff", "git_log", "read_output", "chat_search", "chat_open", "recall", "skill_load", "web_search", "web_fetch", "todo_read"]);
 
 // a push that returns the reactive proxy, so later mutations of the block render (same trick as events.ts)
 function put<T extends Block>(list: Block[], block: T): T {

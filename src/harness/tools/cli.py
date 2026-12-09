@@ -19,11 +19,14 @@ from harness.sandbox.runner import LocalSandbox, build_runner, limits_from, reso
 from harness.tools.chats import ChatStore, normalize, register_chats
 from harness.tools.context import DEFAULT_WINDOW
 from harness.tools.agents import register_agents
+from harness.tools.diagnostics import register_diagnostics
 from harness.tools.fs import register_fs
 from harness.tools.git import register_git
 from harness.tools.inputs import InputError, expand_input, load_commands
 from harness.tools.interact import register_interact
 from harness.tools.jobs import register_jobs
+from harness.tools.patch import register_patch
+from harness.tools.paths import register_paths
 from harness.tools.loop import MAX_STEPS, ChatLoop, ChatLoopError
 from harness.tools.mcp_tools import register_mcp
 from harness.tools.memory import SCOPES, MemoryStore
@@ -226,7 +229,10 @@ def cmd_chat(args: argparse.Namespace) -> int:
             memory=memory_stores(root), ask=ask,
         ))
         register_fs(registry)
+        register_patch(registry)
+        register_paths(registry)
         register_shell(registry)
+        register_diagnostics(registry)
         register_git(registry)
         jobs = register_jobs(registry)
         if web_enabled(args.web, args.mode, config):
@@ -267,7 +273,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
         )
         return ChatSession(loop, registry, runner, jobs, manager, skills, commands, chats, session_id, provider, args.mode)
 
-    no_isolation = f"; or pass --mode direct to run commands without isolation"
+    no_isolation = "; or pass --mode direct to run commands without isolation"
     if args.events:
         from harness.tools.events import run_events
 
@@ -354,7 +360,7 @@ def register_chat_command(sub, json_parent=None) -> None:
     chat_p.add_argument("--tools", choices=("auto", "native", "text"), default="auto",
                         help="auto: native tool calls for openai and anthropic providers, text blocks otherwise")
     chat_p.add_argument("--web", choices=("auto", "on", "off"), default="auto",
-                        help="web_fetch: auto is on in direct mode and where the sandbox network is not none")
+                        help="web_fetch and web_search: auto is on in direct mode and where the sandbox network is not none")
     chat_p.add_argument("--context-window", default=0, type=int, help="tokens the model reads at once, default from the provider config")
     chat_p.add_argument("--auto-compact", choices=("on", "off"), default="on")
     chat_p.add_argument("--history", choices=("on", "off"), default="on", help="save this chat in the project database for chat_search")

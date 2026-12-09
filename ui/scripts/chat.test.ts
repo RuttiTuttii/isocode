@@ -7,6 +7,7 @@ import { chatArgs } from "../src/lib/chatProtocol.ts";
 import { JOB_LINES, createChatReducer, mcpTarget, type ChatReducerHost, type ChatStarted, type CompactChoiceRequest } from "../src/lib/chatReducer.ts";
 import type { StreamEvent } from "../src/lib/events.ts";
 import type { MarkState } from "../src/lib/marks.ts";
+import { toolIcon } from "../src/components/kit/icons.ts";
 import { setPace, startChatMock } from "../src/mocks/chat-stub.ts";
 import type { ContextReportData, MentionItem, SlashItem } from "../src/lib/uiTypes.ts";
 
@@ -421,4 +422,18 @@ test("mock: files filter by the query and the mode can change", async () => {
   core.setMode("direct");
   await until(() => seen.mode === "direct");
   await core.close();
+});
+
+test("new built-in tools get their own icon and the reading mark where they only read", () => {
+  const icons: Record<string, string> = {
+    read_file: "file", multi_edit: "pencil", edit_file: "pencil", apply_patch: "diff", move_path: "arrow-right",
+    delete_path: "trash", web_search: "grep", web_fetch: "wrench", diagnostics: "bug", todo_read: "check", todo_write: "check", run: "terminal",
+  };
+  for (const [tool, icon] of Object.entries(icons)) assert.equal(toolIcon(tool), icon, tool);
+  const { reducer, event, marks, blocks } = setup();
+  for (const [tool, mark] of [["web_search", "reading"], ["todo_read", "reading"], ["diagnostics", "running"], ["apply_patch", "running"], ["multi_edit", "running"]]) {
+    reducer.apply(event("tool_call_started", { call_id: tool, server: "builtin", tool, args: "{}" }));
+    assert.equal(marks.at(-1), mark, tool);
+  }
+  assert.deepEqual(blocks().map((b) => (b.kind === "toolcall" ? b.tool : "")), ["web_search", "todo_read", "diagnostics", "apply_patch", "multi_edit"]);
 });

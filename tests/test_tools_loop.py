@@ -42,7 +42,7 @@ def test_plain_answer_ends_the_turn(tmp_path: Path) -> None:
     assert loop.send("hi") == "hello"
     assert (loop.prompt_tokens, loop.completion_tokens) == (10, 5)
     system = script.requests[0].messages[0]
-    assert system.role == "system" and "read_file(path, lines?)" in system.content
+    assert system.role == "system" and "read_file(path, lines?, offset?, limit?)" in system.content
 
 
 def test_tool_result_is_fed_back_as_a_user_message(tmp_path: Path) -> None:
@@ -192,7 +192,9 @@ def test_specs_are_json_schemas_built_from_the_param_table(tmp_path: Path) -> No
     assert specs["read_file"] == {
         "type": "object",
         "properties": {"path": {"type": "string", "description": "relative path"},
-                       "lines": {"type": "string", "description": "range a-b"}},
+                       "lines": {"type": "string", "description": "range a-b"},
+                       "offset": {"type": "integer", "description": "first line, from 1"},
+                       "limit": {"type": "integer", "description": "how many lines"}},
         "required": ["path"],
     }
     assert specs["grep"]["properties"]["ignore_case"]["type"] == "boolean"

@@ -14,10 +14,12 @@ if TYPE_CHECKING:
     from harness.tools.loop import ChatLoop
 
 KINDS = ("explore", "general")
-# explore reads only: files, git history and the web when it is switched on
-EXPLORE_TOOLS = ("read_file", "grep", "glob", "list_dir", "git_status", "git_diff", "git_log", "web_fetch")
+# explore reads only: files (pictures and pdf included), git history, diagnostics (a linter run, no file changes)
+# and the web when it is switched on
+EXPLORE_TOOLS = ("read_file", "grep", "glob", "list_dir", "git_status", "git_diff", "git_log", "web_fetch", "web_search", "diagnostics",
+                 "read_output")
 # a child never talks to the person, keeps no memory or todo list and cannot start children: depth is one
-CHILD_DENIED = ("ask_user", "show_user", "remember", "recall", "todo_write", "agent_run")
+CHILD_DENIED = ("ask_user", "show_user", "remember", "recall", "todo_write", "todo_read", "agent_run")
 # events of a child that reach the ui, tagged with its agent_id
 FORWARDED = ("tool_call_started", "tool_call_finished", "text_delta")
 # a report longer than this goes to the output store, the parent gets a preview and a ref
@@ -29,7 +31,7 @@ CHILD_RULES = """you are a sub-agent: a parent agent gave you one task and sees 
 - you have a clean context, work only on this task and do not ask questions, decide and go.
 - finish with a final report in plain text: what you found or did, with file paths and line numbers. keep it short and concrete.
 """
-EXPLORE_RULE = "- you can only read: you cannot change files or run commands.\n"
+EXPLORE_RULE = "- you can only read: you cannot change files or run commands, only diagnostics runs a linter.\n"
 
 
 class AgentError(RuntimeError):

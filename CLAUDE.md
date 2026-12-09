@@ -139,7 +139,16 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * ветка `feat/chat-subagents`: тул `agent_run` (`explore` и `general`), параллельный запуск нескольких вызовов из одного ответа с лимитом `agents.max_parallel` / `--max-agents` (1..16, по умолчанию 3), токены дочерних в `usage_log` видом `agent`, события `agent_started` и `agent_finished` и `agent_id` у событий дочернего, блок агента в ui, настройка «Агенты одновременно». описание: [docs/AGENTS.md](docs/AGENTS.md)
 * проверено только на скриптовом шлюзе, живых прогонов на моделях не было. лимит агентов сверху ограничен пулом шлюза (`concurrency.default_limit`, `max_concurrency` провайдера)
 
-## как работаю с субагентами
+### 2026-12-09, расширенный набор тулов
+
+* ветка `worktree-agent-af7dda22fa316b54e` от `feat/demo-ready` (`ImagePart` пришёл из `feat/chat-attachments`, уже слитой в demo-ready; рабочее дерево сначала стояло на main и было переставлено на demo-ready). новые тулы, полный список с лимитами в [docs/TOOLS.md](docs/TOOLS.md): `multi_edit` (все правки проверяются до записи, ошибка с номером), `apply_patch` (свой разбор unified diff, без бинаря `patch`, создание, удаление, правка, полная проверка перед записью), `move_path` и `delete_path` (`.git`, `.harness`, секреты защищены, каталог только с `recursive=true`, симлинк двигается и удаляется сам), `diagnostics` (ruff или проверка синтаксиса через `ast`, tsc, go vet, cargo check через runner чата), `web_search` (html DuckDuckGo, без ключей, один запрос без повторов, те же правила и флаг `--web`, что у `web_fetch`), `todo_read`
+* `read_file`: `offset` и `limit`, картинки (png, jpeg, gif, webp, до 5 МБ, 4 за шаг) уходят модели отдельным сообщением после результатов тулов (`ToolContext.images`, цикл забирает их сам), при отказе провайдера про изображения подставляется текстовая заглушка с размером и ход продолжается; pdf как текст при установленном `pypdf` (extra `pdf`), иначе понятный отказ
+* `explore` получает `web_search`, `diagnostics` и `read_output` (без него вывод диагностики было бы нечем читать), правящих тулов нет; у дочерних `todo_read` тоже закрыт
+* иконки и метка «читает» в ui для новых тулов, тест в `ui/scripts/chat.test.ts`
+* тесты: 1139 passed, 9 skipped (без `test_vm_e2e.py`). ui: check 0 ошибок, `test:events` 249
+* проверено живьём: `web_search` против настоящего html.duckduckgo.com (парсер дал 3 результата с заголовками, url и сниппетами), `diagnostics` через `LocalSandbox` на этом репозитории (ruff). картинка и pdf только на фикстурах: на настоящих моделях с vision `read_file` по картинке не гонялся, anthropic-путь (user-сообщение с картинкой после tool_result) проверен только по коду адаптера, `pypdf` в окружении не стоит (тест на подмене модуля)
+* не проверено: прогон новых тулов на живой модели, `diagnostics` в docker и wasi (в wasi нет `ruff`, но есть `python`, ожидается синтаксическая проверка), `web_search` при блокировке DuckDuckGo (ветки 202 и капчи только на фикстурах)
+
 
 * бэкенд делают haiku 5.5 на xhigh, код и тесты пишут разные агенты: тестовый не читает реализацию, кодовый не читает тесты
 * результат проверяю сам: прогон тестов, чтение security-мест, граф (`graphify update .`)

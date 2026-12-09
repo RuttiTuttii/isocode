@@ -33,7 +33,7 @@
 | срез | что входит | готово, когда |
 |---|---|---|
 | 1. хранилище вывода | `harness/tools/store.py`: put, заглушка, номера, hash, tail, grep, редакция, ANSI | тесты зелёные |
-| 2. tool-loop и P0-тулы (готов, кроме `chat_search`) | `harness chat`, текстовый протокол, тулы: `read_file`, `grep`, `glob`, `write_file`, `edit_file`, `run`, `job_*`, `read_output`, `show_user`, `ask_user`, `remember`, `recall`, `todo`, git (`status`, `diff`, `commit`), `checkpoint`, `restore`, `web_fetch` | `harness chat` проходит задачу из двух шагов на реальной модели |
+| 2. tool-loop и P0-тулы (готов, кроме `chat_search`) | `harness chat`, текстовый протокол, тулы: `read_file`, `grep`, `glob`, `write_file`, `edit_file`, `run`, `job_*`, `read_output`, `show_user`, `ask_user`, `remember`, `recall`, `todo`, git (`status`, `diff`, `commit`), `checkpoint`, `restore`, `web_fetch` (позже добавлены `multi_edit`, `apply_patch`, `move_path`, `delete_path`, `diagnostics`, `web_search`, `todo_read`, картинки и pdf в `read_file`, полный список в [TOOLS.md](TOOLS.md)) | `harness chat` проходит задачу из двух шагов на реальной модели |
 | 3. mcp (готов, на `rea` не проверен) | stdio-клиент в hub, `tool_search`, `mcp_call`, rea как внешний сервер, `harness doctor` пингует сайдкары | rea отвечает из чата |
 | 4. скиллы (готов) | папки с `SKILL.md`, описание и статус, `skill_load`, слэш-команды, `@файл` | скилл подтягивается по имени |
 | 4b. память и прошлые чаты (чаты готовы, экран памяти в UI нет) | два хранилища памяти (глобальная, проектная), источник и цитата у каждой записи, `chat_search`, `chat_open`, экран памяти в настройках | запись можно добавить, поправить, выключить и удалить из UI, а агент ссылается на неё с пометкой источника |
