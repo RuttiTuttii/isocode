@@ -1,6 +1,6 @@
 import type { MarkState } from "./marks";
 import type {
-  AskData, CheckpointChipData, CompactionNoticeData, JobData, MemoryChipData, SkillChipData, SnippetData, TodoData, ToolCallData,
+  AskData, CheckpointChipData, CompactionNoticeData, FileCardData, JobData, MemoryChipData, SkillChipData, SnippetData, TodoData, ToolCallData,
 } from "./uiTypes";
 
 // view models for the chat stream. the stream is a list of turns, an agent turn holds typed blocks
@@ -141,6 +141,11 @@ export interface MemoryChipBlock {
   kind: "memory";
   data: MemoryChipData;
 }
+export interface FileBlock {
+  id: string;
+  kind: "file";
+  data: FileCardData;
+}
 export type SkillChipBlock = SkillChipData & { kind: "skill" };
 export type CheckpointBlock = CheckpointChipData & { kind: "checkpoint" };
 export type CompactionBlock = CompactionNoticeData & { kind: "compaction" };
@@ -155,6 +160,7 @@ export interface NoticeBlock {
 export type Block =
   | ToolCallBlock
   | SnippetBlock
+  | FileBlock
   | TodoBlock
   | AskBlock
   | MemoryChipBlock

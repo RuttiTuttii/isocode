@@ -153,6 +153,7 @@
 | `tool_call_started` | `call_id`, `server` (`builtin`), `tool`, `args` (до 200 символов) | строка вызова, для `mcp_call` блок mcp с настоящими именами из аргументов |
 | `tool_call_finished` | `call_id`, `ok`, `fallback`, `error`, `result` (до 8 строк), `duration_ms` | статус строки |
 | `snippet` | `kind`, `title`, `source`, `sha`, `numbers`, `lines`, `truncated` | сворачиваемый сниппет, строки содержат ANSI |
+| `file_shared` | `path`, `name`, `bytes`, `mime`, `sha256` (12 символов), `note`, `preview` | карточка файла с кнопками «Открыть» и «Показать в папке» |
 | `todo` | `items`: `{content, status}` | один список на ход, обновляется на месте |
 | `ask_requested` | `id`, `questions` | форма вопросов, **ядро ждёт** команду `answer` |
 | `memory_used` | `entries`: `{id, scope, source, text, quote}` | чип «из памяти» в начале хода |
@@ -170,6 +171,8 @@
 | `notice` | `level` (`info`, `warn`, `error`), `message` | строка-уведомление |
 | `mode_changed` | `mode` | переключатель режима |
 | `turn_finished` | `status` (`ok`, `error`, `stopped`), `error`, `seconds`, `tokens_in`, `tokens_out`, `model` | подпись под ответом, метка агента |
+
+`file_shared` приходит из тула `send_file`. `path` относительный к корню проекта, файл существует и лежит внутри проекта. `preview` это `null`, `{"kind": "image", "url": "data:image/png;base64,..."}` (png, jpeg, gif, webp до 2 МБ, svg не превьюится) или `{"kind": "text", "lines": [...], "truncated": bool}` (первые 20 строк текстового файла, секреты вычищены). открытие файла идёт отдельным вызовом `harness files open|reveal`, не через этот канал.
 
 неизвестные типы ui игнорирует: так новые версии ядра не ломают старые сборки.
 

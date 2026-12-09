@@ -250,7 +250,7 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 
 `harness chat ["message"] --root R --json [--provider P] [--model M] [--mode strict|direct] [--tools auto|native|text] [--web auto|on|off] [--context-window N] [--auto-compact on|off] [--history on|off] [--backend B] [--max-steps 20]`
 
-- the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
+- the model gets file tools (`read_file`, `write_file`, `edit_file`, `grep`, `glob`, `list_dir`) jailed to `--root`, shell tools (`run`, `read_output`) and talk tools (`show_user`, `send_file`, `ask_user`, `todo_write`, `remember`, `recall`). protocol and tool list: `docs/PLAN_TOOLS.md`.
 - `show_user` copies a slice of an output (`out#N`) or a file on the core side and prints it as `--- title [kind] source:a-b` followed by the lines (stderr under `--json`). `ask_user` needs a terminal on stdin and no `--json`, otherwise the tool tells the model nobody can answer.
 - `--events`: machine mode for the desktop ui, ndjson events on stdout and json commands on stdin, protocol in `docs/UI_EVENTS.md` section 7. implies `--json`: a startup failure is the usual `{"ok": false, ...}` envelope with exit 2.
 - past chats, see `docs/CHATS.md`: with `--history on` (default) the chat is saved in the project database, the first line printed is `[chat:xxxxxxxx]` (stderr under `--json`, the id is also the `chat` field of the json answer). once another saved chat exists the model gets `chat_search(query, limit?)` and `chat_open(chat, lines?)`. there is no resume.
@@ -352,6 +352,8 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 ## files
 
 `harness files --root R --query=Q [--limit=20] [--json]` -> `{"ok": true, "items": [{"path", "kind": "file|dir", "bytes"}]}`. project file names for `@` completion: a name that starts with the query comes first, shallow paths before deep ones, folders end with `/`, protected files and vendored folders are never listed.
+
+`harness files open PATH [--root R] [--json]` and `harness files reveal PATH [--root R] [--json]` -> `{"ok": true, "action": "open|reveal", "path": "out/report.pdf", "opener": "xdg-open|gio|open|explorer|startfile"}`. `PATH` is relative to the project root (`--root`, default `.`). the path is resolved first and has to stay inside the project: `..`, absolute paths and symlinks that leave the project are refused, a missing path is refused. failure: `{"ok": false, "error": "..."}`, exit 2. `open` hands the file to the system app (linux `xdg-open`, macOS `open`, windows `os.startfile`), `reveal` shows it in the file manager (linux `gio open` on the parent folder, `xdg-open` when there is no `gio`; macOS `open -R`; windows `explorer /select,`). files that can run as a program (`.exe`, `.bat`, `.sh`, `.app`, `.desktop`, `.lnk` and similar) are not opened, only revealed. the opener is started detached and the command waits at most 2 seconds for an early failure. `harness files --query Q` without an action keeps working. details: `docs/FILES.md`.
 
 ---
 

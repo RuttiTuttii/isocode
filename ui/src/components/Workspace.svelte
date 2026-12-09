@@ -36,6 +36,7 @@
   import { startChatCore, type ChatCore } from "../lib/chatCore";
   import { createChatReducer, type ChatReducer, type CompactChoiceRequest } from "../lib/chatReducer";
   import { chatPrefs } from "../lib/chatPrefs.svelte";
+  import { actOnFile, type FileAction } from "../lib/filesApi";
   import type { ContextReportData, MentionItem, RunMode, SlashItem } from "../lib/uiTypes";
   import CompactPlaque from "./context/CompactPlaque.svelte";
 
@@ -392,6 +393,13 @@
     };
   }
 
+  // a file link, a snippet button or a file card: the core opens it, a refusal comes back as a toast
+  async function openFile(action: FileAction, path: string): Promise<void> {
+    const root = projects.current?.path ?? config.root ?? ".";
+    const result = await actOnFile(action, root, path);
+    if (!result.ok) projectUi.showToast(result.error);
+  }
+
   async function openChat(): Promise<ChatCore> {
     if (chatCore) return chatCore;
     const choice = await modelStore.runChoice();
@@ -739,6 +747,7 @@
                   blocks={turn.blocks} oninspect={(b) => (selected = b)} {onpick} {onmerge} onstop={stop}
                   onanswer={(id, a) => answerAsk(id, a)} onskip={(id) => answerAsk(id, null)}
                   onrestore={(cp) => void sendChat(`Восстанови чекпоинт ${cp}`)} onkill={(job) => void sendChat(`Останови фоновую задачу ${job}`)}
+                  onopenfile={(p) => openFile("open", p)} onrevealfile={(p) => openFile("reveal", p)}
                   onmemory={() => (location.hash = "#/settings/memory")} />
                 {#if turn.meta && !turn.live}
                   <footer class="meta m-fade">
