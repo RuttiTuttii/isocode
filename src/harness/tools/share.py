@@ -22,6 +22,8 @@ MAX_NOTE_CHARS = 300
 # types the stdlib table lacks or answers differently on some platforms
 _EXTRA_MIMES = {".md": "text/markdown", ".log": "text/plain", ".toml": "application/toml", ".yaml": "application/yaml",
                 ".yml": "application/yaml", ".json": "application/json", ".csv": "text/csv"}
+# the built-in table only: mimetypes.guess_type also reads the windows registry, where zip is x-zip-compressed
+_STDLIB_MIMES = mimetypes.MimeTypes()
 _MAGIC = {
     "image/png": lambda h: h.startswith(b"\x89PNG\r\n\x1a\n"),
     "image/jpeg": lambda h: h.startswith(b"\xff\xd8\xff"),
@@ -32,7 +34,7 @@ _MAGIC = {
 
 def guess_mime(path: Path) -> str:
     suffix = path.suffix.lower()
-    return IMAGE_MIMES.get(suffix) or _EXTRA_MIMES.get(suffix) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return IMAGE_MIMES.get(suffix) or _EXTRA_MIMES.get(suffix) or _STDLIB_MIMES.guess_type(path.name)[0] or "application/octet-stream"
 
 
 def _digest(path: Path) -> str:
