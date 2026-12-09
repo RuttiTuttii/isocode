@@ -295,13 +295,37 @@ class ChatLoop:
                 self.history[i] = m.model_copy(update={"images": [], "content": f"{m.content}\n\n{note}".strip()})
         return dropped
 
+    def _ask_model(self, provider: str, request: ChatRequest) -> ChatResponse:
+        # with a stop switch the request runs in a helper thread: a stop ends the wait at once instead of after the
+        # model's answer (a slow upstream holds a request for a minute); the abandoned answer is dropped unread
+        if self.cancel is None:
+            return self.gateway.chat(provider, request)
+        self._check_cancel()
+        box: dict[str, Any] = {}
+
+        def call() -> None:
+            try:
+                box["resp"] = self.gateway.chat(provider, request)
+            except BaseException as exc:  # handed over to the waiting thread as is
+                box["error"] = exc
+
+        worker = threading.Thread(target=call, daemon=True, name="chat-request")
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.1)
+            if worker.is_alive() and self.cancel.is_set():
+                raise ChatStopped("stopped by the person")
+        if "error" in box:
+            raise box["error"]
+        return box["resp"]
+
     def _chat(self) -> ChatResponse:
         request = ChatRequest(
             messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
             tools=self._visible_specs() if self.native else [],
         )
         try:
-            return self.gateway.chat(self.provider, request)
+            return self._ask_model(self.provider, request)
         except ProviderError as exc:
             if any(m.images for m in self.history) and self._is_image_refusal(exc):
                 tool_only = all(not m.typed for m in self.history if m.images)
@@ -309,7 +333,7 @@ class ChatLoop:
                 if tool_only:
                     # pictures that a tool queued (read_file) are not the person's message: the text placeholder
                     # replaces them and the step goes on, the model sees the size and the reason
-                    return self.gateway.chat(
+                    return self._ask_model(
                         self.provider,
                         ChatRequest(messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
                                     tools=self.registry.specs() if self.native else []),
@@ -328,7 +352,7 @@ class ChatLoop:
         except ChatLoopError:
             # nothing could be compacted, the provider's own error is the honest one
             raise overflow from None
-        return self.gateway.chat(
+        return self._ask_model(
             self.provider,
             ChatRequest(messages=self._messages(), model=self.model, max_tokens=self.max_tokens,
                         tools=self._visible_specs() if self.native else []),
@@ -407,6 +431,23 @@ class ChatLoop:
             self._notify("text_delta", {"text": shown.strip(), "final": final})
 
     def send(self, text: str, expanded: str | None = None, images: list[ImagePart] | None = None) -> str:
+        try:
+            return self._turn(text, expanded, images)
+        except ChatStopped:
+            self._mark_stopped()
+            raise
+
+    def _mark_stopped(self) -> None:
+        # without a mark the next request still ends with the stopped message, and the model finishes the work
+        # the person has just cancelled; the note says the request is over, the history stays valid for the wire
+        note = "[the person stopped this request; do not resume it unless they ask again]"
+        last = self.history[-1] if self.history else None
+        if last is not None and last.role == "user":
+            self.history[-1] = last.model_copy(update={"content": f"{last.content}\n\n{note}"})
+        else:
+            self.history.append(ChatMessage(role="user", content=note))
+
+    def _turn(self, text: str, expanded: str | None = None, images: list[ImagePart] | None = None) -> str:
         # one user turn: loops until the model answers without a tool call. `text` is what the person typed,
         # `expanded` is what the model gets (a skill, a command or attached files): quotes are checked against
         # the typed text only, otherwise the content of an attached file could pass as the person's words
