@@ -180,13 +180,27 @@ class LocalSandbox:
         )
         return SpawnedProcess(proc)
 
-    def spawn_stdio(self, bootstrap: str) -> StdioProcess:
-        # no isolation here, so the script is as trusted as `run`: a bare interpreter (-I ignores PYTHONPATH and the
-        # user site), an empty environment and an empty temp folder as cwd. the tools reach the project only over the bridge
+    def spawn_stdio(self, bootstrap: str, wasm_bootstrap: str = ""):
+        # the script goes into the built-in wasm sandbox when it is there: no project, no network, no subprocess, so
+        # even in direct mode it can only do what the tools do. without its files (or on Windows, no named pipes)
+        # it falls back to a local interpreter, which is as trusted as `run` is here
+        from harness.sandbox import wasi
+
+        if wasm_bootstrap and wasi.stdio_available():
+            assets = wasi.find_assets()
+            if assets is not None:
+                return wasi.WasiStdioProcess(assets, wasm_bootstrap, 512)
+        return self._spawn_local_stdio(bootstrap)
+
+    def _spawn_local_stdio(self, bootstrap: str) -> StdioProcess:
+        # a bare interpreter (-I ignores PYTHONPATH and the user site), an empty environment and an empty temp folder
+        # as cwd. the tools reach the project only over the bridge. the packaged sidecar has no python to start, so
+        # there the harness itself runs the bootstrap through its hidden `codemode-worker` command
         tmp = tempfile.mkdtemp(prefix="isocode-script-")
+        argv = [sys.executable, "codemode-worker"] if getattr(sys, "frozen", False) else [_host_python(), "-I", "-c", bootstrap]
         try:
             proc = subprocess.Popen(
-                [_host_python(), "-I", "-c", bootstrap], cwd=tmp, env=_script_env(),
+                argv, cwd=tmp, env=_script_env(),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 start_new_session=os.name != "nt",
             )
@@ -227,7 +241,7 @@ def _script_env() -> dict[str, str]:
     env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     if os.name == "nt":
         # python on windows does not start without these
-        env.update({k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "WINDIR")})
+        env.update({k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")})
     return env
 
 
@@ -377,7 +391,7 @@ class DockerSandbox:
 
         return SpawnedProcess(proc, on_stop=stop_inside)
 
-    def spawn_stdio(self, bootstrap: str) -> StdioProcess:
+    def spawn_stdio(self, bootstrap: str, wasm_bootstrap: str = "") -> StdioProcess:
         # the script runs inside the session container: same mounts, limits and network as `run`, so the bridge is its
         # only extra door. empty environment (env -i), temp cwd, a marker in the environment so a timeout can find the whole tree
         job = uuid.uuid4().hex[:8]
