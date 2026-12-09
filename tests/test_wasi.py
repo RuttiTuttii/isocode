@@ -14,17 +14,17 @@ needs_assets = pytest.mark.skipif(not wasi.wasi_available(), reason="python.wasm
 
 
 def _box(tmp_path: Path) -> WasiSandbox:
-    box = WasiSandbox(tmp_path)
+    # the pip site sits next to the project, never in the real ~/.harness
+    box = WasiSandbox(tmp_path, site=tmp_path.parent / f"{tmp_path.name}-venv")
     box.start()
     return box
 
 
-def test_split_chain_only_understands_and():
-    assert WasiSandbox._split_chain("test -f a && python -m pytest -q") == [["test", "-f", "a"], ["python", "-m", "pytest", "-q"]]
-    assert WasiSandbox._split_chain("echo 'a b'") == [["echo", "a b"]]
-    for bad in ("ls | cat", "ls; ls", "ls || true", "ls &"):
-        with pytest.raises(ValueError):
-            WasiSandbox._split_chain(bad)
+def test_shell_refuses_what_it_cannot_do_without_running_anything(tmp_path: Path):
+    box = WasiSandbox(tmp_path, assets=tmp_path)
+    for bad in ("sleep 1 &", "echo $(id)", "(ls)"):
+        res = box.exec(bad)
+        assert res.exit_code == 2 and "not supported" in res.stderr
 
 
 @needs_assets
@@ -38,10 +38,11 @@ def test_builtins_are_confined_to_the_project(tmp_path: Path):
     assert box.exec("echo one two").stdout == "one two\n"
     outside = box.exec("cat ../../etc/passwd")
     assert outside.exit_code == 1 and "outside the project" in outside.stderr
-    unknown = box.exec("rm -rf a.txt")
-    assert unknown.exit_code == 127 and (tmp_path / "a.txt").exists()
-    assert box.exec("ls | cat").exit_code == 2
+    unknown = box.exec("curl https://example.com")
+    assert unknown.exit_code == 127 and "docker or vm" in unknown.stderr
+    assert box.exec("ls | cat").stdout == "a.txt\n"
     assert box.exec("false && echo never").stdout == ""
+    assert box.exec("rm -rf ..").exit_code == 1 and (tmp_path / "a.txt").exists()
 
 
 @needs_assets
@@ -98,3 +99,30 @@ def test_no_isolation_is_an_explicit_error(monkeypatch):
     with pytest.raises(RuntimeError, match="no isolation available"):
         resolve_backend("auto")
     assert resolve_backend("local") == "local"
+
+
+@needs_assets
+def test_pipes_cwd_and_env_reach_python(tmp_path: Path):
+    (tmp_path / "src" / "app").mkdir(parents=True)
+    (tmp_path / "src" / "app" / "__init__.py").write_text("NAME = 'app'\n")
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "where.py").write_text("import os, sys\nprint(os.getcwd(), sys.stdin.read().strip())\n")
+    box = _box(tmp_path)
+    upper = box.exec("echo hi | python -c 'import sys; print(sys.stdin.read().upper())' | tr -d x")
+    assert upper.exit_code == 127  # tr is not a builtin, the message says so
+    piped = box.exec("echo hi | python -c 'import sys; print(sys.stdin.read().upper())'")
+    assert piped.ok and piped.stdout.strip() == "HI"
+    assert box.exec("PYTHONPATH=src python -c 'import app; print(app.NAME)'").stdout == "app\n"
+    assert box.exec("cd tools && echo in | python where.py").stdout == "/workspace/tools in\n"
+    written = box.exec("python -c 'print(42)' > out.txt && cat out.txt")
+    assert written.stdout == "42\n" and (tmp_path / "out.txt").read_text() == "42\n"
+
+
+@needs_assets
+def test_pip_list_shows_the_built_in_packages_and_install_can_be_switched_off(tmp_path: Path):
+    box = WasiSandbox(tmp_path, pip=False, site=tmp_path / "venv")
+    box.start()
+    listed = box.exec("pip list")
+    assert listed.ok and "pytest" in listed.stdout and "built-in" in listed.stdout
+    off = box.exec("pip install rich")
+    assert off.exit_code == 1 and "switched off" in off.stderr

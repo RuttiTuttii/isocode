@@ -192,7 +192,21 @@ Sign in with ChatGPT, the spec is in `docs/CHATGPT.md`. All four take `--json`. 
 `harness sandbox status --root R --json [--backend B]`
 
 - **ok:** `{"ok": true, "active": "wasi", "configured": "auto", "docker": null, "wasi": true,
-  "wasi_assets": "<path>", "wasi_commands": ["python", "pytest", ...], "note": "..."}`; exit 1 when nothing is available.
+  "wasi_assets": "<path>", "wasi_commands": ["python", "pytest", ...],
+  "limits": {"cpus": 2.0, "memory_mb": 1024, "pids": 256, "wasi_pip": true}, "note": "..."}`; exit 1 when nothing is available.
+
+---
+
+## sandbox limits
+
+`harness sandbox limits --root R --json [--cpus N] [--memory-mb N] [--pids N] [--pip on|off]`
+
+- without flags it reads, with flags it validates and writes the `sandbox` section of `config.yaml`.
+- **ok:** `{"ok": true, "cpus": 1.5, "memory_mb": 768, "pids": 256, "wasi_pip": true, "changed": ["cpus", "memory_mb"]}`
+- **error:** `{"ok": false, "error": "bad value for cpus: Input should be greater than 0"}`, exit 2. ranges: cpus 0 < N <= 64,
+  memory 128..262144 MB, pids 16..65536.
+- docker gets `--cpus`, `--memory` with `--memory-swap` equal to it and `--pids-limit`. when the runtime has no cgroup cpu
+  controller (rootless podman) the container starts without the cpu cap, memory and process caps stay.
 
 ---
 

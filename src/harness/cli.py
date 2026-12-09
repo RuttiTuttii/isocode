@@ -35,7 +35,7 @@ from harness.reviewer.cli import register_review_commands
 from harness.reviewer.engine import ReviewerEngine, default_hub
 from harness.sandbox.install import InstallError, install_image
 from harness.sandbox.probe import probe_machine
-from harness.sandbox.runner import build_runner, detect_runtime, resolve_backend
+from harness.sandbox.runner import build_runner, detect_runtime, limits_from, resolve_backend
 from harness.sandbox.worker import WorkerError, WorkerLoop, load_nodes_from_db
 from harness.plugins_cli import register_plugin_commands
 from harness.tools.cli import register_chat_command, register_mcp_commands, register_memory_commands, register_skill_commands, register_chats_commands, register_misc_commands
@@ -1807,7 +1807,7 @@ def _cmd_sandbox_exec(args: argparse.Namespace) -> int:
         return fail(args, str(exc), 2)
     if resolved == "local":
         tell(args, "warn: local fallback, no container isolation (install docker for zero-trust)")
-    runner = build_runner(resolved, workdir, image=config.sandbox.image, network=config.sandbox.network)
+    runner = build_runner(resolved, workdir, image=config.sandbox.image, network=config.sandbox.network, limits=limits_from(config))
     try:
         runner.start()
         result = runner.exec(cmd, timeout_s=args.timeout)
@@ -1838,6 +1838,40 @@ def _sandbox_image_context(args: argparse.Namespace):
     return config.sandbox, detect_runtime() or None
 
 
+def _cmd_sandbox_limits(args: argparse.Namespace) -> int:
+    """Show or change the resource caps of the sandbox (cpus, memory, processes, pip in the built-in sandbox)."""
+    import yaml
+
+    from harness.config import SandboxConfig
+
+    path = _config_file(args)
+    data = _read_raw_config(path)
+    section = dict(data.get("sandbox") or {})
+    changes = {
+        "cpus": args.cpus, "memory_mb": args.memory_mb, "pids": args.pids,
+        "wasi_pip": None if args.pip is None else args.pip == "on",
+    }
+    changes = {k: v for k, v in changes.items() if v is not None}
+    if changes:
+        try:
+            SandboxConfig(**{**section, **changes})
+        except ValueError as exc:
+            first = exc.errors()[0] if hasattr(exc, "errors") else {"loc": ["?"], "msg": str(exc)}
+            return fail(args, f"bad value for {first['loc'][0]}: {first['msg']}", 2)
+        section.update(changes)
+        data["sandbox"] = section
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    config = load_config(path) if path.is_file() else HarnessConfig()
+    lim = limits_from(config)
+    result = {"cpus": lim.cpus, "memory_mb": lim.memory_mb, "pids": lim.pids, "wasi_pip": lim.wasi_pip, "changed": sorted(changes)}
+    if is_json(args):
+        emit_ok(result)
+        return 0
+    tell(args, f"cpus {lim.cpus:g}, memory {lim.memory_mb} MB, processes {lim.pids}, pip in the built-in sandbox {'on' if lim.wasi_pip else 'off'}")
+    return 0
+
+
 def _cmd_sandbox_status(args: argparse.Namespace) -> int:
     """Which isolation will run commands, and why (docker, built-in wasm, or none)."""
     from harness.sandbox.wasi import SUPPORTED, find_assets, wasi_available
@@ -1866,6 +1900,10 @@ def _cmd_sandbox_status(args: argparse.Namespace) -> int:
                 "wasi": wasi,
                 "wasi_assets": str(find_assets()) if wasi else None,
                 "wasi_commands": list(SUPPORTED),
+                "limits": {
+                    "cpus": config.sandbox.cpus, "memory_mb": config.sandbox.memory_mb,
+                    "pids": config.sandbox.pids, "wasi_pip": config.sandbox.wasi_pip,
+                },
                 "note": note,
             }
         )
@@ -1938,7 +1976,7 @@ def _cmd_worker_run(args: argparse.Namespace) -> int:
         else:
             tell(args, "no active providers, worker falls back to offline stubs")
             args.offline = True
-    runner = build_runner(resolved, worktree, image=config.sandbox.image, network=config.sandbox.network)
+    runner = build_runner(resolved, worktree, image=config.sandbox.image, network=config.sandbox.network, limits=limits_from(config))
     loop = WorkerLoop(
         sandbox=runner,
         gitbus=bus,
@@ -2015,7 +2053,7 @@ def _cmd_worker_fix(args: argparse.Namespace) -> int:
         resolved = resolve_backend(backend)
     except RuntimeError as exc:
         return fail(args, str(exc), 2)
-    runner = build_runner(resolved, worktree, image=config.sandbox.image, network=config.sandbox.network)
+    runner = build_runner(resolved, worktree, image=config.sandbox.image, network=config.sandbox.network, limits=limits_from(config))
     loop = WorkerLoop(
         sandbox=runner, gitbus=bus, worktree=worktree, gateway=gateway,  # type: ignore[arg-type]
         provider_name=provider_name, model=resolve_model(config, provider_name, args.model),
@@ -2411,6 +2449,15 @@ def build_parser() -> argparse.ArgumentParser:
     install_p.add_argument("--arch", default="", help="x86_64 or aarch64, default: this machine")
     install_p.add_argument("--home", default="", help="harness home, default ~/.harness")
     install_p.set_defaults(func=_cmd_sandbox_install)
+
+    slim = sandbox_sub.add_parser("limits", help="show or set cpu, memory and process caps of the sandbox", parents=[jp])
+    slim.add_argument("--root", default=".", help="repo root")
+    slim.add_argument("--config", default=None, help="config path override")
+    slim.add_argument("--cpus", type=float, default=None, help="cpu cores (docker --cpus, vm vcpus)")
+    slim.add_argument("--memory-mb", dest="memory_mb", type=int, default=None, help="memory cap in MB")
+    slim.add_argument("--pids", type=int, default=None, help="process cap (docker --pids-limit)")
+    slim.add_argument("--pip", choices=("on", "off"), default=None, help="pip install of pure-python packages in the built-in sandbox")
+    slim.set_defaults(func=_cmd_sandbox_limits)
 
     sstat = sandbox_sub.add_parser("status", help="which isolation runs commands", parents=[jp])
     sstat.add_argument("--root", default=".", help="repo root")

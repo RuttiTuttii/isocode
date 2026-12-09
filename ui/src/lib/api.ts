@@ -9,6 +9,7 @@ import { sidecarCommand } from "./sidecar";
 import type { PreflightReport } from "./setup";
 import { parseGuestEnvelope, type GuestQuota, type GuestResult } from "./guest";
 import { LineSplitter, parseGitLine, type GitProgress } from "./gitfix";
+import { LIMIT_DEFAULTS, limitsArgs, type SandboxLimits } from "./sandboxLimits";
 import doctorFixture from "../mocks/doctor.json";
 import initFixture from "../mocks/init.json";
 
@@ -284,6 +285,20 @@ export async function runImageStatus(root: string): Promise<ImageStatus | Failur
       return isFailure(payload) ? payload : (payload as unknown as ImageStatus);
     },
     () => ({ ok: true, image: "isocode/sandbox:0.1", present: mockImagePulled || mockMachine().includes("docker-ready"), runtime: "docker", arch: "arm64", image_url: "https://cloud.isocode.example/sandbox/manifest.json" }) as ImageStatus
+  );
+}
+
+let mockLimits: SandboxLimits = { ...LIMIT_DEFAULTS };
+
+// read the caps, or change some of them; the core validates and writes config.yaml
+export async function runSandboxLimits(root: string, change: Partial<SandboxLimits> = {}): Promise<(SandboxLimits & { ok: true }) | FailureEnvelope> {
+  return withFallback(
+    async () => {
+      const payload = await execSidecar(["sandbox", "limits", "--root", root, "--json", ...limitsArgs(change)]);
+      if (isFailure(payload)) return payload;
+      return { ok: true as const, cpus: Number(payload.cpus), memory_mb: Number(payload.memory_mb), pids: Number(payload.pids), wasi_pip: payload.wasi_pip === true };
+    },
+    () => ({ ok: true as const, ...(mockLimits = { ...mockLimits, ...change }) })
   );
 }
 
