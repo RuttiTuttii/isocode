@@ -86,6 +86,19 @@ export interface MemoryChipData {
   entries: Pick<MemoryEntry, "id" | "scope" | "source" | "text" | "quote">[];
 }
 
+// a file the agent gave to the person (event file_shared): an image gets a data url, a text file its first lines
+export type FilePreview = { kind: "image"; url: string } | { kind: "text"; lines: string[]; truncated: boolean };
+export interface FileCardData {
+  id: string;
+  path: string; // relative to the project root
+  name: string;
+  bytes: number;
+  mime: string;
+  sha256: string; // short
+  note: string;
+  preview: FilePreview | null;
+}
+
 export interface SkillChipData {
   id: string;
   name: string;

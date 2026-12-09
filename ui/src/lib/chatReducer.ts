@@ -4,9 +4,9 @@
 
 import type { ChatHost, StreamEvent } from "./events";
 import type {
-  AgentBlock, Block, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, SnippetBlock, TextBlock, ToolCallBlock,
+  AgentBlock, Block, FileBlock, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, SnippetBlock, TextBlock, ToolCallBlock,
 } from "./chat";
-import type { ContextReportData, MentionItem, RunMode, SlashItem } from "./uiTypes";
+import type { ContextReportData, FilePreview, MentionItem, RunMode, SlashItem } from "./uiTypes";
 
 export interface ChatStarted {
   chat: string;
@@ -70,6 +70,18 @@ export function mcpTarget(args: string): { server: string; tool: string } | null
   const server = /"server"\s*:\s*"([^"]+)"/.exec(args)?.[1];
   const tool = /"tool"\s*:\s*"([^"]+)"/.exec(args)?.[1];
   return server && tool ? { server, tool } : null;
+}
+
+// only the image types the core previews are accepted as a data url, anything else in that field is dropped
+const IMAGE_URL = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+export function filePreview(raw: unknown): FilePreview | null {
+  const p = asRecord(raw);
+  if (p["kind"] === "image") {
+    const url = asString(p["url"]);
+    return IMAGE_URL.test(url) ? { kind: "image", url } : null;
+  }
+  if (p["kind"] === "text") return { kind: "text", lines: asArray(p["lines"]).map((l) => asString(l)), truncated: p["truncated"] === true };
+  return null;
 }
 
 export function createChatReducer(host: ChatReducerHost): ChatReducer {
@@ -246,6 +258,19 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
           data: {
             id, kind, title: asString(event["title"]) || asString(event["source"]), source: asString(event["source"]),
             numbers: numbers.length === lines.length ? numbers : lines.map((_, i) => i + 1), lines, truncated: event["truncated"] === true,
+          },
+        });
+        return;
+      }
+      case "file_shared": {
+        const path = asString(event["path"]);
+        if (!path) return;
+        const id = nextId("fl");
+        put<FileBlock>(open(), {
+          id, kind: "file",
+          data: {
+            id, path, name: asString(event["name"]) || path.split("/").pop() || path, bytes: asNumber(event["bytes"]), mime: asString(event["mime"], "application/octet-stream"),
+            sha256: asString(event["sha256"]), note: asString(event["note"]), preview: filePreview(event["preview"]),
           },
         });
         return;

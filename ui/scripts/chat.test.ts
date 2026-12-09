@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Block, TurnMeta } from "../src/lib/chat.ts";
+import { args } from "../src/lib/coreWire.ts";
 import { chatArgs } from "../src/lib/chatProtocol.ts";
 import { JOB_LINES, createChatReducer, mcpTarget, type ChatReducerHost, type ChatStarted, type CompactChoiceRequest } from "../src/lib/chatReducer.ts";
 import type { StreamEvent } from "../src/lib/events.ts";
@@ -104,6 +105,37 @@ test("a snippet keeps its kind, lines and numbers, and repairs mismatched number
   const [one, two] = blocks() as Extract<Block, { kind: "snippet" }>[];
   assert.deepEqual([one.data.kind, one.data.title, one.data.numbers, one.data.lines], ["file:excerpt", "Фрагмент", [4, 5], ["x", "y"]]);
   assert.deepEqual([two.data.kind, two.data.title, two.data.numbers, two.data.truncated], ["output", "out#2", [1, 2, 3], true]);
+});
+
+test("file_shared becomes a file card, images keep only safe data urls", () => {
+  const { reducer, event, blocks } = setup();
+  reducer.apply(event("turn_started"));
+  const url = "data:image/png;base64,iVBORw0KGgo=";
+  reducer.apply(event("file_shared", { path: "out/a.png", name: "a.png", bytes: 12, mime: "image/png", sha256: "abc123", note: "график", preview: { kind: "image", url } }));
+  reducer.apply(event("file_shared", { path: "out/r.md", name: "r.md", bytes: 3, mime: "text/markdown", sha256: "d", note: "", preview: { kind: "text", lines: ["# a", "b"], truncated: true } }));
+  reducer.apply(event("file_shared", { path: "x.svg", bytes: 1, mime: "image/svg+xml", preview: { kind: "image", url: "data:image/svg+xml;base64,PHN2Zz4=" } }));
+  reducer.apply(event("file_shared", { path: "a.zip", name: "a.zip", mime: "application/zip", preview: null }));
+  reducer.apply(event("file_shared", { name: "no path" }));
+  const files = blocks() as Extract<Block, { kind: "file" }>[];
+  assert.equal(files.length, 4, "an event without a path is dropped");
+  assert.deepEqual([files[0].data.path, files[0].data.name, files[0].data.bytes, files[0].data.note, files[0].data.preview], ["out/a.png", "a.png", 12, "график", { kind: "image", url }]);
+  assert.deepEqual(files[1].data.preview, { kind: "text", lines: ["# a", "b"], truncated: true });
+  assert.equal(files[2].data.name, "x.svg", "the name falls back to the path");
+  assert.equal(files[2].data.preview, null, "an svg or other non-listed data url is not previewed");
+  assert.equal(files[3].data.preview, null);
+});
+
+test("the file action arguments keep the path after --", () => {
+  assert.deepEqual(args.filesAct("reveal", "/p", "-odd.txt"), ["files", "reveal", "--root", "/p", "--json", "--", "-odd.txt"]);
+});
+
+test("mock: a file request gives file cards", async () => {
+  const { core, until, turns, blocks } = run();
+  core.send("отдай файл с отчётом");
+  await until(() => turns.length > 0 && !turns[0].live);
+  const cards = blocks().filter((b) => b.kind === "file") as Extract<Block, { kind: "file" }>[];
+  assert.deepEqual(cards.map((c) => c.data.preview?.kind ?? null), ["text", "image", null]);
+  await core.close();
 });
 
 test("the todo list is one block per turn, updated in place", () => {

@@ -33,6 +33,7 @@ MAX_RESULT_CHARS = 30_000
 _RULES = """- read a file before you edit or overwrite it. edit_file takes one exact unique piece of text.
 - run returns only a short stub. use read_output(ref, lines|tail|grep) when you need details.
 - to show the person output or code, call show_user with a reference (out#N or a file path and lines). never retype it.
+- a file you made for the person (report, image, archive) goes to them with send_file(path, note). in text you can link project files as markdown with a relative path: [name](path/to/file).
 - ask_user for choices only you cannot make. remember only lasting facts, and pass quote only with their exact words.
 """
 
