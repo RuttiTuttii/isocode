@@ -46,6 +46,13 @@ _BOOT = (
 )
 
 
+def _home() -> Path:
+    # HARNESS_HOME moves the whole ~/.harness folder (tests, locked down profiles), images and probes included
+    from harness.gitprovision import harness_home
+
+    return harness_home()
+
+
 def asset_candidates() -> list[Path]:
     # explicit override, the bundle next to a frozen binary, then a per-user cache
     found: list[Path] = []
@@ -54,7 +61,7 @@ def asset_candidates() -> list[Path]:
     meipass = getattr(sys, "_MEIPASS", "")
     if meipass:
         found.append(Path(meipass) / "wasi")
-    found.append(Path.home() / ".harness" / "wasi")
+    found.append(_home() / "wasi")
     found.append(Path(__file__).resolve().parents[3] / "build" / "wasi-assets")
     return found
 

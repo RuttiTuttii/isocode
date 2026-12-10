@@ -21,6 +21,13 @@ MIN_RAM_BYTES = 4 * 1024**3
 MIN_DISK_BYTES = 3 * 1024**3
 
 
+def _home() -> Path:
+    # HARNESS_HOME moves the whole ~/.harness folder (tests, locked down profiles), images and probes included
+    from harness.gitprovision import harness_home
+
+    return harness_home()
+
+
 class Probe(BaseModel):
     # machine facts plus a verdict, json friendly for the ui and for support tickets
     os: str
@@ -156,7 +163,7 @@ def probe_machine(
     detectors: dict[str, Callable[[list[str]], bool]] | None = None,
 ) -> Probe:
     # detectors are injectable so tests can fake any platform
-    home = home or Path.home() / ".harness"
+    home = home or _home()
     hints: list[str] = []
     plat = sys.platform
     arch = _macos_arch() if plat == "darwin" else normalize_arch(platform.machine())

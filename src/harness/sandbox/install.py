@@ -22,6 +22,13 @@ from harness.sandbox.vm import image_dir
 Progress = Callable[[str, int, int], None]
 
 
+def _home() -> Path:
+    # HARNESS_HOME moves the whole ~/.harness folder (tests, locked down profiles), images and probes included
+    from harness.gitprovision import harness_home
+
+    return harness_home()
+
+
 class InstallError(RuntimeError):
     pass
 
@@ -78,7 +85,7 @@ def install_image(
     # downloads into a staging dir, verifies every file, then swaps it in atomically
     import platform
 
-    home = home or Path.home() / ".harness"
+    home = home or _home()
     arch = arch or normalize_arch(platform.machine())
     manifest, base = _read_manifest(source)
     entry = next((img for img in manifest.get("images", []) if img.get("arch") == arch), None)

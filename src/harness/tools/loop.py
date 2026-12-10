@@ -23,6 +23,7 @@ from harness.tools.context import DEFAULT_WINDOW, ContextReport, build_report, k
 from harness.tools.memory import memory_block
 from harness.tools.protocol import _BLOCK, ToolCall, ToolFormatError, format_result, parse_tool_calls
 from harness.tools.registry import Registry
+from harness.tools.secretmask import mask_values, secret_values
 
 MAX_STEPS = 20
 MAX_FORMAT_ERRORS = 3
@@ -515,6 +516,9 @@ class ChatLoop:
             result = self.registry.call(call)
         body = result.result if result.ok else result.error
         text = body if isinstance(body, str) else json.dumps(body, default=str, ensure_ascii=False)
+        # the file tools keep .env closed, a shell command (cat .env, env, a crash dump) does not: the values
+        # themselves are masked before the model or the timeline sees them
+        text = mask_values(text, secret_values(self.registry.ctx.root))
         self._notify(
             "tool_call_finished",
             {
