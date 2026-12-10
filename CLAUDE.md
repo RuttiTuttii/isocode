@@ -40,6 +40,7 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * `.env` и `/etc/isocode-cloud/env` не открывать
 * на продовый шлюз выкатывать только после зелёных тестов и через `server/deploy/deploy.sh` (держит `previous` для отката)
 * релиз = тег `v*`, версия приложения берётся из тега (`.github/workflows/release.yml`)
+* выпуск одной командой из чистого `main`: `scripts/ship.sh vX.Y.Z` (проверяет, что HEAD = origin/main и ci зелёный, бэкап базы, шлюз через `deploy.sh`, потом тег приложений). `--gateway-only` только шлюз, `--no-gateway` только тег. прод шлюза теперь из `main`, отдельных прод-веток нет
 * коммиты conventional, строчные, без эмодзи
 * документацию обновляй вместе с кодом: контракт cli в `docs/API_CONTRACT.md`
 
@@ -174,7 +175,7 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * шлюз на msk не трогали; правки шлюза надо переносить поверх `feat/model-multipliers` перед выкаткой
 * **выкачено на msk**: релиз `20261210-qa-hardening` из ветки `fix/gateway-qa-prod` (`fix/gateway-model-fallback`, на которой был прод, плюс cherry-pick 98b87f5: последнее значение `X-Forwarded-For`, закрытие соединения при непрочитанном теле, json 500). `previous` = `20261207-model-fallback`. бэкап базы `/root/isocode-backups/cloud-1796866943-qa.db`. перед выкаткой 892 passed на этой ветке. смоук: healthz 200, updates 200, 401 без токена и следующий запрос в том же соединении 200, гостевой `harness guest login` и чат через прод ответили
 * тег `v0.3.0` на `d6e4042` (main после #17 и #18): вложения, `send_file`, терминальный чат, правки qa
-* прод по-прежнему крутится не из main: `feat/model-multipliers` и `fix/gateway-model-fallback` не слиты, `fix/gateway-qa-prod` их продолжает
+* `feat/model-multipliers`, `fix/gateway-model-fallback` и `fix/gateway-qa-prod` слиты в main (множители моделей и reasoning effort вместе с вложениями, субагентами и code mode). при слиянии субагенты получили effort и цены родителя, их токены теперь взвешиваются множителем модели
 * в worktree editable-установка venv смотрит в основной checkout: `python -c` из worktree берёт код основного дерева, pytest берёт `src` worktree через `pythonpath`
 
 ## как работаю с субагентами

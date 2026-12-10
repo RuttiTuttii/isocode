@@ -4,7 +4,7 @@
   // hint, or nothing (reason + «Повторить»). keys: arrows, Home/End, Enter, Esc; above 8 models a filter takes the typing
   import { onMount, tick } from "svelte";
   import {
-    HINT_TEXT, PROTOCOL_LABEL, STATE_WORD, buildMenu, flatItems, formatWindow, needsFilter, providerState, reasonHint, reasonText, windowTitle,
+    HINT_TEXT, PROTOCOL_LABEL, STATE_WORD, buildMenu, flatItems, formatMultiplier, formatWindow, needsFilter, providerState, reasonHint, reasonText, windowTitle,
     type MenuItem,
   } from "../../lib/models";
   import { modelStore } from "../../lib/models.svelte";
@@ -34,6 +34,7 @@
   const chipWaiting = $derived(!sel && (modelStore.status === "idle" || modelStore.status === "loading" || modelStore.rowsStatus === "loading"));
   const cursorGroup = $derived(groups.findIndex((g) => g.items.some((it) => at.get(it.key) === cursor)));
   const isLocal = $derived(cur?.model?.local ?? cur?.provider.protocol === "ollama");
+  const curMult = $derived(formatMultiplier(cur?.model?.costMultiplier));
 
   function close(back = true) {
     if (!open) return;
@@ -170,6 +171,7 @@
     {#if sel}
       <span class="prov">{sel.provider}</span>
       <b title={sel.model}>{sel.model}</b>
+      {#if curMult}<em class="mult" title="Коэффициент списания токенов">{curMult}</em>{/if}
       {#if isLocal}<em class="local">локально</em>{/if}
       {#if dot && dot !== "live"}<i class="dot {dot}" title={dot === "hint" ? "Список встроенный" : "Провайдер не отвечает"}></i>{/if}
     {:else if chipWaiting}
@@ -250,6 +252,7 @@
                   <b title={it.entry.id}>{it.entry.id}</b>
                   <span class="side">
                     {#if it.entry.local && !g.allLocal}<em class="local">локально</em>{/if}
+                    {#if formatMultiplier(it.entry.costMultiplier)}<span class="mult t-num" title="Коэффициент стоимости токенов">{formatMultiplier(it.entry.costMultiplier)}</span>{/if}
                     {#if it.entry.window !== null}<span class="win t-num" title={windowTitle(it.entry.window)}>{formatWindow(it.entry.window)}</span>{/if}
                     <svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
                   </span>
@@ -310,6 +313,7 @@
   .prov::after { content: "·"; margin-left: 6px; }
   .sk { width: 112px; height: 10px; border-radius: var(--radius-pill); }
   .local { font-style: normal; flex: none; font-size: var(--fs-2xs); padding: 0 6px; border-radius: var(--radius-pill); background: var(--success-soft); color: var(--success); }
+  .mult { font-style: normal; flex: none; font-size: var(--fs-2xs); padding: 0 5px; border-radius: var(--radius-pill); background: var(--surface-sunken); color: var(--text-muted); }
   .chev { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--text-muted); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--dur-base) var(--ease-out); }
   .chev.open { transform: rotate(180deg); }
 

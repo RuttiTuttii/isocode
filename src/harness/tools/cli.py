@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import sys
 import threading
@@ -233,6 +234,11 @@ def cmd_chat(args: argparse.Namespace) -> int:
     if provider not in {p.name for p in config.providers}:
         known = ", ".join(p.name for p in config.providers)
         return fail(args, f"no provider named {provider!r} in the config, known: {known}", 2)
+    provider_cfg = next((p for p in config.providers if p.name == provider), None)
+    raw_mult = float(getattr(args, "multiplier", 0.0) or 0.0)
+    if raw_mult < 0 or not math.isfinite(raw_mult) or raw_mult > 100:
+        return fail(args, "--multiplier must be a finite number in (0, 100]", 2, reason="bad_request")
+    eff_effort = str(getattr(args, "reasoning_effort", "") or "").strip()
     interactive = sys.stdin.isatty() and not is_json(args)
     # --max-agents beats the config value
     max_agents = args.max_agents if args.max_agents is not None else config.agents.max_parallel
@@ -297,6 +303,9 @@ def cmd_chat(args: argparse.Namespace) -> int:
             window=resolve_window(args.context_window, config, provider), auto_compact=args.auto_compact == "on",
             mcp=manager, compact_target=load_compact_target(), save_compact_target=save_compact_target,
             chats=chats, session=session_id, choose_compact_target=choose, max_agents=max_agents,
+            model_multiplier=raw_mult if raw_mult > 0 else 1.0,
+            model_multipliers={} if raw_mult > 0 else dict(provider_cfg.model_multipliers if provider_cfg else {}),
+            reasoning_effort=eff_effort,
         )
         session = ChatSession(loop, registry, runner, jobs, manager, skills, commands, chats, session_id, provider, args.mode)
         if getattr(runner, "note", ""):
@@ -450,6 +459,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
         session.close()
     if is_json(args):
         emit_ok({"replies": replies, "prompt_tokens": loop.prompt_tokens, "completion_tokens": loop.completion_tokens,
+                 "weighted_tokens": loop.weighted_tokens, "cost_multiplier": loop.multiplier_for(loop.model),
                  "context": loop.context_report().as_dict(), "chat": session.session_id})
     return 0
 
@@ -469,6 +479,8 @@ def register_chat_command(sub, json_parent=None) -> None:
     chat_p.add_argument("--web", choices=("auto", "on", "off"), default="auto",
                         help="web_fetch and web_search: auto is on in direct mode and where the sandbox network is not none")
     chat_p.add_argument("--context-window", default=0, type=int, help="tokens the model reads at once, default from the provider config")
+    chat_p.add_argument("--multiplier", default=0.0, type=float, help="cost multiplier for weighted token accounting (0: from provider config)")
+    chat_p.add_argument("--reasoning-effort", default="", help="reasoning effort hint (none, low, medium, high, max, xhigh)")
     chat_p.add_argument("--auto-compact", choices=("on", "off"), default="on")
     chat_p.add_argument("--history", choices=("on", "off"), default="on", help="save this chat in the project database for chat_search")
     chat_p.add_argument("--max-steps", default=MAX_STEPS, type=int)

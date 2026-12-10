@@ -88,6 +88,10 @@ class ModelStore {
     return this.current?.model?.window ?? null;
   }
 
+  get currentMultiplier(): number | null {
+    return this.current?.model?.costMultiplier ?? null;
+  }
+
   // how much to trust the chosen model's provider: shown as a dot on the chip when it is not "live"
   get currentState(): ProviderState | null {
     const c = this.current;

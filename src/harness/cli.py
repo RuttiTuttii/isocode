@@ -70,9 +70,11 @@ def write_default_config(path: str | Path) -> Path:
     # minimal working config rendered from code defaults, no repo files needed
     import yaml
 
+    from harness import gitprovision
     from harness.config import HarnessConfig
 
     data = HarnessConfig().model_dump()
+    data["cloud"] = {"url": gitprovision.DEFAULT_SERVICE_URL}
     data["providers"] = [
         {
             "name": "local-ollama",
@@ -496,15 +498,20 @@ def _cmd_chatgpt_models(args: argparse.Namespace) -> int:
 
 def _cmd_guest_login(args: argparse.Namespace) -> int:
     """Guest mode: get a token and quota from the service, save it and the provider. Nothing to type."""
-    from harness import guest
+    from harness import gitprovision, guest
 
     root = Path(args.root).resolve()
+    cfg_path = _config_file(args)
     url = (args.url or "").strip()
     if not url:
-        try:
-            url = load_config(_config_file(args)).cloud.url
-        except Exception:
-            url = ""
+        if not cfg_path.exists():
+            # first run before any project exists: user_root has no config.yaml yet, use the built-in service address
+            url = gitprovision.DEFAULT_SERVICE_URL
+        else:
+            try:
+                url = load_config(cfg_path).cloud.url
+            except Exception:
+                url = ""
     if not url:
         return fail(args, "cloud.url is not set: the IsoCode service address is unknown", 2, reason="no_service")
     try:
@@ -543,16 +550,17 @@ def _cmd_guest_login(args: argparse.Namespace) -> int:
 
 
 def _cmd_guest_status(args: argparse.Namespace) -> int:
-    from harness import guest
+    from harness import gitprovision, guest
 
     root = Path(args.root).resolve()
     token = read_secrets(root).get(guest.TOKEN_ENV, "")
     if not token:
         return fail(args, "not signed in as a guest, run: harness guest login", 2, reason="no_guest")
     try:
-        url = args.url or load_config(_config_file(args)).cloud.url
+        cfg_path = _config_file(args)
+        url = args.url or (load_config(cfg_path).cloud.url if cfg_path.exists() else gitprovision.DEFAULT_SERVICE_URL)
         if not url:
-            url = next(p.base_url for p in load_config(_config_file(args)).providers if p.name == guest.PROVIDER_NAME)
+            url = next(p.base_url for p in load_config(cfg_path).providers if p.name == guest.PROVIDER_NAME)
         view = guest.quota(url, token)
     except (guest.GuestError, StopIteration) as exc:
         return fail(args, str(exc) or "service address unknown", 1, reason=getattr(exc, "code", "") or "guest_error")

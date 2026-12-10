@@ -11,6 +11,7 @@ import pytest
 from harness.cli import main
 from harness.providers.base import ChatRequest, ChatResponse, ProviderError, ToolCallRequest
 from harness.tools.agents import CHILD_DENIED, EXPLORE_TOOLS, register_agents
+from harness.tools.context import coerce_weighted_tokens
 from harness.tools.fs import register_fs
 from harness.tools.git import register_git
 from harness.tools.interact import register_interact
@@ -197,7 +198,7 @@ def test_child_tokens_are_billed_as_kind_agent(tmp_path: Path) -> None:
     assert len(usage_events) == 2 and all(p["agent_id"] for p in usage_events)
     # the context meter is the parent's own request, children do not move it
     assert loop.measured == 10
-    assert loop.context_report().usage["agent"] == {"input": 14, "output": 6, "calls": 2}
+    assert loop.context_report().usage["agent"] == {"input": 14, "output": 6, "calls": 2, "weighted": 20}
 
 
 def test_long_report_goes_to_the_output_store(tmp_path: Path) -> None:
@@ -272,3 +273,13 @@ def test_max_agents_config_and_flag(tmp_path: Path, capsys) -> None:
         "    base_url: http://127.0.0.1:1\n    api_key: x\n    is_active: true\n")
     assert main(["chat", "hi", "--json", "--root", str(tmp_path), "--max-agents", "0"]) == 2
     assert "--max-agents must be 1..16" in capsys.readouterr().out
+
+
+
+def test_a_sub_agent_keeps_the_reasoning_effort_and_prices_of_its_parent(tmp_path: Path) -> None:
+    gw = _Gateway(["look"])
+    loop = _loop(tmp_path, gw, model_multiplier=0.5, model_multipliers={"m": 0.25}, reasoning_effort="high")
+    assert loop.send("go") == "done"
+    assert [r.reasoning_effort for r in gw.child_requests] == ["high"]
+    # the child's 7 + 3 tokens are billed at the parent's price for model m
+    assert loop.context_report().usage["agent"]["weighted"] == coerce_weighted_tokens(7, 3, 0.25)
