@@ -39,6 +39,8 @@ export interface ChatReducerHost extends ChatHost {
   codeMode?(on: boolean, reason: string): void;
   // the core started the turn of a message: its user turn id, null when no sent message waits for it
   turnStarted?(userId: string | null): void;
+  // a file of an @ mention joined the message whose turn runs now (null when no sent message is known)
+  attached?(userId: string | null, path: string): void;
 }
 
 export interface ChatReducer {
@@ -213,6 +215,9 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         return;
       case "memory_saved":
         memoryChip("saved", [event]);
+        return;
+      case "attached":
+        host.attached?.(userId, asString(event["path"]));
         return;
       case "skill_loaded":
         put(open(), { id: nextId("sk"), kind: "skill", name: asString(event["name"]) });

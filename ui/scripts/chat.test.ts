@@ -20,6 +20,7 @@ function setup() {
   const marks: MarkState[] = [];
   const usage: number[][] = [];
   const started: (string | null)[] = [];
+  const attachments: [string | null, string][] = [];
   const seen: { started?: ChatStarted; slash?: SlashItem[]; files?: [string, MentionItem[]]; context?: ContextReportData; choice?: CompactChoiceRequest; mode?: string; codeMode?: [boolean, string] } = {};
   const host: ChatReducerHost = {
     live: () => turns.at(-1)?.live === true,
@@ -41,11 +42,12 @@ function setup() {
     mode: (mode) => (seen.mode = mode),
     codeMode: (on, reason) => (seen.codeMode = [on, reason]),
     turnStarted: (id) => void started.push(id),
+    attached: (id, path) => void attachments.push([id, path]),
   };
   let n = 0;
   const event = (type: string, fields: Record<string, unknown> = {}): StreamEvent => ({ v: 1, seq: ++n, ts: null, type, ...fields });
   const reducer = createChatReducer(host);
-  return { turns, marks, usage, seen, started, reducer, event, blocks: () => turns.at(-1)!.blocks };
+  return { turns, marks, usage, seen, started, attachments, reducer, event, blocks: () => turns.at(-1)!.blocks };
 }
 
 const kinds = (blocks: Block[]) => blocks.map((b) => b.kind);
@@ -578,4 +580,16 @@ test("the copy takes the text of the answer in order, the retry takes the last m
   // a message with only files has no text to send again, and no message at all has nothing either
   assert.equal(lastUserText([{ id: "u", role: "user", text: "  " }]), null);
   assert.equal(lastUserText([{ id: "a", role: "agent", live: false, blocks: [] }]), null);
+});
+
+test("an attached file joins the message whose turn runs, also a queued one", () => {
+  const { reducer, event, attachments } = setup();
+  reducer.sent("u1");
+  reducer.apply(event("turn_started", { text: "one" }));
+  reducer.apply(event("attached", { path: "src/a.ts" }));
+  reducer.sent("u2");
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  reducer.apply(event("turn_started", { text: "two" }));
+  reducer.apply(event("attached", { path: "docs/b.md" }));
+  assert.deepEqual(attachments, [["u1", "src/a.ts"], ["u2", "docs/b.md"]]);
 });

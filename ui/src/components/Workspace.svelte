@@ -40,6 +40,7 @@
   import type { ContextReportData, MentionItem, RunMode, SlashItem } from "../lib/uiTypes";
   import CompactPlaque from "./context/CompactPlaque.svelte";
   import TurnActions from "./chat/TurnActions.svelte";
+  import Chip from "./kit/Chip.svelte";
   import { answerMarkdown, lastUserText } from "../lib/turnActions";
   import AttachChips from "./chat/composer/AttachChips.svelte";
   import { toSent, type Attached } from "../lib/attachments";
@@ -418,6 +419,11 @@
         const user = turns.find((t) => t.id === userId);
         if (user?.role === "user") user.queued = false;
         running = true;
+      },
+      // a file named with @ in the message that started the running turn
+      attached: (userId: string | null, path: string) => {
+        const user = turns.find((t) => t.id === userId);
+        if (user?.role === "user") user.files = [...(user.files ?? []), path];
       },
       started: (info: { mode: RunMode; codeMode: boolean }) => {
         chatMode = info.mode;
@@ -821,6 +827,7 @@
               <div class="usercol">
                 {#if turn.text}<div class="bubble">{turn.text}</div>{/if}
                 {#if turn.queued}<span class="queued">в очереди</span>{/if}
+                {#if turn.files?.length}<div class="attached">{#each turn.files as f}<Chip icon="file">приложен файл {f}</Chip>{/each}</div>{/if}
                 {#if turn.attachments?.length}<AttachChips items={turn.attachments} />{/if}
               </div>
             </div>
@@ -988,6 +995,7 @@
   .usercol { display: flex; flex-direction: column; align-items: flex-end; max-width: 80%; }
   .usercol .bubble { max-width: 100%; }
   .usercol :global(.chips) { justify-content: flex-end; margin-top: var(--space-2); }
+  .attached { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: var(--space-2); }
   .queued { margin-top: var(--space-1); font-size: var(--fs-2xs); color: var(--text-faint); }
   .bubble { max-width: 80%; padding: var(--space-3) var(--space-4); background: var(--text); color: var(--text-inverse); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg); box-shadow: var(--shadow-2); line-height: var(--lh-body); white-space: pre-wrap; overflow-wrap: anywhere; }
   .agent { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: var(--space-4); }
