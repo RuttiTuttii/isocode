@@ -41,6 +41,7 @@
   import CompactPlaque from "./context/CompactPlaque.svelte";
   import AttachChips from "./chat/composer/AttachChips.svelte";
   import { toSent, type Attached } from "../lib/attachments";
+  import { escapeStopsTurn } from "../lib/escape";
 
   let turns = $state<Turn[]>([]);
   let mark = $state<MarkState>("idle");
@@ -357,6 +358,12 @@
     }
   }
 
+  // esc stops the running turn like the stop button; a palette or dialog that took the key keeps it
+  function onEscape(e: KeyboardEvent) {
+    const modalOpen = !!document.querySelector("[aria-modal='true']");
+    if (escapeStopsTurn({ key: e.key, running, handled: e.defaultPrevented, modalOpen, composing: e.isComposing })) stop();
+  }
+
   // ---- free chat: one `harness chat --events` process per window, started on the first message
   let chatCore: ChatCore | null = null;
   let chatReducer: ChatReducer | null = null;
@@ -537,12 +544,14 @@
       if (atBottom && scroller) scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
     });
     if (content) observer.observe(content);
+    window.addEventListener("keydown", onEscape);
     return () => {
       runId += 1;
       void chatCore?.close();
       clearInterval(tick);
       clearTimeout(markTimer);
       observer.disconnect();
+      window.removeEventListener("keydown", onEscape);
     };
   });
 

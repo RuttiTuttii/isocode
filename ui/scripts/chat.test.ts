@@ -8,6 +8,7 @@ import { JOB_LINES, createChatReducer, mcpTarget, type ChatReducerHost, type Cha
 import type { StreamEvent } from "../src/lib/events.ts";
 import type { MarkState } from "../src/lib/marks.ts";
 import { toolIcon } from "../src/components/kit/icons.ts";
+import { escapeStopsTurn } from "../src/lib/escape.ts";
 import { setPace, startChatMock } from "../src/mocks/chat-stub.ts";
 import type { ContextReportData, MentionItem, SlashItem } from "../src/lib/uiTypes.ts";
 
@@ -493,4 +494,14 @@ test("new built-in tools get their own icon and the reading mark where they only
     assert.equal(marks.at(-1), mark, tool);
   }
   assert.deepEqual(blocks().map((b) => (b.kind === "toolcall" ? b.tool : "")), ["web_search", "todo_read", "diagnostics", "apply_patch", "multi_edit"]);
+});
+
+test("esc stops only a running turn that no palette, popover or dialog took", () => {
+  const base = { key: "Escape", running: true, handled: false, modalOpen: false, composing: false };
+  assert.equal(escapeStopsTurn(base), true);
+  assert.equal(escapeStopsTurn({ ...base, running: false }), false);
+  assert.equal(escapeStopsTurn({ ...base, handled: true }), false);
+  assert.equal(escapeStopsTurn({ ...base, modalOpen: true }), false);
+  assert.equal(escapeStopsTurn({ ...base, composing: true }), false);
+  assert.equal(escapeStopsTurn({ ...base, key: "Enter" }), false);
 });
