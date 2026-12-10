@@ -222,6 +222,10 @@ export interface UserTurn {
   role: "user";
   text: string;
   attachments?: SentAttachment[];
+  // sent while the core still worked on a turn: shown as waiting until its turn starts
+  queued?: boolean;
+  // paths the message named with @, shown as chips under it
+  files?: string[];
 }
 
 export interface TurnMeta {

@@ -80,6 +80,9 @@
   }
   // the window of the chosen model when the server says it, else a round guess for the ring
   const windowSize = $derived(modelStore.currentWindow ?? 200_000);
+  // with a draft the send button queues it; without one (or outside the free chat) it stops the running turn
+  const hasDraft = $derived(value.trim() !== "" || attached.length > 0);
+  const stopping = $derived(busy && (!chat || !hasDraft));
 
   function grow() {
     if (!area) return;
@@ -89,7 +92,8 @@
 
   function submit() {
     const text = value.trim();
-    if ((!text && attached.length === 0) || busy) return;
+    // the free chat queues a message sent during a turn; the task flow has to wait for the turn
+    if ((!text && attached.length === 0) || (busy && !chat)) return;
     onsend(text, attached);
     // the previews now belong to the sent message
     attached = [];
@@ -192,7 +196,7 @@
       {:else}
         <ContextRing used={contextUsed} size={windowSize} />
       {/if}
-      <button class="send m-press" class:stop={busy} onclick={busy ? onstop : submit} disabled={!busy && !value.trim() && attached.length === 0} aria-label={busy ? "остановить" : "отправить"} title={busy ? "Остановить" : "Отправить · Enter"}>
+      <button class="send m-press" class:stop={stopping} onclick={stopping ? onstop : submit} disabled={!stopping && !hasDraft} aria-label={stopping ? "остановить" : busy ? "в очередь" : "отправить"} title={stopping ? "Остановить · Esc" : busy ? "В очередь · Enter" : "Отправить · Enter"}>
         <svg viewBox="0 0 20 20" aria-hidden="true">
           <path class="arrow" d="M10 15.5V5M5.5 9.5L10 5l4.5 4.5" />
           <rect class="square" x="5.5" y="5.5" width="9" height="9" rx="2.2" />

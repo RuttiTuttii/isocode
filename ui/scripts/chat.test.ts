@@ -8,6 +8,8 @@ import { JOB_LINES, createChatReducer, mcpTarget, type ChatReducerHost, type Cha
 import type { StreamEvent } from "../src/lib/events.ts";
 import type { MarkState } from "../src/lib/marks.ts";
 import { toolIcon } from "../src/components/kit/icons.ts";
+import { escapeStopsTurn } from "../src/lib/escape.ts";
+import { answerMarkdown, lastUserText } from "../src/lib/turnActions.ts";
 import { setPace, startChatMock } from "../src/mocks/chat-stub.ts";
 import type { ContextReportData, MentionItem, SlashItem } from "../src/lib/uiTypes.ts";
 
@@ -17,6 +19,8 @@ function setup() {
   const turns: { blocks: Block[]; live: boolean; meta?: Partial<TurnMeta> }[] = [];
   const marks: MarkState[] = [];
   const usage: number[][] = [];
+  const started: (string | null)[] = [];
+  const attachments: [string | null, string][] = [];
   const seen: { started?: ChatStarted; slash?: SlashItem[]; files?: [string, MentionItem[]]; context?: ContextReportData; choice?: CompactChoiceRequest; mode?: string; codeMode?: [boolean, string] } = {};
   const host: ChatReducerHost = {
     live: () => turns.at(-1)?.live === true,
@@ -37,11 +41,13 @@ function setup() {
     compactChoice: (request) => (seen.choice = request),
     mode: (mode) => (seen.mode = mode),
     codeMode: (on, reason) => (seen.codeMode = [on, reason]),
+    turnStarted: (id) => void started.push(id),
+    attached: (id, path) => void attachments.push([id, path]),
   };
   let n = 0;
   const event = (type: string, fields: Record<string, unknown> = {}): StreamEvent => ({ v: 1, seq: ++n, ts: null, type, ...fields });
   const reducer = createChatReducer(host);
-  return { turns, marks, usage, seen, reducer, event, blocks: () => turns.at(-1)!.blocks };
+  return { turns, marks, usage, seen, started, attachments, reducer, event, blocks: () => turns.at(-1)!.blocks };
 }
 
 const kinds = (blocks: Block[]) => blocks.map((b) => b.kind);
@@ -493,4 +499,97 @@ test("new built-in tools get their own icon and the reading mark where they only
     assert.equal(marks.at(-1), mark, tool);
   }
   assert.deepEqual(blocks().map((b) => (b.kind === "toolcall" ? b.tool : "")), ["web_search", "todo_read", "diagnostics", "apply_patch", "multi_edit"]);
+});
+
+test("esc stops only a running turn that no palette, popover or dialog took", () => {
+  const base = { key: "Escape", running: true, handled: false, modalOpen: false, composing: false };
+  assert.equal(escapeStopsTurn(base), true);
+  assert.equal(escapeStopsTurn({ ...base, running: false }), false);
+  assert.equal(escapeStopsTurn({ ...base, handled: true }), false);
+  assert.equal(escapeStopsTurn({ ...base, modalOpen: true }), false);
+  assert.equal(escapeStopsTurn({ ...base, composing: true }), false);
+  assert.equal(escapeStopsTurn({ ...base, key: "Enter" }), false);
+});
+
+test("a message sent during a turn waits in the queue and starts when the turn before it ends", () => {
+  const { reducer, event, started } = setup();
+  assert.equal(reducer.sent("u1"), false);
+  reducer.apply(event("turn_started", { text: "one" }));
+  assert.equal(reducer.sent("u2"), true);
+  assert.equal(reducer.sent("u3"), true);
+  assert.deepEqual(started, ["u1"]);
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  reducer.apply(event("turn_started", { text: "two" }));
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  reducer.apply(event("turn_started", { text: "three" }));
+  assert.deepEqual(started, ["u1", "u2", "u3"]);
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  // nothing waits any more: the next message is not queued
+  assert.equal(reducer.sent("u4"), false);
+});
+
+test("a stopped turn does not drop the message queued behind it", () => {
+  const { reducer, event, started } = setup();
+  reducer.sent("u1");
+  reducer.apply(event("turn_started", { text: "one" }));
+  reducer.apply(event("text_delta", { text: "partial", final: false }));
+  assert.equal(reducer.sent("u2"), true);
+  // the core ends the stopped turn and starts the queued message right after it
+  reducer.apply(event("turn_finished", { status: "stopped" }));
+  assert.equal(reducer.sent("u3"), true);
+  reducer.apply(event("turn_started", { text: "two" }));
+  assert.deepEqual(started, ["u1", "u2"]);
+});
+
+test("a dead core drops its queue: nothing waits for it any more", () => {
+  const { reducer, event, started } = setup();
+  reducer.sent("u1");
+  reducer.apply(event("turn_started", { text: "one" }));
+  reducer.sent("u2");
+  reducer.fail("gone");
+  assert.equal(reducer.sent("u3"), false);
+  assert.deepEqual(started, ["u1"]);
+});
+
+test("mock: a message sent during a turn waits for it, like the core queue", async () => {
+  const { core, until, turns } = run();
+  core.send("первое");
+  core.send("второе");
+  // the second message has no turn yet: the core runs one turn at a time
+  assert.equal(turns.length, 1);
+  await until(() => turns.length === 2 && !turns[1].live, 8000);
+  assert.equal(turns[0].live, false);
+  await core.close();
+});
+
+test("the copy takes the text of the answer in order, the retry takes the last message of the person", () => {
+  const blocks: Block[] = [
+    { id: "t1", kind: "text", text: "первый **абзац**", streaming: false },
+    { id: "n1", kind: "notice", level: "info", text: "служебное" },
+    { id: "t2", kind: "text", text: "  второй\n", streaming: false },
+  ];
+  assert.equal(answerMarkdown(blocks), "первый **абзац**\n\nвторой");
+  assert.equal(answerMarkdown([blocks[1]!]), "");
+  const turns: Turn[] = [
+    { id: "u1", role: "user", text: "первое" },
+    { id: "a1", role: "agent", live: false, blocks },
+    { id: "u2", role: "user", text: " второе " },
+    { id: "a2", role: "agent", live: false, blocks: [] },
+  ];
+  assert.equal(lastUserText(turns), "второе");
+  // a message with only files has no text to send again, and no message at all has nothing either
+  assert.equal(lastUserText([{ id: "u", role: "user", text: "  " }]), null);
+  assert.equal(lastUserText([{ id: "a", role: "agent", live: false, blocks: [] }]), null);
+});
+
+test("an attached file joins the message whose turn runs, also a queued one", () => {
+  const { reducer, event, attachments } = setup();
+  reducer.sent("u1");
+  reducer.apply(event("turn_started", { text: "one" }));
+  reducer.apply(event("attached", { path: "src/a.ts" }));
+  reducer.sent("u2");
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  reducer.apply(event("turn_started", { text: "two" }));
+  reducer.apply(event("attached", { path: "docs/b.md" }));
+  assert.deepEqual(attachments, [["u1", "src/a.ts"], ["u2", "docs/b.md"]]);
 });

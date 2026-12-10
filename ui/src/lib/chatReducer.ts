@@ -37,14 +37,20 @@ export interface ChatReducerHost extends ChatHost {
   mode?(mode: RunMode): void;
   // the core switched code mode, on false with a reason it refused to switch it on
   codeMode?(on: boolean, reason: string): void;
+  // the core started the turn of a message: its user turn id, null when no sent message waits for it
+  turnStarted?(userId: string | null): void;
+  // a file of an @ mention joined the message whose turn runs now (null when no sent message is known)
+  attached?(userId: string | null, path: string): void;
 }
 
 export interface ChatReducer {
   apply(event: StreamEvent): void;
   // the core could not start or died: shown as an error note in the open turn
   fail(message: string): void;
-  // the person answered (or skipped) a question form: it folds into its summary
+  // the person answering (or skipping) a question form: it folds into its summary
   answered(id: string, answers: Record<string, string> | null): void;
+  // a message the ui is about to send: true when it waits behind a running turn or the messages before it
+  sent(userId: string): boolean;
 }
 
 const asString = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback);
@@ -105,6 +111,10 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
   // the script block that the parent's run_script call belongs to, and whether its block has appeared yet
   let lastScript: ScriptBlock | null = null;
   let scriptPending = false;
+  // messages sent to the core that have not started yet, in order, and whether the core is inside a turn
+  const pending: string[] = [];
+  let turnOpen = false;
+  let userId: string | null = null;
 
   function open(): Block[] {
     if (!host.live()) host.agent();
@@ -182,6 +192,10 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         host.mode?.(event["mode"] === "direct" ? "direct" : "strict");
         return;
       case "turn_started":
+        // the core runs the queued messages in the order they came in
+        turnOpen = true;
+        userId = pending.shift() ?? null;
+        host.turnStarted?.(userId);
         if (!host.live()) host.agent();
         todo = null;
         agents.clear();
@@ -201,6 +215,9 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         return;
       case "memory_saved":
         memoryChip("saved", [event]);
+        return;
+      case "attached":
+        host.attached?.(userId, asString(event["path"]));
         return;
       case "skill_loaded":
         put(open(), { id: nextId("sk"), kind: "skill", name: asString(event["name"]) });
@@ -433,10 +450,19 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
 
   return {
     apply(event) {
+      if (event.type === "turn_finished") turnOpen = false;
       if (event.type === "turn_finished" && !host.live()) return;
       apply(event);
     },
+    sent(id) {
+      const waits = turnOpen || pending.length > 0;
+      pending.push(id);
+      return waits;
+    },
     fail(message) {
+      // the process is gone, nothing that waited in its queue will start
+      pending.length = 0;
+      turnOpen = false;
       note("error", `Ядро не смогло выполнить запуск: ${message}`);
       host.mark("error");
       host.finish();
