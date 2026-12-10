@@ -78,3 +78,13 @@ def test_unreachable_service_and_missing_url_fail_cleanly(project, capsys):
     config.write_text(config.read_text().replace('url: "https://moscow.fragmentzal.store/isocode/api"', 'url: ""'))
     assert main(["guest", "login", "--root", str(project), "--json"]) == 2
     assert main(["guest", "status", "--root", str(project)]) == 2
+
+
+def test_first_run_without_config_uses_default_service_url(tmp_path, monkeypatch, capsys):
+    # fresh user_root has no config.yaml yet; guest login must not fail with no_service before hitting the gateway
+    monkeypatch.setenv("HARNESS_HOME", str(tmp_path / "home"))
+    empty_root = tmp_path / "user"
+    empty_root.mkdir()
+    monkeypatch.setattr("harness.gitprovision.DEFAULT_SERVICE_URL", "http://127.0.0.1:9")
+    assert main(["guest", "login", "--root", str(empty_root), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["reason"] == "unreachable"

@@ -22,6 +22,9 @@ export interface ModelEntry {
   window: number | null;
   local: boolean;
   isDefault: boolean;
+  costMultiplier?: number;
+  supportsReasoning?: boolean;
+  reasoningEfforts?: string[];
 }
 
 export interface ProviderModels {
@@ -112,7 +115,17 @@ export function parseModelsList(wire: unknown): { ok: true; providers: ProviderM
         const id = cleanId(entry.id);
         if (id === null) continue;
         const window = typeof entry.window === "number" && Number.isInteger(entry.window) && entry.window > 0 ? entry.window : null;
-        models.push({ id, window, local: entry.local === true, isDefault: entry.default === true });
+        const item: ModelEntry = { id, window, local: entry.local === true, isDefault: entry.default === true };
+        const mult = typeof entry.cost_multiplier === "number" && Number.isFinite(entry.cost_multiplier) && entry.cost_multiplier > 0 && entry.cost_multiplier <= 100
+          ? entry.cost_multiplier
+          : undefined;
+        if (mult !== undefined) item.costMultiplier = mult;
+        if (entry.supports_reasoning === true) item.supportsReasoning = true;
+        if (Array.isArray(entry.reasoning_efforts)) {
+          const effortsList = entry.reasoning_efforts.map((v) => cleanText(v, 24)).filter(Boolean);
+          if (effortsList.length) item.reasoningEfforts = effortsList;
+        }
+        models.push(item);
         room -= 1;
       }
     }
@@ -233,6 +246,11 @@ export function formatWindow(n: number | null): string {
 }
 
 export const windowTitle = (n: number): string => `Окно контекста: ${n.toLocaleString("ru-RU")} токенов`;
+
+export function formatMultiplier(m: number | undefined): string {
+  if (m === undefined || !(m > 0) || m === 1) return "";
+  return `${String(Number(m.toFixed(2))).replace(".", ",")}×`;
+}
 
 export function formatSize(bytes: number): string {
   if (!(bytes > 0)) return "0 Б";

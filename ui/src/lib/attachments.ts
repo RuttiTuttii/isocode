@@ -100,8 +100,12 @@ export const toWire = (files: Attached[]): WireAttachment[] => files.map((f) => 
 export const toSent = (files: Attached[]): SentAttachment[] => files.map((f) => ({ name: f.name, size: f.size, kind: f.kind, preview: f.preview }));
 
 // the stdin command of `harness chat --events`; without files it is the old two-field form
-export function sendCommand(text: string, files: Attached[] = []): Record<string, unknown> {
-  return files.length ? { cmd: "send", text, attachments: toWire(files) } : { cmd: "send", text };
+export function sendCommand(text: string, files: Attached[] = [], effort?: string): Record<string, unknown> {
+  const command: Record<string, unknown> = { cmd: "send", text };
+  if (files.length) command["attachments"] = toWire(files);
+  // reasoning effort rides along with the message, the core keeps it for the next turns
+  if (effort) command["effort"] = effort;
+  return command;
 }
 
 // the same limits on the wire form, for the browser mock that stands in for the core

@@ -176,7 +176,7 @@ def run_events(
     def turn(text: str, prepared: att.Prepared | None = None) -> None:
         cancel.clear()
         started = time.monotonic()
-        tin, tout = loop.prompt_tokens, loop.completion_tokens
+        tin, tout, tweighted = loop.prompt_tokens, loop.completion_tokens, loop.weighted_tokens
         status, error = "ok", ""
         prepared = prepared or att.Prepared()
         extra = {"attachments": prepared.saved} if prepared.saved else {}
@@ -199,7 +199,9 @@ def run_events(
         except Exception as exc:  # a bug must reach the person as an error, not kill the chat process
             status, error = "error", f"{type(exc).__name__}: {exc}"
         writer.emit("turn_finished", status=status, error=error, seconds=round(time.monotonic() - started, 1),
-                    tokens_in=loop.prompt_tokens - tin, tokens_out=loop.completion_tokens - tout, model=loop.model)
+                    tokens_in=loop.prompt_tokens - tin, tokens_out=loop.completion_tokens - tout,
+                    tokens_weighted=loop.weighted_tokens - tweighted,
+                    cost_multiplier=loop.multiplier_for(loop.model), model=loop.model)
         context()
 
     def builtin(word: str, rest: str, text: str) -> None:
@@ -236,6 +238,9 @@ def run_events(
             if name == "quit":
                 break
             if name == "send":
+                effort = cmd.get("effort")
+                if isinstance(effort, str):
+                    loop.reasoning_effort = effort.strip()
                 text = str(cmd.get("text", "")).strip()
                 if m := re.fullmatch(r"/code-mode(?:\s+(on|off))?", text):
                     # a built-in of the palette: no model turn, but the ui waits for a closed one

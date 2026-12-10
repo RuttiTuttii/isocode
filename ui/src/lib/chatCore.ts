@@ -44,7 +44,7 @@ export async function startChatCore(options: ChatCoreOptions): Promise<ChatCore>
   const child = await cmd.spawn();
   const write = (command: Record<string, unknown>) => void child.write(`${JSON.stringify(command)}\n`).catch(() => undefined);
   return {
-    send: (text, files) => write(sendCommand(text, files)),
+    send: (text, files, effort) => write(sendCommand(text, files, effort)),
     answer: (id, answers) => write({ cmd: "answer", id, answers }),
     compact: (focus = "") => write({ cmd: "compact", focus }),
     compactChoice: (provider, model) => write({ cmd: "compact_choice", provider, model }),

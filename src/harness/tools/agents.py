@@ -92,6 +92,9 @@ class AgentHub:
             native=parent.native, max_steps=parent.max_steps, max_tokens=parent.max_tokens, observer=observer,
             skills=parent.skills if kind == "general" else None, window=parent.window, auto_compact=parent.auto_compact,
             mcp=parent.mcp, cancel=parent.cancel,
+            # the person's reasoning effort and model prices hold for the helpers too
+            model_multiplier=parent.model_multiplier, model_multipliers=dict(parent.model_multipliers),
+            reasoning_effort=parent.reasoning_effort,
         )
         parent._notify("agent_started", {"agent_id": agent_id, "description": description, "kind": kind, "model": model})
         started = time.monotonic()

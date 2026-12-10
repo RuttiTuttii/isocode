@@ -163,6 +163,7 @@ export interface ContextSegment {
 export interface UsageRow {
   input: number;
   output: number;
+  weighted?: number;
   calls: number;
 }
 
@@ -177,6 +178,7 @@ export interface ContextReportData {
   deferred_mcp_tokens: number;
   segments: ContextSegment[];
   usage: { chat?: UsageRow; compaction?: UsageRow };
+  cost_multiplier?: number;
 }
 
 // ---------------------------------------------------------------- settings: skills, mcp, chats, context

@@ -51,8 +51,10 @@
   let asking = $state(false);
   let focus = $state("");
 
-  const usageLine = (u: UsageRow) =>
-    `вход ${fmtK(u.input)} · выход ${fmtK(u.output)} · ${fmtInt(u.calls)} ${plural(u.calls, "вызов", "вызова", "вызовов")}`;
+  const usageLine = (u: UsageRow) => {
+    const base = `вход ${fmtK(u.input)} · выход ${fmtK(u.output)} · ${fmtInt(u.calls)} ${plural(u.calls, "вызов", "вызова", "вызовов")}`;
+    return u.weighted !== undefined && u.weighted !== u.input + u.output ? `${base} · списано ${fmtK(u.weighted)}` : base;
+  };
 </script>
 
 <Popover {open} {anchor} placement="top-end" gap={10} width={360} label="Контекст" {onclose}>

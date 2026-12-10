@@ -5,8 +5,8 @@ import type { StreamEvent } from "./events";
 import type { RunMode } from "./uiTypes";
 
 export interface ChatCore {
-  // files travel base64 inside the command, the core checks the limits again
-  send(text: string, files?: Attached[]): void;
+  // files travel base64 inside the command, the core checks the limits again; effort applies from this turn on
+  send(text: string, files?: Attached[], effort?: string): void;
   // answers null: the person skipped the questions
   answer(id: string, answers: Record<string, string> | null): void;
   compact(focus?: string): void;
@@ -30,6 +30,8 @@ export interface ChatCoreOptions {
   mode: RunMode;
   provider?: string;
   model?: string;
+  multiplier?: number | null;
+  effort?: string;
   // the settings that are flags of the process: window, automatic compaction, saving chats
   flags?: ChatFlags;
   onEvent(event: StreamEvent): void;
@@ -66,9 +68,13 @@ export function flagArgs(flags: ChatFlags): string[] {
   ];
 }
 
-export function chatArgs(options: Pick<ChatCoreOptions, "root" | "mode" | "provider" | "model" | "flags">): string[] {
+export function chatArgs(options: Pick<ChatCoreOptions, "root" | "mode" | "provider" | "model" | "multiplier" | "effort" | "flags">): string[] {
   const args = ["chat", "--events", "--root", options.root, eq("--mode", options.mode)];
   if (options.provider) args.push(eq("--provider", options.provider));
   if (options.model) args.push(eq("--model", options.model));
+  if (typeof options.multiplier === "number" && Number.isFinite(options.multiplier) && options.multiplier > 0 && options.multiplier !== 1) {
+    args.push(eq("--multiplier", String(options.multiplier)));
+  }
+  if (options.effort) args.push(eq("--reasoning-effort", options.effort));
   return [...args, ...flagArgs(options.flags ?? DEFAULT_FLAGS)];
 }

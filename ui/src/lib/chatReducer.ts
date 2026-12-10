@@ -5,6 +5,7 @@
 import type { ChatHost, StreamEvent } from "./events";
 import type {
   AgentBlock, Block, FileBlock, JobBlock, McpBlock, MemoryChipBlock, NoticeBlock, ScriptBlock, SnippetBlock, TextBlock, ToolCallBlock,
+  TurnMeta,
 } from "./chat";
 import type { ContextReportData, FilePreview, MentionItem, RunMode, SlashItem } from "./uiTypes";
 
@@ -423,14 +424,29 @@ export function createChatReducer(host: ChatReducerHost): ChatReducer {
         return;
       case "usage": {
         const used = event["kind"] !== "compaction" && event["kind"] !== "agent" && typeof event["used"] === "number" && event["used"] > 0 ? event["used"] : undefined;
-        host.usage(asNumber(event["input"]), asNumber(event["output"]), used);
+        host.usage(
+          asNumber(event["input"]),
+          asNumber(event["output"]),
+          used,
+          typeof event["weighted"] === "number" ? event["weighted"] : undefined,
+          typeof event["multiplier"] === "number" ? event["multiplier"] : undefined,
+        );
         return;
       }
       case "turn_finished": {
         const status = asString(event["status"], "ok");
         if (status === "error" && asString(event["error"])) note("error", asString(event["error"]));
         if (status === "stopped") note("info", "Остановлено");
-        host.finish({ seconds: asNumber(event["seconds"]), tokensIn: asNumber(event["tokens_in"]), tokensOut: asNumber(event["tokens_out"]), model: asString(event["model"]) });
+        const finishMeta: Partial<TurnMeta> = {
+          seconds: asNumber(event["seconds"]),
+          tokensIn: asNumber(event["tokens_in"]),
+          tokensOut: asNumber(event["tokens_out"]),
+          model: asString(event["model"]),
+        };
+        if (typeof event["tokens_weighted"] === "number" && Number.isFinite(event["tokens_weighted"])) {
+          finishMeta.tokensWeighted = event["tokens_weighted"];
+        }
+        host.finish(finishMeta);
         host.mark(status === "error" ? "error" : "idle");
         // a script cut off by a stop or a crash must not keep spinning
         for (const block of scripts.values()) {

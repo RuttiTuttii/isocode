@@ -539,3 +539,19 @@ test("stub: an unknown command is a failure envelope, not a throw", async () => 
   const r = await call(["models", "nope"]);
   assert.deepEqual([r.ok, r.reason], [false, "core_error"]);
 });
+
+test("cost_multiplier and reasoning_efforts are parsed when present and formatted", () => {
+  const r = parseModelsList({
+    ok: true,
+    providers: [{
+      name: "isocode", protocol: "openai", active: true, primary: true, reachable: true, source: "live", error: "", reason: "",
+      models: [{ id: "deepseek-v4.1-flash", window: 1048576, local: false, default: true, cost_multiplier: 0.19, supports_reasoning: true, reasoning_efforts: ["low", "max"] }],
+    }],
+  });
+  assert.equal(r.ok, true);
+  if (!r.ok) return;
+  const entry = r.providers[0]!.models[0]!;
+  assert.equal(entry.costMultiplier, 0.19);
+  assert.equal(entry.supportsReasoning, true);
+  assert.deepEqual(entry.reasoningEfforts, ["low", "max"]);
+});

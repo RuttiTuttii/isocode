@@ -378,7 +378,10 @@ test("the mock plays a script and a code mode switch", async () => {
 test("chatArgs puts values with dashes in the =form", () => {
   assert.deepEqual(chatArgs({ root: "/p", mode: "strict" }), ["chat", "--events", "--root", "/p", "--mode=strict", "--max-agents=3", "--code-mode=off"]);
   assert.deepEqual(chatArgs({ root: "/p", mode: "strict", flags: { window: 0, autoCompact: true, history: true, maxAgents: 3, codeMode: true } }), ["chat", "--events", "--root", "/p", "--mode=strict", "--max-agents=3", "--code-mode=on"]);
-  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", provider: "cvc", model: "-odd" }), ["chat", "--events", "--root", "/p", "--mode=direct", "--provider=cvc", "--model=-odd", "--max-agents=3", "--code-mode=off"]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "direct", provider: "cvc", model: "-odd", multiplier: 0.19, effort: "high" }), [
+    "chat", "--events", "--root", "/p", "--mode=direct", "--provider=cvc", "--model=-odd", "--multiplier=0.19", "--reasoning-effort=high", "--max-agents=3", "--code-mode=off",
+  ]);
+  assert.deepEqual(chatArgs({ root: "/p", mode: "strict", multiplier: 1 }), ["chat", "--events", "--root", "/p", "--mode=strict", "--max-agents=3", "--code-mode=off"]);
 });
 
 // the mock core against the reducer: what the browser preview shows is built from exactly this
@@ -592,4 +595,12 @@ test("an attached file joins the message whose turn runs, also a queued one", ()
   reducer.apply(event("turn_started", { text: "two" }));
   reducer.apply(event("attached", { path: "docs/b.md" }));
   assert.deepEqual(attachments, [["u1", "src/a.ts"], ["u2", "docs/b.md"]]);
+});
+
+test("weighted usage and tokens_weighted reach host and turn meta", () => {
+  const { turns, reducer, event } = setup();
+  reducer.apply(event("turn_started", { text: "hi" }));
+  reducer.apply(event("usage", { input: 100, output: 50, used: 100, weighted: 30, multiplier: 0.2 }));
+  reducer.apply(event("turn_finished", { status: "ok", seconds: 1, tokens_in: 100, tokens_out: 50, tokens_weighted: 30, model: "m" }));
+  assert.equal(turns[0]!.meta?.tokensWeighted, 30);
 });

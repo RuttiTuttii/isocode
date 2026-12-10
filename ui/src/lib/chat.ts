@@ -232,6 +232,7 @@ export interface TurnMeta {
   seconds: number;
   tokensIn: number;
   tokensOut: number;
+  tokensWeighted?: number;
   model: string;
 }
 

@@ -78,7 +78,7 @@ export interface ChatHost {
   // top-level block list of the open turn
   list(): Block[];
   mark(state: MarkState): void;
-  usage(input: number, output: number, used?: number): void;
+  usage(input: number, output: number, used?: number, weighted?: number, multiplier?: number): void;
   // close the open turn; meta comes from the core when it sent turn_finished
   finish(meta?: Partial<TurnMeta>): void;
   now(): number;
@@ -394,17 +394,27 @@ export function createReducer(host: ChatHost): EventReducer {
         return;
       }
       case "usage": {
-        host.usage(asNumber(event["input"]), asNumber(event["output"]), typeof event["used"] === "number" ? event["used"] : undefined);
+        host.usage(
+          asNumber(event["input"]),
+          asNumber(event["output"]),
+          typeof event["used"] === "number" ? event["used"] : undefined,
+          typeof event["weighted"] === "number" ? event["weighted"] : undefined,
+          typeof event["multiplier"] === "number" ? event["multiplier"] : undefined,
+        );
         return;
       }
       case "turn_finished": {
         repairs.clear();
-        host.finish({
+        const finishMeta: Partial<TurnMeta> = {
           seconds: asNumber(event["seconds"]),
           tokensIn: asNumber(event["tokens_in"]),
           tokensOut: asNumber(event["tokens_out"]),
           model: asString(event["model"]),
-        });
+        };
+        if (typeof event["tokens_weighted"] === "number" && Number.isFinite(event["tokens_weighted"])) {
+          finishMeta.tokensWeighted = event["tokens_weighted"];
+        }
+        host.finish(finishMeta);
         // a finished review keeps the waiting mark: the merge decision is still the human's
         const waiting = verdict !== null && verdict.verdict === "approved" && verdict.merge === "idle";
         host.mark(event["status"] === "error" ? "error" : waiting ? "waiting" : "idle");

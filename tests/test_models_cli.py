@@ -919,3 +919,22 @@ def test_clarify_without_provider_uses_first_active_provider_in_config_order(
     assert chats, "первый активный провайдер не получил ни одного запроса"
     assert all(r["body"]["model"] == "model-first" for r in chats)
     assert not [r for r in off.requests + second.requests if r["path"] == "/v1/chat/completions"]
+
+
+def test_models_list_parses_cost_multiplier_and_local_override(project, run, fakes):
+    srv = fakes(models=[
+        {"id": "cheap", "context_length": 100000, "cost_multiplier": 0.19,
+         "supports_reasoning": True, "reasoning_efforts": ["low", "max"]},
+        {"id": "custom", "context_length": 64000, "multiplier": 0.5},
+    ])
+    write_providers(project, [{
+        "name": "gw", "base_url": srv.url, "protocol_type": "openai",
+        "is_active": True, "default_model": "cheap",
+        "model_multipliers": {"custom": 0.25},
+    }])
+    body = expect_ok(run("models", "list", "--root", str(project)))
+    rows = {m["id"]: m for m in provider_row(body, "gw")["models"]}
+    assert rows["cheap"]["cost_multiplier"] == 0.19
+    assert rows["cheap"]["supports_reasoning"] is True
+    assert rows["cheap"]["reasoning_efforts"] == ["low", "max"]
+    assert rows["custom"]["cost_multiplier"] == 0.25
