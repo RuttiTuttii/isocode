@@ -172,6 +172,9 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * тесты: 1246 passed, 8 skipped (без `test_vm_e2e.py`, с `HARNESS_WASI_DIR=build/wasi-assets` для worktree)
 * вложения и `send_file` не входят в `v0.2.0`: владелец их не видел в приложении. нужен релиз после слияния
 * шлюз на msk не трогали; правки шлюза надо переносить поверх `feat/model-multipliers` перед выкаткой
+* **выкачено на msk**: релиз `20261210-qa-hardening` из ветки `fix/gateway-qa-prod` (`fix/gateway-model-fallback`, на которой был прод, плюс cherry-pick 98b87f5: последнее значение `X-Forwarded-For`, закрытие соединения при непрочитанном теле, json 500). `previous` = `20261207-model-fallback`. бэкап базы `/root/isocode-backups/cloud-1796866943-qa.db`. перед выкаткой 892 passed на этой ветке. смоук: healthz 200, updates 200, 401 без токена и следующий запрос в том же соединении 200, гостевой `harness guest login` и чат через прод ответили
+* тег `v0.3.0` на `d6e4042` (main после #17 и #18): вложения, `send_file`, терминальный чат, правки qa
+* прод по-прежнему крутится не из main: `feat/model-multipliers` и `fix/gateway-model-fallback` не слиты, `fix/gateway-qa-prod` их продолжает
 * в worktree editable-установка venv смотрит в основной checkout: `python -c` из worktree берёт код основного дерева, pytest берёт `src` worktree через `pythonpath`
 
 ## как работаю с субагентами
