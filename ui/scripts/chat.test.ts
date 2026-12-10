@@ -18,6 +18,7 @@ function setup() {
   const turns: { blocks: Block[]; live: boolean; meta?: Partial<TurnMeta> }[] = [];
   const marks: MarkState[] = [];
   const usage: number[][] = [];
+  const started: (string | null)[] = [];
   const seen: { started?: ChatStarted; slash?: SlashItem[]; files?: [string, MentionItem[]]; context?: ContextReportData; choice?: CompactChoiceRequest; mode?: string; codeMode?: [boolean, string] } = {};
   const host: ChatReducerHost = {
     live: () => turns.at(-1)?.live === true,
@@ -38,11 +39,12 @@ function setup() {
     compactChoice: (request) => (seen.choice = request),
     mode: (mode) => (seen.mode = mode),
     codeMode: (on, reason) => (seen.codeMode = [on, reason]),
+    turnStarted: (id) => void started.push(id),
   };
   let n = 0;
   const event = (type: string, fields: Record<string, unknown> = {}): StreamEvent => ({ v: 1, seq: ++n, ts: null, type, ...fields });
   const reducer = createChatReducer(host);
-  return { turns, marks, usage, seen, reducer, event, blocks: () => turns.at(-1)!.blocks };
+  return { turns, marks, usage, seen, started, reducer, event, blocks: () => turns.at(-1)!.blocks };
 }
 
 const kinds = (blocks: Block[]) => blocks.map((b) => b.kind);
@@ -504,4 +506,44 @@ test("esc stops only a running turn that no palette, popover or dialog took", ()
   assert.equal(escapeStopsTurn({ ...base, modalOpen: true }), false);
   assert.equal(escapeStopsTurn({ ...base, composing: true }), false);
   assert.equal(escapeStopsTurn({ ...base, key: "Enter" }), false);
+});
+
+test("a message sent during a turn waits in the queue and starts when the turn before it ends", () => {
+  const { reducer, event, started } = setup();
+  assert.equal(reducer.sent("u1"), false);
+  reducer.apply(event("turn_started", { text: "one" }));
+  assert.equal(reducer.sent("u2"), true);
+  assert.equal(reducer.sent("u3"), true);
+  assert.deepEqual(started, ["u1"]);
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  reducer.apply(event("turn_started", { text: "two" }));
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  reducer.apply(event("turn_started", { text: "three" }));
+  assert.deepEqual(started, ["u1", "u2", "u3"]);
+  reducer.apply(event("turn_finished", { status: "ok" }));
+  // nothing waits any more: the next message is not queued
+  assert.equal(reducer.sent("u4"), false);
+});
+
+test("a stopped turn does not drop the message queued behind it", () => {
+  const { reducer, event, started } = setup();
+  reducer.sent("u1");
+  reducer.apply(event("turn_started", { text: "one" }));
+  reducer.apply(event("text_delta", { text: "partial", final: false }));
+  assert.equal(reducer.sent("u2"), true);
+  // the core ends the stopped turn and starts the queued message right after it
+  reducer.apply(event("turn_finished", { status: "stopped" }));
+  assert.equal(reducer.sent("u3"), true);
+  reducer.apply(event("turn_started", { text: "two" }));
+  assert.deepEqual(started, ["u1", "u2"]);
+});
+
+test("a dead core drops its queue: nothing waits for it any more", () => {
+  const { reducer, event, started } = setup();
+  reducer.sent("u1");
+  reducer.apply(event("turn_started", { text: "one" }));
+  reducer.sent("u2");
+  reducer.fail("gone");
+  assert.equal(reducer.sent("u3"), false);
+  assert.deepEqual(started, ["u1"]);
 });

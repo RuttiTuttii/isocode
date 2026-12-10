@@ -176,6 +176,17 @@
     };
   }
 
+  // closes an agent turn: the core's own numbers beat the ui's stopwatch
+  function finishTurn(turn: AgentTurn, meta?: Partial<TurnMeta>) {
+    endTurn(turn);
+    if (turn.meta && meta) {
+      if (meta.seconds !== undefined) turn.meta.seconds = Math.max(1, Math.round(meta.seconds));
+      if (meta.tokensIn !== undefined) turn.meta.tokensIn = meta.tokensIn;
+      if (meta.tokensOut !== undefined) turn.meta.tokensOut = meta.tokensOut;
+      if (meta.model) turn.meta.model = meta.model === "offline" ? "офлайн-режим" : meta.model;
+    }
+  }
+
   function makeApi(myRun: number): ScenarioApi {
     return {
       user: (text) => {
@@ -224,17 +235,7 @@
         tokOut += output;
         contextUsed = used ?? contextUsed + input + output;
       },
-      finish: (meta?: Partial<TurnMeta>) => {
-        const turn = currentAgent();
-        endTurn(turn);
-        // the core's own numbers beat the ui's stopwatch
-        if (turn.meta && meta) {
-          if (meta.seconds !== undefined) turn.meta.seconds = Math.max(1, Math.round(meta.seconds));
-          if (meta.tokensIn !== undefined) turn.meta.tokensIn = meta.tokensIn;
-          if (meta.tokensOut !== undefined) turn.meta.tokensOut = meta.tokensOut;
-          if (meta.model) turn.meta.model = meta.model === "offline" ? "офлайн-режим" : meta.model;
-        }
-      },
+      finish: (meta?: Partial<TurnMeta>) => finishTurn(currentAgent(), meta),
       now: () => performance.now(),
       sidecar: (name, ok, note) => {
         const car = sidecars.find((c) => c.name === name || c.name.startsWith(name));
@@ -265,6 +266,7 @@
     core?.stop();
     core = null;
     reducer = null;
+    chatTurn = null;
     turns = [];
     selected = null;
     showMark("idle", true);
@@ -334,7 +336,9 @@
     core = null;
     running = false;
     showMark("idle", true);
-    const last = turns[turns.length - 1];
+    // the open chat turn can sit before queued messages, so it is not always the last one
+    const last = chatTurn ?? turns[turns.length - 1];
+    chatTurn = null;
     if (last?.role === "agent") {
       endTurn(last);
       const walk = (blocks: Block[]) => {
@@ -367,6 +371,8 @@
   // ---- free chat: one `harness chat --events` process per window, started on the first message
   let chatCore: ChatCore | null = null;
   let chatReducer: ChatReducer | null = null;
+  // the agent turn the core is writing into now, null between turns
+  let chatTurn: AgentTurn | null = null;
   let slashItems = $state<SlashItem[]>([]);
   let mentionItems = $state<MentionItem[]>([]);
   let report = $state<ContextReportData | null>(null);
@@ -380,11 +386,30 @@
     const base = makeHost();
     return {
       ...base,
+      // the open agent turn is held apart from the list: a queued message can already sit after it
+      live: () => chatTurn !== null,
+      agent: () => {
+        beginTurn();
+        turns.push({ id: `a${++uid}`, role: "agent", live: true, blocks: [] });
+        chatTurn = turns[turns.length - 1] as AgentTurn;
+      },
+      list: () => {
+        if (!chatTurn) throw new Error("no agent turn");
+        return chatTurn.blocks;
+      },
       finish: (meta?: Partial<TurnMeta>) => {
-        base.finish(meta);
+        const turn = chatTurn;
+        chatTurn = null;
+        if (turn) finishTurn(turn, meta);
         running = false;
         showMark("idle", true);
         chatCore?.context();
+      },
+      // the core started the turn of a queued message: it no longer waits, and the core works again
+      turnStarted: (userId: string | null) => {
+        const user = turns.find((t) => t.id === userId);
+        if (user?.role === "user") user.queued = false;
+        running = true;
       },
       started: (info: { mode: RunMode; codeMode: boolean }) => {
         chatMode = info.mode;
@@ -449,13 +474,16 @@
 
   async function sendChat(text: string, files: Attached[] = []) {
     atBottom = true;
+    chatReducer ??= createChatReducer(chatHost());
+    const id = `u${++uid}`;
+    // a message sent while the core still works waits in its queue: the reducer knows that
+    const queued = chatReducer.sent(id);
+    if (!queued) beginTurn();
     running = true;
     showMark("thinking", true);
-    beginTurn();
-    turns.push({ id: `u${++uid}`, role: "user", text, attachments: files.length ? toSent(files) : undefined });
+    turns.push({ id, role: "user", text, attachments: files.length ? toSent(files) : undefined, queued });
     // a picture is counted like the core counts it: a fixed guess
     addTokens(Math.ceil(text.length / 3) + files.filter((f) => f.kind === "image").length * 1000, 0);
-    chatReducer ??= createChatReducer(chatHost());
     const core = await openChat();
     core.send(text, files);
   }
@@ -784,6 +812,7 @@
             <div class="user m-rise" class:flash={flashTurn === turn.id} data-turn={turn.id}>
               <div class="usercol">
                 {#if turn.text}<div class="bubble">{turn.text}</div>{/if}
+                {#if turn.queued}<span class="queued">в очереди</span>{/if}
                 {#if turn.attachments?.length}<AttachChips items={turn.attachments} />{/if}
               </div>
             </div>
@@ -948,6 +977,7 @@
   .usercol { display: flex; flex-direction: column; align-items: flex-end; max-width: 80%; }
   .usercol .bubble { max-width: 100%; }
   .usercol :global(.chips) { justify-content: flex-end; margin-top: var(--space-2); }
+  .queued { margin-top: var(--space-1); font-size: var(--fs-2xs); color: var(--text-faint); }
   .bubble { max-width: 80%; padding: var(--space-3) var(--space-4); background: var(--text); color: var(--text-inverse); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg); box-shadow: var(--shadow-2); line-height: var(--lh-body); white-space: pre-wrap; overflow-wrap: anywhere; }
   .agent { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: var(--space-4); }
   .avatar { position: sticky; top: 0; align-self: start; }

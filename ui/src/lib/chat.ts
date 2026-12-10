@@ -222,6 +222,8 @@ export interface UserTurn {
   role: "user";
   text: string;
   attachments?: SentAttachment[];
+  // sent while the core still worked on a turn: shown as waiting until its turn starts
+  queued?: boolean;
 }
 
 export interface TurnMeta {
