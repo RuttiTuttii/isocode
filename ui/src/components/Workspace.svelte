@@ -39,6 +39,8 @@
   import { actOnFile, type FileAction } from "../lib/filesApi";
   import type { ContextReportData, MentionItem, RunMode, SlashItem } from "../lib/uiTypes";
   import CompactPlaque from "./context/CompactPlaque.svelte";
+  import TurnActions from "./chat/TurnActions.svelte";
+  import { answerMarkdown, lastUserText } from "../lib/turnActions";
   import AttachChips from "./chat/composer/AttachChips.svelte";
   import { toSent, type Attached } from "../lib/attachments";
   import { escapeStopsTurn } from "../lib/escape";
@@ -363,6 +365,12 @@
   }
 
   // esc stops the running turn like the stop button; a palette or dialog that took the key keeps it
+  // the last message of the person goes again as a new message, once the core is free
+  const retryText = $derived(lastUserText(turns));
+  function retry() {
+    if (retryText && !running) void sendChat(retryText);
+  }
+
   function onEscape(e: KeyboardEvent) {
     const modalOpen = !!document.querySelector("[aria-modal='true']");
     if (escapeStopsTurn({ key: e.key, running, handled: e.defaultPrevented, modalOpen, composing: e.isComposing })) stop();
@@ -807,7 +815,7 @@
 
     <div class="scroll" bind:this={scroller} {onscroll}>
       <div class="stream" bind:this={content}>
-        {#each turns as turn (turn.id)}
+        {#each turns as turn, i (turn.id)}
           {#if turn.role === "user"}
             <div class="user m-rise" class:flash={flashTurn === turn.id} data-turn={turn.id}>
               <div class="usercol">
@@ -832,6 +840,9 @@
                     <span class="t-num">↑ {turn.meta.tokensIn.toLocaleString("ru-RU")}</span>
                     <span class="t-num">↓ {turn.meta.tokensOut.toLocaleString("ru-RU")}</span>{#if turn.meta.model}<i></i>
                     <span>{turn.meta.model}</span>{/if}
+                    <span class="acts">
+                      <TurnActions text={answerMarkdown(turn.blocks)} onretry={i === turns.length - 1 && freeChat && !running && retryText !== null ? retry : undefined} />
+                    </span>
                   </footer>
                 {/if}
               </div>
@@ -983,6 +994,7 @@
   .avatar { position: sticky; top: 0; align-self: start; }
   .blocks { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
   .meta { display: flex; align-items: center; gap: var(--space-3); color: var(--text-faint); font-size: var(--fs-xs); }
+  .acts { display: inline-flex; align-items: center; gap: var(--space-1); margin-left: auto; }
   .meta i { width: 3px; height: 3px; border-radius: 50%; background: var(--border-strong); }
 
   .jump { position: absolute; left: 50%; bottom: 128px; display: inline-flex; align-items: center; gap: var(--space-2); height: 36px; padding: 0 var(--space-3); background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius-pill); box-shadow: var(--shadow-2); color: var(--text); font-size: var(--fs-xs); cursor: pointer; opacity: 0; visibility: hidden; transform: translate(-50%, 12px) scale(0.92); transition: opacity var(--dur-base) var(--ease-standard), transform var(--dur-slow) var(--ease-spring), visibility 0s linear var(--dur-slow), border-color var(--dur-fast) var(--ease-standard); z-index: var(--z-sticky); }

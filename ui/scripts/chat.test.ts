@@ -9,6 +9,7 @@ import type { StreamEvent } from "../src/lib/events.ts";
 import type { MarkState } from "../src/lib/marks.ts";
 import { toolIcon } from "../src/components/kit/icons.ts";
 import { escapeStopsTurn } from "../src/lib/escape.ts";
+import { answerMarkdown, lastUserText } from "../src/lib/turnActions.ts";
 import { setPace, startChatMock } from "../src/mocks/chat-stub.ts";
 import type { ContextReportData, MentionItem, SlashItem } from "../src/lib/uiTypes.ts";
 
@@ -557,4 +558,24 @@ test("mock: a message sent during a turn waits for it, like the core queue", asy
   await until(() => turns.length === 2 && !turns[1].live, 8000);
   assert.equal(turns[0].live, false);
   await core.close();
+});
+
+test("the copy takes the text of the answer in order, the retry takes the last message of the person", () => {
+  const blocks: Block[] = [
+    { id: "t1", kind: "text", text: "первый **абзац**", streaming: false },
+    { id: "n1", kind: "notice", level: "info", text: "служебное" },
+    { id: "t2", kind: "text", text: "  второй\n", streaming: false },
+  ];
+  assert.equal(answerMarkdown(blocks), "первый **абзац**\n\nвторой");
+  assert.equal(answerMarkdown([blocks[1]!]), "");
+  const turns: Turn[] = [
+    { id: "u1", role: "user", text: "первое" },
+    { id: "a1", role: "agent", live: false, blocks },
+    { id: "u2", role: "user", text: " второе " },
+    { id: "a2", role: "agent", live: false, blocks: [] },
+  ];
+  assert.equal(lastUserText(turns), "второе");
+  // a message with only files has no text to send again, and no message at all has nothing either
+  assert.equal(lastUserText([{ id: "u", role: "user", text: "  " }]), null);
+  assert.equal(lastUserText([{ id: "a", role: "agent", live: false, blocks: [] }]), null);
 });
