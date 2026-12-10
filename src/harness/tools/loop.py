@@ -382,8 +382,10 @@ class ChatLoop:
         try:
             self.compact(auto=True)
         except ChatLoopError as exc:
-            # a failed or pointless compaction must not stop the work: the provider's own overflow error is the backstop
-            self._notify("compaction_failed", {"error": str(exc)})
+            # a failed or pointless compaction must not stop the work: the provider's own overflow error is the backstop.
+            # "nothing to compact" is not a failure, reporting it on every turn of a small window was only noise
+            if not str(exc).startswith("nothing to compact"):
+                self._notify("compaction_failed", {"error": str(exc)})
 
     def _check_cancel(self) -> None:
         if self.cancel is not None and self.cancel.is_set():

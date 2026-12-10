@@ -10,6 +10,7 @@ from typing import Any
 
 # same protected list as the plan-based worker: control state and secrets never enter a commit or a snapshot
 from harness.sandbox.worker import _is_protected_path
+from harness.stream import redact
 from harness.tools.fs import _guarded
 from harness.tools.registry import Param, Registry, Tool, ToolContext
 
@@ -23,7 +24,8 @@ _REF = re.compile(r"^[\w./~^@{}-]{1,100}$")
 _CKPT = re.compile(r"^cp\d+$")
 CKPT_PREFIX = "refs/isocode/checkpoints/"
 # what a snapshot never captures, mirrors _is_protected_path plus the harness state folder
-_SNAPSHOT_EXCLUDES = [":(exclude).harness", ":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*",
+# a literal ":(exclude).harness" names an ignored path, and git add fails on it when .gitignore lists .harness/
+_SNAPSHOT_EXCLUDES = [":(exclude,glob)**/.harness/**", ":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*",
                       ":(exclude,glob)**/config.yaml", ":(exclude,glob)**/config.yml", ":(exclude,glob)**/*.db",
                       ":(exclude,glob)**/*.sqlite", ":(exclude,glob)**/*.sqlite3"]
 MAX_COMMIT_FILES = 200
@@ -116,6 +118,11 @@ def _commit(ctx: ToolContext, args: dict[str, Any]) -> str:
         raise ValueError("nothing to commit for those paths")
     if len(files) > MAX_COMMIT_FILES:
         raise ValueError(f"{len(files)} files, commit in parts of at most {MAX_COMMIT_FILES}")
+    # a file is refused by what it holds, not only by its name: keys and tokens never go into history
+    leaking = [f for f in files if _holds_secret(ctx.root / f)]
+    if leaking:
+        raise ValueError(f"these files look like they hold a key or a token, not committed: {', '.join(leaking[:10])}; "
+                         "take the secret out (an env variable) or let the person commit them")
     _git(ctx, "add", "--", *files)
     try:
         _git(ctx, "commit", "--no-verify", "-m", message, "--", *files)
@@ -124,6 +131,23 @@ def _commit(ctx: ToolContext, args: dict[str, Any]) -> str:
         _git(ctx, "reset", "-q", "--", *files)
         raise
     return _git(ctx, "log", "-1", "--format=%h %s").strip() + f" ({len(files)} files)"
+
+
+_PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_TOKEN_LINE = re.compile(rb"(?im)^\s*(//[^\s]+/:)?_auth(token)?\s*=\s*\S+")
+
+
+def _holds_secret(path) -> bool:
+    try:
+        if not path.is_file() or path.stat().st_size > 2_000_000:
+            return False
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if _PRIVATE_KEY.search(data) or _TOKEN_LINE.search(data):
+        return True
+    text = data.decode("utf-8", errors="replace")
+    return redact(text) != text
 
 
 def _checkpoint_ids(ctx: ToolContext) -> list[str]:

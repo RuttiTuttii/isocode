@@ -270,6 +270,14 @@ def _cpu_controller_missing(detail: str) -> bool:
     return "cpu" in text and ("cgroup" in text or "controller" in text or "nanocpus" in text)
 
 
+def _owner_args() -> list[str]:
+    # with every capability dropped, root inside cannot write files owned by the person: run as their uid instead.
+    # docker desktop (macOS, Windows) maps ownership itself, only a linux daemon needs this
+    if sys.platform != "linux" or not hasattr(os, "getuid"):
+        return []
+    return ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
+
+
 class DockerSandbox:
     # real isolation, worktree mounted at /workspace, host stays untouched
     name = "docker"
@@ -326,7 +334,10 @@ class DockerSandbox:
                 "--security-opt", "no-new-privileges",
                 *self.limits.docker_args(with_cpus),
                 "-e", "PYTHONDONTWRITEBYTECODE=1",
+                *_owner_args(),
                 "-v", f"{self.workdir}:/workspace",
+                # harness state (keys in secrets.env, outputs, the database) is not the sandbox's business
+                "--mount", "type=tmpfs,destination=/workspace/.harness",
                 "-w", "/workspace",
                 self.image, "sleep", "infinity",
             ],
@@ -350,22 +361,27 @@ class DockerSandbox:
         inner = shlex.join(list(cmd)) if isinstance(cmd, list) else cmd
         label = inner
         started = time.monotonic()
-        try:
-            completed = subprocess.run(
-                [self.runtime, "exec", "-w", "/workspace", self.container, "sh", "-c", inner],
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-            )
-        except subprocess.TimeoutExpired:
-            elapsed = int((time.monotonic() - started) * 1000)
-            return ExecResult(cmd=label, exit_code=124, duration_ms=elapsed, timed_out=True)
+        from harness.sandbox.guard import ControlGuard
+
+        # the project is mounted read-write: config.yaml and git hooks changed inside are put back afterwards
+        with ControlGuard(self.workdir) as guard:
+            try:
+                completed = subprocess.run(
+                    [self.runtime, "exec", "-w", "/workspace", self.container, "sh", "-c", inner],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                )
+            except subprocess.TimeoutExpired:
+                completed = None
         elapsed = int((time.monotonic() - started) * 1000)
+        if completed is None:
+            return ExecResult(cmd=label, exit_code=124, stderr=guard.note(), duration_ms=elapsed, timed_out=True)
         return ExecResult(
             cmd=label,
             exit_code=completed.returncode,
             stdout=completed.stdout[-8000:],
-            stderr=completed.stderr[-8000:],
+            stderr=(completed.stderr + guard.note())[-8000:],
             duration_ms=elapsed,
         )
 

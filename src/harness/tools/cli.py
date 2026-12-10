@@ -214,6 +214,9 @@ def cmd_chat(args: argparse.Namespace) -> int:
     if not active:
         return fail(args, "no active providers, add one with `harness provider set`", 1)
     provider = args.provider or active[0].name
+    if provider not in {p.name for p in config.providers}:
+        known = ", ".join(p.name for p in config.providers)
+        return fail(args, f"no provider named {provider!r} in the config, known: {known}", 2)
     interactive = sys.stdin.isatty() and not is_json(args)
     # --max-agents beats the config value
     max_agents = args.max_agents if args.max_agents is not None else config.agents.max_parallel

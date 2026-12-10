@@ -76,7 +76,8 @@ def _human(size: int) -> str:
 
 
 def _send_file(ctx: ToolContext, args: dict[str, Any]) -> str:
-    target, rel = _guarded(ctx, args["path"])
+    # read=True: a file the person attached (.harness/uploads) may be handed back to them
+    target, rel = _guarded(ctx, args["path"], read=True)
     if not target.exists():
         hint = ""
         if hasattr(ctx.runner, "pull_workspace"):

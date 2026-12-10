@@ -196,6 +196,23 @@ def run_events(
                     tokens_in=loop.prompt_tokens - tin, tokens_out=loop.completion_tokens - tout, model=loop.model)
         context()
 
+    def builtin(word: str, rest: str, text: str) -> None:
+        writer.emit("turn_started", text=text)
+        if word == "compact":
+            try:
+                writer.emit("notice", level="info", message=loop.compact(rest))
+            except ChatLoopError as exc:
+                writer.emit("notice", level="warn", message=str(exc))
+        elif word == "compact-model":
+            # forget the saved choice: the plaque with the models comes up before the next compaction
+            loop.compact_target = None
+            writer.emit("notice", level="info", message="the model for summaries will be asked before the next compaction")
+        elif word == "skills":
+            rows = [f"/skill:{s.name} [{s.status}] {s.description}" for s in session.skills.skills]
+            writer.emit("notice", level="info", message="\n".join(rows) or "no skills found")
+        writer.emit("turn_finished", status="ok", error="", seconds=0.0, tokens_in=0, tokens_out=0, model=loop.model)
+        context()
+
     writer.emit("chat_started", chat=session.session_id, mode=session.mode, tools="native" if loop.native else "text",
                 provider=session.provider, model=loop.model, window=loop.window, history=session.chats is not None,
                 mcp=len(session.manager.specs), skills=sum(1 for s in session.skills.skills if s.status == "on"),
@@ -223,6 +240,10 @@ def run_events(
                     writer.emit("notice", level="warn" if reason else "info",
                                 message=reason or f"code mode {'on' if loop.code_mode else 'off'}")
                     writer.emit("turn_finished", status="ok", error="", seconds=0.0, tokens_in=0, tokens_out=0, model=loop.model)
+                    continue
+                if m := re.fullmatch(r"/(context|compact|compact-model|skills)(?:\s+(.*))?", text, re.S):
+                    # the other built-ins of the palette: the ui sends them as text, the model never sees them
+                    builtin(m.group(1), (m.group(2) or "").strip(), text)
                     continue
                 try:
                     # limits are checked before anything is saved or sent, a refused message never reaches the model

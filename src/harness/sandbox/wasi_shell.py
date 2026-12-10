@@ -277,6 +277,12 @@ class Result:
 Runner = Callable[[list[str], str, "Shell", dict[str, str], float], Result]
 
 
+def _closed(rel: str) -> bool:
+    from harness.sandbox.worker import _is_protected_path
+
+    return _is_protected_path(rel) or rel == ".harness" or rel.startswith(".harness/")
+
+
 class Shell:
     def __init__(self, root: Path, python: Runner, pip: Runner, deadline: float):
         self.root = root.resolve()
@@ -299,6 +305,9 @@ class Shell:
             target = (self.cwd / raw).resolve()
         if target != self.root and self.root not in target.parents:
             raise ShellError(f"{raw}: path outside the project")
+        # keys, git internals, harness state and the config are closed here as in the file tools
+        if target != self.root and _closed(target.relative_to(self.root).as_posix()):
+            raise ShellError(f"{raw}: protected path")
         return target
 
     def sandbox_path(self, path: Path) -> str:
@@ -660,6 +669,10 @@ class Shell:
             if any(part in (".git", "__pycache__", "node_modules", ".harness") for part in p.relative_to(base).parts):
                 continue
             if not p.is_file() or (include and not fnmatch.fnmatch(p.name, include)):
+                continue
+            # a file symlink may lead out of the project or to a closed file: rglob does not check that
+            real = p.resolve()
+            if (real != self.root and self.root not in real.parents) or _closed(real.relative_to(self.root).as_posix()):
                 continue
             try:
                 data = p.read_bytes()
