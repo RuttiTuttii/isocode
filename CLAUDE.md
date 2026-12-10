@@ -165,6 +165,15 @@ cd /home/eegor/Проекты/isocode && /tmp/isocode-venv/bin/python -m pytest 
 * живые прогоны через гостевой шлюз (deepseek-v4.1-flash-1017, direct, по одному): два explore-агента параллельно, починка бага, `send_file` с карточкой (222 с); новые тулы `multi_edit`, `delete_path`, `web_search`, `diagnostics` (27 с); code mode в wasm: шесть правок одним скриптом из 14 вызовов. после первого прогона code mode в описание `run_script` добавлено, что у скрипта нет файлов проекта и что функции возвращают одну строку, `read_output` принимает заглушку `run` целиком
 * `harness files open` не открывает файлы с битом +x (macOS `open` запустил бы их в Terminal), mime в `send_file` из встроенной таблицы, а не из реестра windows
 
+### 2026-12-10, qa-проход и терминальный чат
+
+* восемь haiku-агентов прогнали зоны чёрным ящиком (тулы, фичи чата, cli, песочницы, ui и события, шлюз локально, терминал, базовые механики). итог и список того, что не работает: [docs/STATUS.md](docs/STATUS.md)
+* ветка `fix/qa-pass`: терминальный чат (`tools/repl.py`, [docs/REPL.md](docs/REPL.md)), стоп без ожидания ответа модели (`ChatLoop._ask_model`), пометка остановленного запроса в истории, `sandbox/guard.py` (возврат `config.yaml`, `secrets.env`, `.git/config`, хуков после команд wasm и docker), защищённые пути в мини-шелле wasm, docker от uid владельца и tmpfs поверх `.harness`, маскировка значений `.env` в выводе тулов (`tools/secretmask.py`), проверка содержимого в `git_commit`, починка `checkpoint` после `harness init`, шлюз (последнее значение `X-Forwarded-For`, закрытие соединения при непрочитанном теле, json 500)
+* тесты: 1246 passed, 8 skipped (без `test_vm_e2e.py`, с `HARNESS_WASI_DIR=build/wasi-assets` для worktree)
+* вложения и `send_file` не входят в `v0.2.0`: владелец их не видел в приложении. нужен релиз после слияния
+* шлюз на msk не трогали; правки шлюза надо переносить поверх `feat/model-multipliers` перед выкаткой
+* в worktree editable-установка venv смотрит в основной checkout: `python -c` из worktree берёт код основного дерева, pytest берёт `src` worktree через `pythonpath`
+
 ## как работаю с субагентами
 
 * бэкенд делают haiku 5.5 на xhigh, код и тесты пишут разные агенты: тестовый не читает реализацию, кодовый не читает тесты
