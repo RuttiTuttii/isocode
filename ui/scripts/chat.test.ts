@@ -547,3 +547,14 @@ test("a dead core drops its queue: nothing waits for it any more", () => {
   assert.equal(reducer.sent("u3"), false);
   assert.deepEqual(started, ["u1"]);
 });
+
+test("mock: a message sent during a turn waits for it, like the core queue", async () => {
+  const { core, until, turns } = run();
+  core.send("первое");
+  core.send("второе");
+  // the second message has no turn yet: the core runs one turn at a time
+  assert.equal(turns.length, 1);
+  await until(() => turns.length === 2 && !turns[1].live, 8000);
+  assert.equal(turns[0].live, false);
+  await core.close();
+});

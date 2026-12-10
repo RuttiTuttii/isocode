@@ -283,8 +283,18 @@ export function startChatMock(options: ChatCoreOptions): ChatCore {
   })();
   void boot;
 
+  // one turn at a time, like the core: a message sent during a turn waits behind it, and a turn starts at once when idle
+  let lastTurn: Promise<unknown> | null = null;
+  function enqueue(run: () => Promise<unknown>) {
+    const current = lastTurn ? lastTurn.then(run) : run();
+    lastTurn = current;
+    void current.finally(() => {
+      if (lastTurn === current) lastTurn = null;
+    }).catch(() => undefined);
+  }
+
   return {
-    send: (text, files) => void turn(text, files),
+    send: (text, files) => enqueue(() => turn(text, files)),
     answer: (id, answers) => settle(`ask:${id}`, answers),
     compact: () => void turn("сжать историю"),
     compactChoice: (_provider, model) => settle("compact_choice", { model }),
