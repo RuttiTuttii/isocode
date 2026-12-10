@@ -57,6 +57,18 @@ def test_an_unknown_sandbox_backend_is_refused_by_name() -> None:
         resolve_backend("qemu9")
 
 
+def test_auto_takes_the_wasm_sandbox_when_the_docker_image_is_missing(tmp_path: Path, monkeypatch) -> None:
+    from harness.sandbox import runner
+
+    monkeypatch.setattr(runner, "detect_runtime", lambda: "docker")
+    monkeypatch.setattr(runner, "_image_present", lambda rt, ref: False)
+    monkeypatch.setattr("harness.sandbox.wasi.wasi_available", lambda: True)
+    box = runner.build_runner("auto", tmp_path)
+    assert box.name == "wasi" and "not pulled" in box.note
+    # asked for by name, docker stays docker and fails later with the pull hint
+    assert isinstance(runner.build_runner("docker", tmp_path), runner.DockerSandbox)
+
+
 def test_a_broken_mcp_json_is_reported_on_list(tmp_path: Path, capsys) -> None:
     home = tmp_path / "home"
     home.mkdir()

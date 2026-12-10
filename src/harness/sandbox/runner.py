@@ -459,6 +459,16 @@ def build_runner(
         from harness.sandbox.wasi import WasiSandbox
 
         return WasiSandbox(workdir, memory_mb=lim.memory_mb, pip=lim.wasi_pip)
+    if backend in ("", "auto") and image.startswith("isocode/") and not _image_present(resolved, image):
+        # docker is installed but our image was never pulled: auto means "isolated", the wasm sandbox is that
+        # too and needs no download, an explicit backend: docker still fails with the pull hint
+        from harness.sandbox.wasi import WasiSandbox, wasi_available
+
+        if wasi_available():
+            box = WasiSandbox(workdir, memory_mb=lim.memory_mb, pip=lim.wasi_pip)
+            box.note = (f"sandbox image {image} is not pulled, using the built-in wasm sandbox; "
+                        f"`harness sandbox image pull` gets docker")
+            return box
     return DockerSandbox(workdir, image=image, network=network, runtime=resolved, limits=lim)
 
 

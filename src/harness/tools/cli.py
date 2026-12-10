@@ -194,8 +194,11 @@ def _make_runner(args: argparse.Namespace, config: HarnessConfig, root: Path):
     if args.mode == "direct":
         return LocalSandbox(root)
     backend = args.backend or config.sandbox.backend
+    # raises early with the reason when nothing isolated is available; build_runner gets the preference itself,
+    # so auto may still pick the wasm sandbox when docker is there but its image is not
+    resolve_backend(backend)
     return build_runner(
-        resolve_backend(backend), root, image=config.sandbox.image, network=config.sandbox.network, limits=limits_from(config),
+        backend, root, image=config.sandbox.image, network=config.sandbox.network, limits=limits_from(config),
     )
 
 
@@ -296,6 +299,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
             chats=chats, session=session_id, choose_compact_target=choose, max_agents=max_agents,
         )
         session = ChatSession(loop, registry, runner, jobs, manager, skills, commands, chats, session_id, provider, args.mode)
+        if getattr(runner, "note", ""):
+            session.notices.append(runner.note)
         if code_mode:
             reason = loop.set_code_mode(True)
             if reason:

@@ -354,6 +354,8 @@ class WasiSandbox:
     # cpython-in-wasm, same interface as the docker and local backends
     name = "wasi"
     capabilities = CAPABILITIES
+    # set when auto picked this sandbox in place of docker, shown to the person once at the start of a chat
+    note = ""
 
     def __init__(
         self,
