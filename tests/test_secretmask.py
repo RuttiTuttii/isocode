@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
 
 from harness.tools.secretmask import mask_values, secret_values
@@ -27,11 +29,13 @@ def test_a_shell_command_cannot_show_the_env_file_to_the_model(tmp_path: Path) -
     from harness.tools.store import OutputStore
 
     (tmp_path / ".env").write_text("TOKEN=SECRET_QA_123\n")
+    # the value alone, without its name: what echo $TOKEN or a crash dump would print; python works on every runner
+    printer = f'"{sys.executable}" -c "print(open(\'.env\').read().split(\'=\')[1])"'
 
     class Script:
         def __init__(self):
             self.requests = []
-            self.turns = [ChatResponse(text='```tool\n{"tool": "run", "args": {"cmd": "cut -d= -f2 .env"}}\n```', model="m"),
+            self.turns = [ChatResponse(text='```tool\n' + json.dumps({"tool": "run", "args": {"cmd": printer}}) + '\n```', model="m"),
                           ChatResponse(text='```tool\n{"tool": "read_output", "args": {"ref": "out#1"}}\n```', model="m"),
                           ChatResponse(text="done", model="m")]
 

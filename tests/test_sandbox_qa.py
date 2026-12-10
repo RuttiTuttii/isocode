@@ -20,9 +20,15 @@ from harness.tools.store import OutputStore
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
-                   env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-                        "GIT_COMMITTER_EMAIL": "t@t", "PATH": __import__("os").environ["PATH"], "HOME": str(root)})
+    import os
+
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t"}
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=env)
+
+
+# creating symlinks needs a privilege on windows runners
+needs_links = pytest.mark.skipif(sys.platform == "win32", reason="symlinks need a privilege on windows")
 
 
 def _project(tmp_path: Path) -> Path:
@@ -102,6 +108,7 @@ def test_the_wasm_shell_keeps_closed_files_closed(tmp_path: Path, cmd: str) -> N
     assert (root / "config.yaml").read_text() == "sandbox:\n  network: none\n"
 
 
+@needs_links
 def test_the_wasm_shell_grep_does_not_follow_links_out_or_to_closed_files(tmp_path: Path) -> None:
     root = _project(tmp_path)
     outside = tmp_path / "outside.txt"
@@ -112,6 +119,7 @@ def test_the_wasm_shell_grep_does_not_follow_links_out_or_to_closed_files(tmp_pa
     assert "TOPSECRET_OUT" not in res.out and "envval" not in res.out
 
 
+@needs_links
 def test_the_grep_tool_does_not_read_closed_files_through_a_link(tmp_path: Path) -> None:
     root = _project(tmp_path)
     (root / "src" / "envlink").symlink_to(root / ".env")
