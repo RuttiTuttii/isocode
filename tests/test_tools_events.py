@@ -220,11 +220,55 @@ def test_stop_ends_a_running_turn_and_the_chat_stays_usable(tmp_path: Path, monk
     fake_in.push(cmd="stop")
     stopped = out.wait("turn_finished")
     assert stopped["status"] == "stopped"
+    # the stop does not wait for the model: the abandoned request finishes in the background and is dropped,
+    # let it take its scripted answer before the next turn is scripted
+    time.sleep(gw.delay * 2)
     gw.turns[:] = [ChatResponse(text="back again", model="m")]
     mark = out.pos()
     fake_in.push(cmd="send", text="again")
     assert out.wait("turn_finished", mark)["status"] == "ok"
     _finish(fake_in, thread, result)
+
+
+def test_stop_does_not_wait_for_a_slow_model(tmp_path: Path, monkeypatch) -> None:
+    # a slow upstream holds a request for a minute: the stop ends the turn at once, not after the answer
+    gw = _Gateway(ChatResponse(text="too late", model="m"), ChatResponse(text="fresh", model="m"), delay=3.0)
+    fake_in, out, thread, result, _ = _start(tmp_path, monkeypatch, gw, "--tools", "native")
+    out.wait("chat_started")
+    fake_in.push(cmd="send", text="take your time")
+    time.sleep(0.3)
+    started = time.monotonic()
+    fake_in.push(cmd="stop")
+    assert out.wait("turn_finished", timeout=2.0)["status"] == "stopped"
+    assert time.monotonic() - started < 1.5
+    # the dropped answer never reaches the history of the chat
+    time.sleep(3.0)
+    gw.delay = 0.0
+    mark = out.pos()
+    fake_in.push(cmd="send", text="again")
+    assert out.wait("turn_finished", mark)["status"] == "ok"
+    sent = gw.requests[-1].messages
+    assert all("too late" not in str(m.content) for m in sent)
+    # the stopped message carries a mark, so the model does not finish the cancelled work in the next turn
+    stopped_msg = next(m for m in sent if m.role == "user" and "take your time" in str(m.content))
+    assert "stopped this request" in str(stopped_msg.content)
+    _finish(fake_in, thread, result)
+
+
+def test_quit_ends_the_chat_while_a_question_waits(tmp_path: Path, monkeypatch) -> None:
+    ask = ChatResponse(text="", model="m", tool_calls=[ToolCallRequest(
+        id="q1", name="ask_user", args={"questions": [{"id": "a", "prompt": "which?"}]})])
+    fake_in, out, thread, result, _ = _start(tmp_path, monkeypatch, _Gateway(ask, ChatResponse(text="x", model="m")),
+                                             "--tools", "native")
+    out.wait("chat_started")
+    fake_in.push(cmd="send", text="ask me")
+    asked = out.wait("ask_requested")
+    mark = out.pos()
+    fake_in.push(cmd="answer", id="not-" + asked["id"], answers={"a": "x"})
+    assert "unknown question" in out.wait("notice", mark, level="warn")["message"]
+    fake_in.push(cmd="quit")
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "quit must end a chat that waits for an answer"
 
 
 def test_commands_that_read_state_answer_at_any_time(tmp_path: Path, monkeypatch) -> None:

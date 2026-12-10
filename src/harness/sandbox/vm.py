@@ -24,6 +24,13 @@ from harness.sandbox.types import ExecResult
 _IGNORED = {".git", "node_modules", ".venv", "__pycache__"}
 
 
+def _home() -> Path:
+    # HARNESS_HOME moves the whole ~/.harness folder (tests, locked down profiles), images and probes included
+    from harness.gitprovision import harness_home
+
+    return harness_home()
+
+
 def _skip(parts: tuple[str, ...]) -> bool:
     # harness state (db, config) never enters the guest; only worker artifacts under .harness/worker do
     if any(part in _IGNORED for part in parts):
@@ -134,7 +141,7 @@ class VmSandbox:
         boot_timeout_s: float = 240.0,
     ):
         self.workdir = Path(workdir).resolve()
-        self.home = Path(home) if home else Path.home() / ".harness"
+        self.home = Path(home) if home else _home()
         self.network = network
         self.memory_mb = memory_mb
         self.cpus = cpus

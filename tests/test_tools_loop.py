@@ -221,6 +221,8 @@ def test_stop_ends_the_turn_between_steps_without_rolling_anything_back(tmp_path
     with pytest.raises(ChatStopped, match="stopped"):
         loop.send("go")
     assert len(script.requests) == 1 and [m.role for m in loop.history][-2:] == ["assistant", "user"]
+    # the mark rides on the last user message, so roles keep alternating for providers that insist on it
+    assert "stopped this request" in loop.history[-1].content
 
 
 def test_memory_in_the_prompt_is_announced_at_the_start_of_the_turn(tmp_path: Path) -> None:

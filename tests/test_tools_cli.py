@@ -480,6 +480,10 @@ def test_chooser_defaults_to_the_chat_model_and_tolerates_bad_input(monkeypatch,
     for answer, expected in (("", "chat-model"), ("2", "cheap-summarizer"), ("99", "chat-model"), ("x", "chat-model")):
         monkeypatch.setattr("builtins.input", lambda prompt="", a=answer: a)
         assert chat_cli.make_compact_chooser(gw, "p", "chat-model")() == ("p", expected)
+    # a typo is asked again, the person's second answer counts
+    retry = iter(["x", "2"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(retry))
+    assert chat_cli.make_compact_chooser(gw, "p", "chat-model")() == ("p", "cheap-summarizer")
     monkeypatch.setattr("builtins.input", lambda prompt="": (_ for _ in ()).throw(EOFError))
     assert chat_cli.make_compact_chooser(gw, "p", "chat-model")() is None
 

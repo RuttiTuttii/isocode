@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from harness.sandbox import wasi_pip
+from harness.sandbox.guard import ControlGuard
 from harness.sandbox.types import ExecResult
 from harness.sandbox.wasi_shell import BUILTINS, WORKSPACE, Result, Shell, ShellError
 
@@ -45,6 +46,13 @@ _BOOT = (
 )
 
 
+def _home() -> Path:
+    # HARNESS_HOME moves the whole ~/.harness folder (tests, locked down profiles), images and probes included
+    from harness.gitprovision import harness_home
+
+    return harness_home()
+
+
 def asset_candidates() -> list[Path]:
     # explicit override, the bundle next to a frozen binary, then a per-user cache
     found: list[Path] = []
@@ -53,7 +61,7 @@ def asset_candidates() -> list[Path]:
     meipass = getattr(sys, "_MEIPASS", "")
     if meipass:
         found.append(Path(meipass) / "wasi")
-    found.append(Path.home() / ".harness" / "wasi")
+    found.append(_home() / "wasi")
     found.append(Path(__file__).resolve().parents[3] / "build" / "wasi-assets")
     return found
 
@@ -346,6 +354,8 @@ class WasiSandbox:
     # cpython-in-wasm, same interface as the docker and local backends
     name = "wasi"
     capabilities = CAPABILITIES
+    # set when auto picked this sandbox in place of docker, shown to the person once at the start of a chat
+    note = ""
 
     def __init__(
         self,
@@ -391,15 +401,17 @@ class WasiSandbox:
         started = time.monotonic()
         label = shlex.join(cmd) if isinstance(cmd, list) else cmd
         shell = Shell(self.workdir, self._python, self._pip, started + timeout_s)
-        try:
-            res = shell.run(label)
-        except ShellError as exc:
-            res = Result(2, "", f"sh: {exc}\n")
+        # python in the guest sees the project read-write; the guard undoes changes to the files that steer isolation
+        with ControlGuard(self.workdir) as guard:
+            try:
+                res = shell.run(label)
+            except ShellError as exc:
+                res = Result(2, "", f"sh: {exc}\n")
         return ExecResult(
             cmd=label,
             exit_code=124 if res.timed_out else res.code,
             stdout=res.out[-8000:],
-            stderr=res.err[-8000:],
+            stderr=(res.err + guard.note())[-8000:],
             duration_ms=int((time.monotonic() - started) * 1000),
             timed_out=res.timed_out,
         )

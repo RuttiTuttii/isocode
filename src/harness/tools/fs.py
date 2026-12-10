@@ -247,9 +247,14 @@ def _iter_files(ctx: ToolContext, base: Path) -> Iterator[Path]:
             rel = path.relative_to(root).as_posix()
             if _is_protected_path(rel):
                 continue
-            # a file symlink may point out of the jail, os.walk only guards directory links
-            if path.is_symlink() and root not in path.resolve().parents:
-                continue
+            # a file symlink may point out of the jail or at a closed file, os.walk only guards directory links
+            if path.is_symlink():
+                real = path.resolve()
+                if root not in real.parents:
+                    continue
+                real_rel = real.relative_to(root).as_posix()
+                if _is_protected_path(real_rel) or real_rel.startswith(".harness/"):
+                    continue
             yield path
 
 

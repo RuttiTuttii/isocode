@@ -319,7 +319,7 @@ class SkillManager:
         for skill in self.skills:
             if skill.name == name and skill.status in ("on", "off"):
                 return skill
-        known = ", ".join(s.name for s in self.skills if s.status == "on") or "none"
+        known = ", ".join(s.name for s in self.skills if s.status in ("on", "off")) or "none"
         raise KeyError(f"unknown skill {name}, known: {known}")
 
     def set_enabled(self, name: str, enabled: bool) -> None:

@@ -57,6 +57,9 @@ def resolve_backend(preference: str) -> str:
     if preference == "vm":
         # assets are checked in VmSandbox.start with precise messages
         return "vm"
+    if preference not in ("", "auto"):
+        # a typo must not quietly fall through to auto and pick some other isolation
+        raise RuntimeError(f"unknown sandbox backend {preference!r}, use auto, docker, wasi, local or vm")
     runtime = detect_runtime()
     if runtime:
         return runtime
@@ -267,6 +270,14 @@ def _cpu_controller_missing(detail: str) -> bool:
     return "cpu" in text and ("cgroup" in text or "controller" in text or "nanocpus" in text)
 
 
+def _owner_args() -> list[str]:
+    # with every capability dropped, root inside cannot write files owned by the person: run as their uid instead.
+    # docker desktop (macOS, Windows) maps ownership itself, only a linux daemon needs this
+    if sys.platform != "linux" or not hasattr(os, "getuid"):
+        return []
+    return ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
+
+
 class DockerSandbox:
     # real isolation, worktree mounted at /workspace, host stays untouched
     name = "docker"
@@ -323,7 +334,10 @@ class DockerSandbox:
                 "--security-opt", "no-new-privileges",
                 *self.limits.docker_args(with_cpus),
                 "-e", "PYTHONDONTWRITEBYTECODE=1",
+                *_owner_args(),
                 "-v", f"{self.workdir}:/workspace",
+                # harness state (keys in secrets.env, outputs, the database) is not the sandbox's business
+                "--mount", "type=tmpfs,destination=/workspace/.harness",
                 "-w", "/workspace",
                 self.image, "sleep", "infinity",
             ],
@@ -347,22 +361,27 @@ class DockerSandbox:
         inner = shlex.join(list(cmd)) if isinstance(cmd, list) else cmd
         label = inner
         started = time.monotonic()
-        try:
-            completed = subprocess.run(
-                [self.runtime, "exec", "-w", "/workspace", self.container, "sh", "-c", inner],
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-            )
-        except subprocess.TimeoutExpired:
-            elapsed = int((time.monotonic() - started) * 1000)
-            return ExecResult(cmd=label, exit_code=124, duration_ms=elapsed, timed_out=True)
+        from harness.sandbox.guard import ControlGuard
+
+        # the project is mounted read-write: config.yaml and git hooks changed inside are put back afterwards
+        with ControlGuard(self.workdir) as guard:
+            try:
+                completed = subprocess.run(
+                    [self.runtime, "exec", "-w", "/workspace", self.container, "sh", "-c", inner],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                )
+            except subprocess.TimeoutExpired:
+                completed = None
         elapsed = int((time.monotonic() - started) * 1000)
+        if completed is None:
+            return ExecResult(cmd=label, exit_code=124, stderr=guard.note(), duration_ms=elapsed, timed_out=True)
         return ExecResult(
             cmd=label,
             exit_code=completed.returncode,
             stdout=completed.stdout[-8000:],
-            stderr=completed.stderr[-8000:],
+            stderr=(completed.stderr + guard.note())[-8000:],
             duration_ms=elapsed,
         )
 
@@ -440,6 +459,16 @@ def build_runner(
         from harness.sandbox.wasi import WasiSandbox
 
         return WasiSandbox(workdir, memory_mb=lim.memory_mb, pip=lim.wasi_pip)
+    if backend in ("", "auto") and image.startswith("isocode/") and not _image_present(resolved, image):
+        # docker is installed but our image was never pulled: auto means "isolated", the wasm sandbox is that
+        # too and needs no download, an explicit backend: docker still fails with the pull hint
+        from harness.sandbox.wasi import WasiSandbox, wasi_available
+
+        if wasi_available():
+            box = WasiSandbox(workdir, memory_mb=lim.memory_mb, pip=lim.wasi_pip)
+            box.note = (f"sandbox image {image} is not pulled, using the built-in wasm sandbox; "
+                        f"`harness sandbox image pull` gets docker")
+            return box
     return DockerSandbox(workdir, image=image, network=network, runtime=resolved, limits=lim)
 
 

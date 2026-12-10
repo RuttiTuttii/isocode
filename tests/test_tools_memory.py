@@ -58,7 +58,10 @@ def test_ids_are_scoped_and_never_reused(tmp_path: Path) -> None:
     g, p = _store(tmp_path, "global"), _store(tmp_path, "project")
     a, b = g.add("one", "inferred"), p.add("two", "inferred")
     g.delete(a.id)
-    assert (a.id, b.id, g.add("three", "inferred").id) == ("g1", "p1", "g1")
+    # a deleted id stays retired: an old quote or log line that says g1 must never point at a different entry
+    assert (a.id, b.id, g.add("three", "inferred").id) == ("g1", "p1", "g2")
+    g.delete("g2")
+    assert g.add("four", "inferred").id == "g3"
 
 
 def test_block_marks_user_words_apart_from_inferences_and_respects_the_budget(tmp_path: Path) -> None:

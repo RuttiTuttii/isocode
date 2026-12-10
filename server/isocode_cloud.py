@@ -819,10 +819,23 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            if self._unread_body():
+                # an answer sent before the body was read (401, 404) would leave the body in the socket, and the
+                # next request on this keep-alive connection would be parsed from it: close the connection instead
+                self.send_header("Connection", "close")
+                self.close_connection = True
             for k, v in (headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(raw)
+
+        def _unread_body(self) -> bool:
+            if self.command not in ("POST", "PUT", "PATCH", "DELETE") or getattr(self, "_consumed", False):
+                return False
+            try:
+                return int(self.headers.get("Content-Length", "0")) > 0
+            except ValueError:
+                return True
 
         def _error(self, status: int, code: str, message: str) -> None:
             self._send(status, {"error": {"type": code, "message": message}})
@@ -835,7 +848,9 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             if gw.settings.trust_proxy:
                 fwd = self.headers.get("X-Forwarded-For", "")
                 if fwd:
-                    return fwd.split(",")[0].strip()
+                    # the proxy appends the address it saw: the last value is the one it vouches for, the first
+                    # one is whatever the client wrote and would let anyone rotate past the per-ip limits
+                    return fwd.split(",")[-1].strip()
             return self.client_address[0]
 
         def _body(self, limit: int = 1_000_000, optional: bool = False, flat: bool = False) -> dict | None:
@@ -861,6 +876,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                     return {}
                 reject("bad_request", "body missing")
                 return None
+            self._consumed = True
             try:
                 data = json.loads(self.rfile.read(size))
             except ValueError:
@@ -920,6 +936,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
                 self._error(404, "not_found", "unknown path")
 
         def do_PUT(self) -> None:
+            self._consumed = False
             path, _, query = self.path.partition("?")
             if path.startswith("/v1/admin/assets/files/"):
                 self._admin_put_file(path[len("/v1/admin/assets/files/"):], gw.assets, query)
@@ -1200,6 +1217,19 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
             self._send(200, {"ok": True, "version": body["version"]})
 
         def do_POST(self) -> None:
+            # one handler object serves every request of a keep-alive connection
+            self._consumed = False
+            try:
+                self._post()
+            except Exception as exc:  # a bug must answer json and close, not drop the connection mid-request
+                log("internal_error", path=self.path.partition("?")[0], error=f"{type(exc).__name__}: {exc}"[:300])
+                try:
+                    self.close_connection = True
+                    self._error(500, "internal_error", "the gateway failed on this request")
+                except OSError:
+                    pass
+
+        def _post(self) -> None:
             if self.path == "/v1/chat/completions":
                 self._chat()
             elif self.path == "/v1/guest":
@@ -1615,7 +1645,7 @@ def make_handler(gw: Gateway) -> type[BaseHTTPRequestHandler]:
 
             try:
                 requested = int(body.get("max_tokens") or 1024)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 requested = 1024
             payload = {
                 "model": model,

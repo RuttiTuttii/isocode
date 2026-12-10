@@ -6,6 +6,7 @@ import argparse
 import json
 import shutil
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,9 @@ from harness.tools.agents import register_agents
 from harness.tools.diagnostics import register_diagnostics
 
 from harness.tools.codemode import register_codemode
+from harness.tools.files import complete_files
 from harness.tools.fs import register_fs
+from harness.gitprovision import harness_home
 from harness.tools.git import register_git
 from harness.tools.inputs import InputError, expand_input, load_commands
 from harness.tools.interact import register_interact
@@ -33,6 +36,9 @@ from harness.tools.loop import MAX_STEPS, ChatLoop, ChatLoopError
 from harness.tools.mcp_tools import register_mcp
 from harness.tools.memory import SCOPES, MemoryStore
 from harness.tools.registry import Registry, ToolContext
+from harness.tools.repl import COMMANDS as REPL_COMMANDS
+from harness.tools.repl import help_text as repl_help
+from harness.tools.repl import ReplHooks, Term, make_terminal_observer, run_plain, run_terminal, short_tokens
 from harness.tools.session import ChatSession
 from harness.tools.share import register_share
 from harness.tools.shell import register_shell
@@ -142,12 +148,19 @@ def make_compact_chooser(gateway: Any, provider: str, model: str):
             *[line(f"{i}. {m}" + ("   (same as the chat, default)" if i == 1 else "")) for i, m in enumerate(options, 1)],
             bar,
         ]))
-        try:
-            raw = input(f"model [1-{len(options)}, enter = 1] > ").strip()
-        except EOFError:
-            return None
-        picked = options[int(raw) - 1] if raw.isdigit() and 1 <= int(raw) <= len(options) else options[0]
-        return (provider, picked)
+        # a typo asks again instead of silently saving the default; Enter is the default on purpose,
+        # and after three wrong answers (a script feeding junk) the default stands
+        for _ in range(3):
+            try:
+                raw = input(f"model [1-{len(options)}, enter = 1] > ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return None
+            if not raw:
+                return (provider, options[0])
+            if raw.isdigit() and 1 <= int(raw) <= len(options):
+                return (provider, options[int(raw) - 1])
+            print(f"type a number from 1 to {len(options)}, or press Enter for 1")
+        return (provider, options[0])
 
     return choose
 
@@ -181,8 +194,11 @@ def _make_runner(args: argparse.Namespace, config: HarnessConfig, root: Path):
     if args.mode == "direct":
         return LocalSandbox(root)
     backend = args.backend or config.sandbox.backend
+    # raises early with the reason when nothing isolated is available; build_runner gets the preference itself,
+    # so auto may still pick the wasm sandbox when docker is there but its image is not
+    resolve_backend(backend)
     return build_runner(
-        resolve_backend(backend), root, image=config.sandbox.image, network=config.sandbox.network, limits=limits_from(config),
+        backend, root, image=config.sandbox.image, network=config.sandbox.network, limits=limits_from(config),
     )
 
 
@@ -214,11 +230,16 @@ def cmd_chat(args: argparse.Namespace) -> int:
     if not active:
         return fail(args, "no active providers, add one with `harness provider set`", 1)
     provider = args.provider or active[0].name
+    if provider not in {p.name for p in config.providers}:
+        known = ", ".join(p.name for p in config.providers)
+        return fail(args, f"no provider named {provider!r} in the config, known: {known}", 2)
     interactive = sys.stdin.isatty() and not is_json(args)
     # --max-agents beats the config value
     max_agents = args.max_agents if args.max_agents is not None else config.agents.max_parallel
     if not 1 <= max_agents <= 16:
         return fail(args, "--max-agents must be 1..16", 2)
+    if args.context_window < 0 or 0 < args.context_window < 1000 or args.context_window > 10_000_000:
+        return fail(args, "--context-window must be 0 (the provider's own) or 1000..10000000 tokens", 2)
     # --code-mode beats the config value; off unless somebody asked for it
     code_mode = config.chat.code_mode if args.code_mode is None else args.code_mode == "on"
 
@@ -278,6 +299,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
             chats=chats, session=session_id, choose_compact_target=choose, max_agents=max_agents,
         )
         session = ChatSession(loop, registry, runner, jobs, manager, skills, commands, chats, session_id, provider, args.mode)
+        if getattr(runner, "note", ""):
+            session.notices.append(runner.note)
         if code_mode:
             reason = loop.set_code_mode(True)
             if reason:
@@ -292,8 +315,23 @@ def cmd_chat(args: argparse.Namespace) -> int:
             return run_events(assemble, make_runner)
         except RuntimeError as exc:
             return fail(args, f"{exc}{no_isolation}", 2)
+    # a person at a terminal gets the full repl: colors, spinner, Tab, history, Ctrl+C that stops a turn
+    # both ends must be a terminal: a CI runner can report a tty on stdout alone, and a pipe wants plain lines
+    term = Term() if interactive and sys.stdout.isatty() else None
+    observer = make_terminal_observer(term) if term is not None else _observer(args)
+
+    def ask(questions: list[dict[str, Any]]) -> dict[str, str] | None:
+        # the spinner must not draw over the question the person is answering
+        if term is None:
+            return _ask_terminal(questions)
+        term.pause()
+        try:
+            return _ask_terminal(questions)
+        finally:
+            term.resume()
+
     try:
-        session = assemble(_observer(args), _ask_terminal if interactive else None, None)
+        session = assemble(observer, ask if interactive else None, None)
     except RuntimeError as exc:
         return fail(args, f"{exc}{no_isolation}", 2)
     loop, registry, skills, commands = session.loop, session.registry, session.skills, session.commands
@@ -304,58 +342,106 @@ def cmd_chat(args: argparse.Namespace) -> int:
     if args.mode == "direct":
         tell(args, "mode direct: commands run on this machine without isolation")
     replies: list[str] = []
+    cancel = threading.Event()
+    loop.cancel = cancel
 
-    def turn(text: str) -> None:
+    def turn(text: str) -> str:
         # /skill:name, /command and @file become the text the model gets, the typed text stays what was typed
         expanded, notes = expand_input(text, registry.ctx, skills, commands)
         for note in notes:
-            tell(args, f"[{note}]")
+            if term is not None:
+                term.line(f"  [{note}]", "dim")
+            else:
+                tell(args, f"[{note}]")
         replies.append(loop.send(text, expanded if expanded != text else None))
-        tell(args, replies[-1])
+        return replies[-1]
+
+    def command(name: str, rest: str) -> str | None:
+        # built-ins of the repl; None hands the text on to expand_input (skills, the person's commands, typos)
+        if name == "help":
+            return repl_help([(n, d or "command") for n, (d, _) in sorted(commands.items())])
+        if name == "model":
+            if rest:
+                loop.model = resolve_model(config, provider, rest)
+            return f"model: {provider}/{loop.model}"
+        if name == "tools":
+            return ", ".join(registry.names())
+        if name == "context":
+            return loop.context_report().render()
+        if name == "compact":
+            try:
+                return loop.compact(rest)
+            except ChatLoopError as exc:
+                return str(exc)
+        if name == "compact-model":
+            loop.compact_target = None
+            loop.choose_compact_target = make_compact_chooser(loop.gateway, provider, loop.model)
+            return "compaction model: {}/{}".format(*loop._target())
+        if name == "clear":
+            # the saved copy in the project database stays, only what the model reads is dropped
+            loop.history.clear()
+            loop.typed.clear()
+            loop.measured = 0
+            return "conversation cleared, the model starts from scratch"
+        if name == "skills":
+            _print_skills(args, skills)
+            return ""
+        if name == "code-mode":
+            want = rest or ("off" if loop.code_mode else "on")
+            if want not in ("on", "off"):
+                return "usage: /code-mode on|off"
+            reason = loop.set_code_mode(want == "on")
+            return f"[{reason}]" if reason else f"code mode {want}"
+        if name == "usage":
+            kinds: dict[str, list[int]] = {}
+            for row in loop.usage_log:
+                bucket = kinds.setdefault(row.get("kind", "chat"), [0, 0, 0])
+                bucket[0] += 1
+                bucket[1] += row.get("input", 0)
+                bucket[2] += row.get("output", 0)
+            rows = [f"tokens: in {loop.prompt_tokens}, out {loop.completion_tokens}"]
+            rows += [f"  {kind}: {n} calls, in {i}, out {o}" for kind, (n, i, o) in sorted(kinds.items())]
+            return "\n".join(rows)
+        return None
+
+    def slash_names() -> list[str]:
+        names = [n for n, _, _ in REPL_COMMANDS] + ["quit"]
+        names += [f"skill:{s.name}" for s in skills.skills if s.status == "on"]
+        return names + sorted(commands)
+
+    spent = {"in": 0, "out": 0}
+
+    def status(seconds: float) -> str:
+        # one dim line after every answer: what it cost and how full the context is
+        report = loop.context_report()
+        pct = 100 * report.used / report.window if report.window else 0
+        line = (f"{loop.model} · {seconds:.1f}s · in {short_tokens(loop.prompt_tokens - spent['in'])} "
+                f"out {short_tokens(loop.completion_tokens - spent['out'])} · context {pct:.0f}%")
+        spent["in"], spent["out"] = loop.prompt_tokens, loop.completion_tokens
+        return line
+
+    hooks = ReplHooks(
+        turn=turn, command=command, complete_slash=slash_names,
+        complete_file=lambda q: [f["path"] for f in complete_files(root, q)], status=status, cancel=cancel,
+        history_path=harness_home() / "chat_history",
+        banner=[f"isocode chat · {provider}/{loop.model} · {args.mode} · {root}",
+                "/help lists commands · Tab completes /commands and @files · Ctrl+C stops an answer · Ctrl+D leaves"],
+    )
 
     try:
         if args.message:
-            turn(args.message)
+            if term is not None:
+                term.busy("thinking")
+            try:
+                reply = turn(args.message)
+            finally:
+                if term is not None:
+                    term.idle()
+            tell(args, reply)
+        elif interactive:
+            run_terminal(term or Term(color=False), hooks)
         else:
-            # repl: an empty line is skipped, /exit or end of input leaves
-            while True:
-                try:
-                    text = input("> ").strip()
-                except EOFError:
-                    break
-                if text == "/exit":
-                    break
-                if text == "/code-mode" or text.startswith("/code-mode "):
-                    want = text[len("/code-mode"):].strip() or ("off" if loop.code_mode else "on")
-                    if want not in ("on", "off"):
-                        tell(args, "usage: /code-mode on|off")
-                        continue
-                    reason = loop.set_code_mode(want == "on")
-                    tell(args, f"[{reason}]" if reason else f"code mode {want}")
-                    continue
-                if text == "/skills":
-                    _print_skills(args, skills)
-                    continue
-                if text == "/context":
-                    tell(args, loop.context_report().render())
-                    continue
-                if text == "/compact-model":
-                    loop.compact_target = None
-                    loop.choose_compact_target = make_compact_chooser(loop.gateway, provider, loop.model)
-                    tell(args, "compaction model: {}/{}".format(*loop._target()))
-                    continue
-                if text == "/compact" or text.startswith("/compact "):
-                    try:
-                        tell(args, loop.compact(text[len("/compact"):].strip()))
-                    except ChatLoopError as exc:
-                        tell(args, str(exc))
-                    continue
-                if text:
-                    try:
-                        turn(text)
-                    except (InputError, ProviderError) as exc:
-                        # a refused request (limit, key, outage) ends this turn, not the chat
-                        tell(args, str(exc))
+            run_plain(hooks, lambda text: tell(args, text))
     except InputError as exc:
         return fail(args, str(exc), 2)
     except (ChatLoopError, ProviderError) as exc:
@@ -513,9 +599,10 @@ def cmd_mcp_edit(args: argparse.Namespace) -> int:
             remove_server(args.name)
         elif args.mcp_action in ("on", "off"):
             set_server_enabled(args.name, args.mcp_action == "on")
+        # a broken mcp.json is the person's file to fix: say where, do not crash on the listing either
+        rows = list_raw()
     except (ValueError, KeyError) as exc:
         return fail(args, str(exc.args[0]), 2)
-    rows = list_raw()
     project = _project_info(args) if args.mcp_action == "list" else None
     if is_json(args):
         emit_ok({"servers": rows, **({"project": project} if project else {})})
@@ -768,7 +855,8 @@ def cmd_skill(args: argparse.Namespace) -> int:
     if args.skill_cmd == "check":
         bad = [s for s in manager.skills if s.status == "invalid"]
         if is_json(args):
-            emit_ok({"skills": [_skill_row(s) for s in manager.skills], "invalid": len(bad)})
+            # ok mirrors the exit code: a check that found invalid skills did not pass
+            emit_ok({"skills": [_skill_row(s) for s in manager.skills], "invalid": len(bad), **({"ok": False} if bad else {})})
         else:
             _print_skills(args, manager)
         return 1 if bad else 0
