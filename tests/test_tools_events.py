@@ -255,6 +255,22 @@ def test_stop_does_not_wait_for_a_slow_model(tmp_path: Path, monkeypatch) -> Non
     _finish(fake_in, thread, result)
 
 
+def test_quit_ends_the_chat_while_a_question_waits(tmp_path: Path, monkeypatch) -> None:
+    ask = ChatResponse(text="", model="m", tool_calls=[ToolCallRequest(
+        id="q1", name="ask_user", args={"questions": [{"id": "a", "prompt": "which?"}]})])
+    fake_in, out, thread, result, _ = _start(tmp_path, monkeypatch, _Gateway(ask, ChatResponse(text="x", model="m")),
+                                             "--tools", "native")
+    out.wait("chat_started")
+    fake_in.push(cmd="send", text="ask me")
+    asked = out.wait("ask_requested")
+    mark = out.pos()
+    fake_in.push(cmd="answer", id="not-" + asked["id"], answers={"a": "x"})
+    assert "unknown question" in out.wait("notice", mark, level="warn")["message"]
+    fake_in.push(cmd="quit")
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "quit must end a chat that waits for an answer"
+
+
 def test_commands_that_read_state_answer_at_any_time(tmp_path: Path, monkeypatch) -> None:
     root = _project(tmp_path)
     (root / "src").mkdir()

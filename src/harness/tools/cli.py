@@ -148,12 +148,19 @@ def make_compact_chooser(gateway: Any, provider: str, model: str):
             *[line(f"{i}. {m}" + ("   (same as the chat, default)" if i == 1 else "")) for i, m in enumerate(options, 1)],
             bar,
         ]))
-        try:
-            raw = input(f"model [1-{len(options)}, enter = 1] > ").strip()
-        except EOFError:
-            return None
-        picked = options[int(raw) - 1] if raw.isdigit() and 1 <= int(raw) <= len(options) else options[0]
-        return (provider, picked)
+        # a typo asks again instead of silently saving the default; Enter is the default on purpose,
+        # and after three wrong answers (a script feeding junk) the default stands
+        for _ in range(3):
+            try:
+                raw = input(f"model [1-{len(options)}, enter = 1] > ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return None
+            if not raw:
+                return (provider, options[0])
+            if raw.isdigit() and 1 <= int(raw) <= len(options):
+                return (provider, options[int(raw) - 1])
+            print(f"type a number from 1 to {len(options)}, or press Enter for 1")
+        return (provider, options[0])
 
     return choose
 
@@ -228,6 +235,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
     max_agents = args.max_agents if args.max_agents is not None else config.agents.max_parallel
     if not 1 <= max_agents <= 16:
         return fail(args, "--max-agents must be 1..16", 2)
+    if args.context_window < 0 or 0 < args.context_window < 1000 or args.context_window > 10_000_000:
+        return fail(args, "--context-window must be 0 (the provider's own) or 1000..10000000 tokens", 2)
     # --code-mode beats the config value; off unless somebody asked for it
     code_mode = config.chat.code_mode if args.code_mode is None else args.code_mode == "on"
 
@@ -840,7 +849,8 @@ def cmd_skill(args: argparse.Namespace) -> int:
     if args.skill_cmd == "check":
         bad = [s for s in manager.skills if s.status == "invalid"]
         if is_json(args):
-            emit_ok({"skills": [_skill_row(s) for s in manager.skills], "invalid": len(bad)})
+            # ok mirrors the exit code: a check that found invalid skills did not pass
+            emit_ok({"skills": [_skill_row(s) for s in manager.skills], "invalid": len(bad), **({"ok": False} if bad else {})})
         else:
             _print_skills(args, manager)
         return 1 if bad else 0

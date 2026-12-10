@@ -347,6 +347,10 @@ def run_terminal(term: Term, hooks: ReplHooks, read: Callable[[str], str] | None
         while True:
             try:
                 text = read_message(term, read)
+            except UnicodeDecodeError:
+                # a terminal that erased half of a multi-byte character hands over broken bytes
+                term.line("could not read that line (broken utf-8), type it again", "yellow")
+                continue
             except KeyboardInterrupt:
                 # Ctrl+C at the prompt drops the line, leaving takes /exit or Ctrl+D
                 term.line()

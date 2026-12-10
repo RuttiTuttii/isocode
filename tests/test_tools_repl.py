@@ -89,6 +89,13 @@ def test_ctrl_c_at_the_prompt_drops_the_line_and_the_chat_goes_on() -> None:
     assert seen == ["after"] and "Ctrl+D or /exit" in out.getvalue()
 
 
+def test_broken_utf8_from_the_terminal_does_not_end_the_chat() -> None:
+    term, out = _term()
+    hooks, seen = _hooks()
+    run_terminal(term, hooks, _reader(UnicodeDecodeError("utf-8", b"\xf0\x9f", 0, 2, "cut"), "after"))
+    assert seen == ["after"] and "broken utf-8" in out.getvalue()
+
+
 def test_a_refused_turn_is_shown_and_the_chat_stays() -> None:
     def turn(text: str) -> str:
         if text == "bad":

@@ -109,6 +109,7 @@ def run_events(
             if item.get("id") == qid:
                 value = item.get("answers")
                 return value if isinstance(value, dict) else None
+            writer.emit("notice", level="warn", message=f"answer for an unknown question {item.get('id')!r}, still waiting for {qid}")
         return None
 
     def choose() -> tuple[str, str] | None:
@@ -162,9 +163,14 @@ def run_events(
                 query = str(cmd.get("query", ""))
                 writer.emit("files", query=query, items=complete_files(Path(holder["s"].registry.ctx.root), query))
             elif name in ("send", "compact", "set_mode", "set_code_mode", "quit"):
+                if name == "quit":
+                    # a turn waiting on ask_user or a tool would hold the queue: quitting stops it first
+                    cancel.set()
                 commands.put(cmd)
             else:
                 writer.emit("notice", level="error", message=f"unknown command: {name}")
+        # end of input: the window is gone, a pending question or turn must not keep the process alive
+        cancel.set()
         commands.put({"cmd": "quit"})
 
     def turn(text: str, prepared: att.Prepared | None = None) -> None:
