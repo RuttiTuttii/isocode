@@ -316,7 +316,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
         except RuntimeError as exc:
             return fail(args, f"{exc}{no_isolation}", 2)
     # a person at a terminal gets the full repl: colors, spinner, Tab, history, Ctrl+C that stops a turn
-    term = Term() if interactive or (sys.stdout.isatty() and not is_json(args)) else None
+    # both ends must be a terminal: a CI runner can report a tty on stdout alone, and a pipe wants plain lines
+    term = Term() if interactive and sys.stdout.isatty() else None
     observer = make_terminal_observer(term) if term is not None else _observer(args)
 
     def ask(questions: list[dict[str, Any]]) -> dict[str, str] | None:
@@ -438,7 +439,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
                     term.idle()
             tell(args, reply)
         elif interactive:
-            run_terminal(term, hooks)
+            run_terminal(term or Term(color=False), hooks)
         else:
             run_plain(hooks, lambda text: tell(args, text))
     except InputError as exc:
