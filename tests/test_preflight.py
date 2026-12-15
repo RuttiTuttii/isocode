@@ -60,7 +60,7 @@ def test_healthy_machine_has_no_blocking_failure(tmp_path: Path):
     ids = _by_id(rows)
     assert report["ok"] and report["blocking"] == []
     assert ids["git"].status == "ok" and ids["project"].status == "ok" and ids["internet"].status == "ok"
-    assert ids["cloud"].status == "info"  # no service configured is a normal state
+    assert ids["cloud"].status == "ok"  # the built-in service address is probed when the config has none
 
 
 def test_missing_git_blocks(tmp_path: Path, monkeypatch):

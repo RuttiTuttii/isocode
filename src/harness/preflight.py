@@ -290,8 +290,7 @@ def check_network(config: HarnessConfig, timeout_s: float, probe: Callable[[str,
     for provider in config.active_providers():
         targets[f"provider:{provider.name}"] = provider.base_url
     cloud = getattr(config, "cloud", None)
-    if cloud is not None and cloud.url:
-        targets["cloud"] = cloud.url
+    targets["cloud"] = cloud.url if cloud is not None and cloud.url else gitprovision.DEFAULT_SERVICE_URL
     with ThreadPoolExecutor(max_workers=len(targets)) as pool:
         results = dict(zip(targets, pool.map(lambda url: probe(url, timeout_s), targets.values())))
 

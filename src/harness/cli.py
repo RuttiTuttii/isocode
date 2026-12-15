@@ -512,6 +512,8 @@ def _cmd_guest_login(args: argparse.Namespace) -> int:
                 url = load_config(cfg_path).cloud.url
             except Exception:
                 url = ""
+        # a config written without cloud.url must not switch the guest off
+        url = url or gitprovision.DEFAULT_SERVICE_URL
     if not url:
         return fail(args, "cloud.url is not set: the IsoCode service address is unknown", 2, reason="no_service")
     try:
@@ -558,7 +560,7 @@ def _cmd_guest_status(args: argparse.Namespace) -> int:
         return fail(args, "not signed in as a guest, run: harness guest login", 2, reason="no_guest")
     try:
         cfg_path = _config_file(args)
-        url = args.url or (load_config(cfg_path).cloud.url if cfg_path.exists() else gitprovision.DEFAULT_SERVICE_URL)
+        url = args.url or (cfg_path.exists() and load_config(cfg_path).cloud.url) or gitprovision.DEFAULT_SERVICE_URL
         if not url:
             url = next(p.base_url for p in load_config(cfg_path).providers if p.name == guest.PROVIDER_NAME)
         view = guest.quota(url, token)
