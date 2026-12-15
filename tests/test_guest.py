@@ -70,14 +70,18 @@ def test_status_reports_quota(service, project, capsys):
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["quota"]["state"] == "ok"
 
 
-def test_unreachable_service_and_missing_url_fail_cleanly(project, capsys):
+def test_unreachable_service_fails_cleanly(project, capsys):
     assert main(["guest", "login", "--root", str(project), "--url", "http://127.0.0.1:9", "--json"]) == 1
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["reason"] == "unreachable"
-    # the template ships a default cloud.url; blank it so this case never touches the network
+
+
+def test_blank_cloud_url_in_config_falls_back_to_default(project, capsys, monkeypatch):
+    # a config written without cloud.url must not switch the guest off
     config = project / "config.yaml"
     config.write_text(config.read_text().replace('url: "https://moscow.fragmentzal.store/isocode/api"', 'url: ""'))
-    assert main(["guest", "login", "--root", str(project), "--json"]) == 2
-    assert main(["guest", "status", "--root", str(project)]) == 2
+    monkeypatch.setattr("harness.gitprovision.DEFAULT_SERVICE_URL", "http://127.0.0.1:9")
+    assert main(["guest", "login", "--root", str(project), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["reason"] == "unreachable"
 
 
 def test_first_run_without_config_uses_default_service_url(tmp_path, monkeypatch, capsys):
